@@ -1,0 +1,94 @@
+name: 补齐 v0.2.11 发布附件
+
+on:
+  push:
+    branches: ['release/v0.2.11-assets']
+    paths: ['.github/workflows/release-v0.2.11-assets.yml']
+
+permissions:
+  contents: read
+
+env:
+  VERSION: v0.2.11
+  RELEASE_SHA: 2f3e85d13d86c30c5a030ea044d00b5cbe604e29
+
+jobs:
+  darwin:
+    name: 从正式版提交交叉编译 macOS 程序
+    if: github.repository == 'c1cadaBob/NexusTok'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: ${{ env.RELEASE_SHA }}
+          persist-credentials: false
+      - run: |
+          test "$(git rev-parse HEAD)" = "$RELEASE_SHA"
+          test "$(cat VERSION)" = "$VERSION"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.4.0'
+      - name: 构建前端
+        working-directory: web
+        env:
+          CI: ''
+          NODE_OPTIONS: '--max-old-space-size=4096'
+        run: |
+          bun install --frozen-lockfile
+          DISABLE_ESLINT_PLUGIN=true VITE_REACT_APP_VERSION="$VERSION" bun run build
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version: '1.26.6'
+      - name: 构建并校验 macOS 二进制
+        run: |
+          go mod download
+          binary="nexustok-darwin-amd64-$VERSION"
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "-X 'github.com/c1cadaBob/NexusTok/common.Version=$VERSION'" -o "$binary"
+          file "$binary" | grep -F 'Mach-O 64-bit x86_64'
+          sha256sum "$binary" > "checksums-darwin-$VERSION.txt"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: darwin-v0.2.11
+          if-no-files-found: error
+          path: |
+            nexustok-darwin-amd64-v0.2.11
+            checksums-darwin-v0.2.11.txt
+
+  publish:
+    name: 仅添加 v0.2.11 缺失的附件
+    needs: darwin
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: darwin-v0.2.11
+      - name: 验证目标版本并补齐 macOS 程序与校验文件
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GH_REPO/releases/tags/$VERSION" --jq .id)" = 495982533
+          test "$(gh api "repos/$GH_REPO/commits/$VERSION" --jq .sha)" = "$RELEASE_SHA"
+          sha256sum --check "checksums-darwin-$VERSION.txt"
+          gh release upload "$VERSION" "nexustok-darwin-amd64-$VERSION" "checksums-darwin-$VERSION.txt"
+      - name: 补发同一版本已构建的 Windows 桌面程序
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          run=51569010404
+          test "$(gh api "repos/$GH_REPO/actions/runs/$run" --jq .head_sha)" = "$RELEASE_SHA"
+          gh run download "$run" --name windows-build --dir desktop
+          files=(desktop/*.exe)
+          test "${#files[@]}" -eq 2
+          for binary in "${files[@]}"; do
+            file "$binary" | grep -F 'PE32'
+          done
+          gh release upload "$VERSION" "${files[@]}"
