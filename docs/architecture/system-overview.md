@@ -116,12 +116,12 @@ HTTP
 Redis 兼容模式。SQLite 文件不会自动迁移到 PostgreSQL；已有生产数据切换前必须备份，
 并单独执行经过验证的数据迁移。
 
-当前发布镜像为 `c1cadabob/nexustok:v0.2.10` 和 `c1cadabob/nexustok:latest`，Dockerfile
-通过当前 `web/` 的 Bun/Rsbuild `bun run build` 生成并嵌入新版前端，不新增路由、DTO、
-数据库模型或字段。本次发布包含按 GitHub Release 选择系统维护版本、更新前数据备份、
-Docker 临时容器切换和失败恢复；同时保留 v0.2.7 的 Sub2API 浏览器登录态采集、页面公开
-Relay 发现、CSP nonce 页面桥接和资源快照保护修复。GitHub Release、Docker 多架构镜像、
-Cosign 签名及 Electron 产物以标签触发后的远端工作流结果为准，本次发布不执行生产部署。
+本次发布的目标镜像为 `c1cadabob/nexustok:v0.2.11` 和 `c1cadabob/nexustok:latest`。
+Dockerfile 通过当前 `web/` 的 Bun/Rsbuild `bun run build` 生成并嵌入前端。
+v0.2.11 修复密钥恢复测试选模、恢复计划退出和管理端状态刷新，详见第 7.1 节。
+本版本沿用 v0.2.10 的 Docker Compose 更新能力，无需新增数据库字段或迁移。
+GitHub Release、Docker 多架构镜像、Cosign 签名及 Electron 产物以标签触发后的
+远端工作流结果为准。发布不执行生产部署。
 
 ### v0.2.3 部署文档与发布边界（2026-10-01）
 
@@ -334,6 +334,7 @@ DSN、密码、Token、Cookie、API Key、Authorization 和上游 URL。定向�
 
 | 日期 | 变更类型 | 变更前 | 变更后 | 影响范围 | 验证依据 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | v0.2.11 补丁版本 | 版本文件和部署示例指向 v0.2.10 | 将版本文件、六份 README 和宝塔教程中的目标镜像更新至 v0.2.11，保留既有生产验收记录 | 版本说明和部署示例 | `VERSION`、`.github/release-notes/v0.2.11.md`、标签发布工作流 |
 | 2026-12-24 | 密钥自动恢复 | 父渠道默认模型可能被子密钥拒绝，正常密钥仍显示计划 | 按子密钥选模，窗口正常时清除计划 | 恢复任务与管理端 | 模拟上游与组件测试 |
 | 2026-09-25 | 初次建立 | 仓库中没有统一功能原理基线 | 建立启动、分层、请求链路、部署边界和限制说明 | `main.go`、`router/`、`middleware/`、`model/`、`service/`、`relay/` | `main.go`、`model/main.go`、`router/` 静态核对 |
 | 2026-10-13 | 密钥自动恢复测试 | 失效或自动禁用密钥没有统一的密钥级周期测试，后台任务索引未记录恢复测试职责 | Master 注册并调度 `routing_key_recovery`，按 30 分钟探测和 5 次/5 分钟确认写入统一健康样本；手动禁用不自动恢复，Redis 不参与 | `main.go`、`controller/system_task_handlers.go`、`model/routing_key_health.go` | SQLite 定向模型/控制器测试、前端受影响组件测试；MySQL/PostgreSQL DSN 未配置 |
