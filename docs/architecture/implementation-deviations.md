@@ -1,7 +1,7 @@
 # 实现偏差登记
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-10-19
+> 事实基线日期：2026-12-24
 > 主要代码来源：`router/relay-router.go`、`common/api_type.go`、`relay/relay_adaptor.go`、`relay/channel/*/adaptor.go`、`router/task-plugin-protocol-router.go`、`docs/architecture/*.md`
 > 关联详细文档：[`README.md`](./README.md)、[`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md)、[`provider-capability-matrix.md`](./provider-capability-matrix.md)、[`../plugin-api/README.md`](../plugin-api/README.md)
 
@@ -410,6 +410,16 @@ NewAPI 使用 `/dashboard`，已存在管理路径时不重复拼接。前端仅
 安全忽略，账号数量和最新同步时间仍按配置记录；普通用户、API Token 和非管理员上下文
 不返回该字段。该功能不新增数据库 Schema、迁移或上游认证数据暴露。
 
+### 3.22 2026-12-24 已修复密钥恢复标记残留及自动选模不匹配
+
+**变更前** 健康窗口和恢复计划分别推进，手动测试达到正常后仍可能显示探测标记，
+确认任务还会继续执行。自动任务沿用父渠道默认模型，子密钥不支持时本地校验即失败，
+错误摘要中的 500 容易被误读为上游故障。
+
+**变更后** 同一密钥的窗口正常时同步清除计划，扫描时清理已启用且正常的遗留计划。
+平台站点按子密钥有效模型选模并复核原密钥。无匹配模型和本地计价失败计入跳过。
+手动测试结束后刷新该站点的子密钥查询。此项已通过三库验证、模拟上游请求和组件交互测试。
+
 ## 4. 维护规则
 
 新发现偏差必须先确认“预期来源”与“代码实际行为”都能引用，再新增编号。代码修复时在同一功能提交中：
@@ -423,6 +433,7 @@ NewAPI 使用 `/dashboard`，已存在管理路径时不重复拼接。前端仅
 
 | 日期 | 变更类型 | 变更前 | 变更后 | 影响范围 | 验证依据 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | 关闭 3.22 | 恢复提示滞留，父渠道选模造成误报 | 正常即退出，恢复模型按子密钥筛选 | 恢复测试与管理端状态 | 三库回归、模拟上游及前端渠道测试 |
 | 2026-09-25 | 初次建立 | 仓库中没有统一功能原理基线 | 登记路由显式未实现、Adaptor 局部未实现、AIProxyLibrary 工厂缺口和 Responses 入口差异，并区分待核查项 | Relay 路由、Adaptor 工厂、插件协议和后续维护流程 | `router/relay-router.go`、`common/api_type.go`、`relay/relay_adaptor.go`、`relay/channel/` 静态核对 |
 | 2026-09-26 | 平台站点认证与资源偏差登记 | 平台站点 2FA、现代 Session Bundle、Refresh Token 轮换和安全验证失败回退没有单独记录 | 新增 New API 2FA/Bundle、Sub2API 轮换、管理员 step-up 和资源级失败偏差记录 | 平台站点认证、同步、资源面板 | 参考项目路由和本项目适配器静态核对 |
 | 2026-09-26 | 渠道 2、4、5 同步回归核对 | 响应诊断、登录 DTO 和失败快照回退与当前参考源及真实站点表现不一致 | 完成脱敏响应分类、固定登录字段、404/405 回退边界和快照保留回归；安全验证仍需人工浏览器承接 | 平台站点登录、同步失败、管理员诊断 | `service/upstream_site_test.go`；Sub2API/New API/all-api-hub 本机源码；MCP 脱敏观察 |

@@ -89,6 +89,7 @@ import {
   formatResponseTime,
   getEffectiveUpstreamKeyModels,
   handleTestChannel,
+  invalidatePlatformChannelQueries,
 } from '../../lib'
 import type {
   Channel,
@@ -811,12 +812,14 @@ function ChannelTestDialogContent({
   const refreshChannelLists = useCallback(
     (patch?: ChannelTestCachePatch) => {
       updateChannelTestCache(patch)
-      void queryClient
-        .invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      const refresh = isPlatformSite
+        ? invalidatePlatformChannelQueries(queryClient, currentChannelId)
+        : queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
+      void refresh
         .then(() => updateChannelTestCache(patch))
         .catch(() => undefined)
     },
-    [queryClient, updateChannelTestCache]
+    [currentChannelId, isPlatformSite, queryClient, updateChannelTestCache]
   )
 
   const testSingleModel = useCallback(

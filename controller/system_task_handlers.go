@@ -2,12 +2,15 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/c1cadaBob/NexusTok/model"
+	"github.com/c1cadaBob/NexusTok/relay/helper"
+	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/c1cadaBob/NexusTok/setting/operation_setting"
 )
@@ -177,6 +180,7 @@ type routingKeyRecoveryResult struct {
 	Tested    int `json:"tested"`
 	Succeeded int `json:"succeeded"`
 	Failed    int `json:"failed"`
+	Skipped   int `json:"skipped"`
 	NextDue   int `json:"next_due"`
 }
 
@@ -199,18 +203,52 @@ func (routingKeyRecoveryHandler) Run(ctx context.Context, task *model.SystemTask
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, result, err)
 		return
 	}
+	testUser, err := model.GetUserCache(testUserID)
+	if err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, result, err)
+		return
+	}
+	acceptUnsetRatio := testUser.GetSetting().AcceptUnsetRatioModel
 	for index := range candidates {
 		if ctx.Err() != nil {
 			finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, result, ctx.Err())
 			return
 		}
 		candidate := candidates[index]
+		// 队列等待期间可能已经被手动测试或实际流量恢复。
+		if candidate.Status == common.ChannelStatusEnabled &&
+			model.GetRoutingKeyHealthSummary(candidate.RoutingKeyID, candidate.Status, candidate.AvailabilityReason, time.Now()).Status == model.RoutingKeyHealthNormal {
+			result.Skipped++
+			report(index+1, len(candidates))
+			continue
+		}
+		testModel := ""
+		if candidate.Source == model.RoutingKeySourcePlatformSite {
+			models, err := candidate.TestModels(testUser.Group)
+			if err != nil {
+				finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, result, err)
+				return
+			}
+			if len(models) == 0 {
+				result.Skipped++
+				report(index+1, len(candidates))
+				continue
+			}
+			// 优先选能通过本地价格检查的模型。带修饰符的模型仍交给正式计费流程解析。
+			testModel = models[0]
+			for _, name := range models {
+				if acceptUnsetRatio || helper.HasModelBillingConfig(name) {
+					testModel = name
+					break
+				}
+			}
+		}
 		testStartedAt := time.Now()
 		testResult := testChannelWithOptions(
 			ctx,
 			candidate.Channel,
 			testUserID,
-			"",
+			testModel,
 			"",
 			shouldUseStreamForAutomaticChannelTest(candidate.Channel),
 			candidate.RoutingKeyID,
@@ -220,6 +258,13 @@ func (routingKeyRecoveryHandler) Run(ctx context.Context, task *model.SystemTask
 		if ctx.Err() != nil {
 			finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, result, ctx.Err())
 			return
+		}
+		// 模型能力在排队期间变化，或本地计价未通过时，尚未发出请求。
+		if errors.Is(testResult.localErr, model.ErrRecoveryModelUnavailable) ||
+			(testResult.newAPIError != nil && testResult.newAPIError.GetErrorCode() == types.ErrorCodeModelPriceError) {
+			result.Skipped++
+			report(index+1, len(candidates))
+			continue
 		}
 		success := testResult.localErr == nil && testResult.newAPIError == nil
 		result.Tested++

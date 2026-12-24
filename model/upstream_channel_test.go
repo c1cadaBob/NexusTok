@@ -548,6 +548,24 @@ func TestRoutingKeyHealthSamplePersistenceDatabaseMatrix(t *testing.T) {
 			require.Len(t, legacySummary.HealthSamples, 1)
 			assert.True(t, legacySummary.HealthSamples[0].Success)
 			assert.Empty(t, legacySummary.HealthSamples[0].ErrorSummary)
+
+			for _, phase := range []string{RoutingKeyRecoveryPhaseProbing, RoutingKeyRecoveryPhaseConfirming} {
+				require.NoError(t, db.Model(&RoutingKeyHealth{}).Where("routing_key_id = ?", 201).
+					Updates(map[string]any{
+						"recovery_phase": phase, "recovery_next_test_at": now.Add(time.Hour).Unix(),
+						"recovery_confirmations_done": 1, "recovery_confirmations_total": 5,
+					}).Error)
+				require.NoError(t, RecordRoutingKeyHealthSample(201, 1, RoutingKeySourceKeyChannel, true, 10_000, now.Unix()))
+				for range 4 {
+					require.NoError(t, RecordRoutingKeyHealthSample(201, 1, RoutingKeySourceKeyChannel, true, 120, now.Unix()))
+				}
+				assert.Equal(t, phase, GetRoutingKeyRecoveryState(201).Phase, "高延迟窗口不能当作正常")
+				require.NoError(t, RecordRoutingKeyHealthSample(201, 1, RoutingKeySourceKeyChannel, true, 120, now.Unix()))
+				assert.Equal(t, RoutingKeyRecoveryState{}, GetRoutingKeyRecoveryState(201))
+				summary = GetRoutingKeyHealthSummary(201, common.ChannelStatusEnabled, UpstreamAvailabilityRoutable, now)
+				assert.Equal(t, RoutingKeyHealthNormal, summary.Status)
+				assert.Len(t, summary.HealthSamples, 5)
+			}
 		})
 	}
 }
@@ -900,6 +918,27 @@ func TestRoutingKeyRecoveryCadenceRestoresAutoDisabledKey(t *testing.T) {
 	assert.Zero(t, health.RecoveryNextTestAt)
 	assert.Equal(t, RoutingKeyRecoveryConfirmations, health.RecoveryConfirmationsDone)
 	assert.Equal(t, common.ChannelStatusEnabled, keyStatusForTest(t, db, key.RoutingKeyID))
+
+	// 再次失效后，首次探测和四次确认就足以使窗口恢复正常。
+	for range routingKeyHealthWindowSize {
+		require.NoError(t, RecordRoutingKeyHealthSample(key.RoutingKeyID, channel.Id, RoutingKeySourceKeyChannel, false, 0, now.Unix()))
+	}
+	for range 4 {
+		now = now.Add(RoutingKeyRecoveryConfirmInterval)
+		require.NoError(t, RecordRoutingKeyRecoverySample(key.RoutingKeyID, channel.Id, RoutingKeySourceKeyChannel, true, 120, now))
+	}
+	assert.Equal(t, 3, GetRoutingKeyRecoveryState(key.RoutingKeyID).ConfirmationsDone)
+	now = now.Add(RoutingKeyRecoveryConfirmInterval)
+	require.NoError(t, RecordRoutingKeyRecoverySample(key.RoutingKeyID, channel.Id, RoutingKeySourceKeyChannel, true, 120, now))
+	assert.Equal(t, RoutingKeyRecoveryState{LastTestAt: now.Unix()}, GetRoutingKeyRecoveryState(key.RoutingKeyID))
+
+	// 升级前遗留的正常密钥不能再被旧的确认计划选中。
+	require.NoError(t, db.Model(&RoutingKeyHealth{}).Where("routing_key_id = ?", key.RoutingKeyID).
+		Updates(map[string]any{"recovery_phase": RoutingKeyRecoveryPhaseConfirming, "recovery_next_test_at": now.Unix()}).Error)
+	candidates, err := ListDueRoutingKeyRecoveryCandidates(now)
+	require.NoError(t, err)
+	assert.Empty(t, candidates)
+	assert.Equal(t, RoutingKeyRecoveryState{LastTestAt: now.Unix()}, GetRoutingKeyRecoveryState(key.RoutingKeyID))
 }
 
 func keyStatusForTest(t *testing.T, db *gorm.DB, routingKeyID uint) int {
@@ -1434,6 +1473,58 @@ func TestUpstreamChannelDatabaseCompatibility(t *testing.T) {
 			missingGroup, err := SearchChannels("child-searchable", "vip", "gpt-4o-mini", true)
 			require.NoError(t, err)
 			assert.Empty(t, missingGroup)
+
+			// 父渠道汇总了不同子密钥的模型。恢复任务只能使用当前密钥允许且分组匹配的模型。
+			require.NoError(t, db.Model(account).Update("sync_status", UpstreamSiteSyncSuccess).Error)
+			require.NoError(t, db.Model(channel).Updates(map[string]any{
+				"models": "seedance2.0-930,gpt-4o-mini", "test_model": "seedance2.0-930",
+				"model_mapping": `{"alias":"gpt-4o-mini"}`,
+			}).Error)
+			require.NoError(t, db.Model(key).Updates(map[string]any{
+				"models": "restricted,vip-only,gpt-4o-mini", "models_synced": true,
+				"allowed_models": `["vip-only","gpt-4o-mini"]`,
+			}).Error)
+			require.NoError(t, db.Create(&[]UpstreamKeyAbility{
+				{UpstreamKeyID: key.ID, Group: "default", Model: "restricted", Enabled: true},
+				{UpstreamKeyID: key.ID, Group: "vip", Model: "vip-only", Enabled: true},
+			}).Error)
+			now := time.Now()
+			for range routingKeyHealthWindowSize {
+				require.NoError(t, RecordRoutingKeyHealthSample(platformRoutingKeyID, channel.Id, RoutingKeySourcePlatformSite, false, 10, now.Unix()))
+			}
+			candidates, err := ListDueRoutingKeyRecoveryCandidates(now)
+			require.NoError(t, err)
+			require.Len(t, candidates, 1)
+			candidate := candidates[0]
+			require.Equal(t, platformRoutingKeyID, candidate.RoutingKeyID)
+			models, err := candidate.TestModels("default")
+			require.NoError(t, err)
+			require.Equal(t, []string{"gpt-4o-mini"}, models)
+			selected, err := GetRoutingKeyForRecoveryTest(candidate.Channel, candidate.RoutingKeyID, "default", models[0], now)
+			require.NoError(t, err)
+			assert.Equal(t, key.ID, selected.UpstreamKeyID)
+			_, err = GetRoutingKeyForRecoveryTest(candidate.Channel, candidate.RoutingKeyID, "default", "seedance2.0-930", now)
+			require.ErrorContains(t, err, "does not support the test model")
+			candidate.Channel.TestModel = common.GetPointer("alias")
+			models, err = candidate.TestModels("default")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"alias", "gpt-4o-mini"}, models)
+			models, err = candidate.TestModels("vip")
+			require.NoError(t, err)
+			assert.Equal(t, []string{"vip-only"}, models)
+			models, err = candidate.TestModels("other")
+			require.NoError(t, err)
+			assert.Empty(t, models)
+
+			for range routingKeyHealthWindowSize {
+				require.NoError(t, RecordRoutingKeyHealthSample(platformRoutingKeyID, channel.Id, RoutingKeySourcePlatformSite, true, 120, now.Unix()))
+			}
+			require.NoError(t, db.Model(&RoutingKeyHealth{}).Where("routing_key_id = ?", platformRoutingKeyID).
+				Updates(map[string]any{"recovery_phase": RoutingKeyRecoveryPhaseProbing, "recovery_next_test_at": now.Add(time.Minute).Unix()}).Error)
+			candidates, err = ListDueRoutingKeyRecoveryCandidates(now)
+			require.NoError(t, err)
+			assert.Empty(t, candidates)
+			assert.Empty(t, GetRoutingKeyRecoveryState(platformRoutingKeyID))
 
 			require.NoError(t, DeleteUpstreamData(db, []int{channel.Id}))
 			var accountCount int64

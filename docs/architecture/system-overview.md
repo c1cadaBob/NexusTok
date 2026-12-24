@@ -1,7 +1,7 @@
 # 系统总览与请求生命周期
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-10-14
+> 事实基线日期：2026-12-24
 > 主要代码来源：`main.go`、`router/main.go`、`router/`、`middleware/`、`controller/`、`service/`、`model/main.go`、`common/`
 > 关联详细文档：[`README.md`](./README.md)、[`authentication-and-authorization.md`](./authentication-and-authorization.md)、[`data-cache-and-background-jobs.md`](./data-cache-and-background-jobs.md)
 
@@ -241,17 +241,18 @@ preflight 容器完成健康检查；通过后删除 preflight，再创建保留
 - 独立 Redis、内存缓存和多节点部署会影响限流、缓存传播和插件生成观察窗口，不能只根据单节点测试判断集群语义。
 - `relaykit/` 必须独立构建，根模块的配置、数据库和计费不能下沉到该模块。
 
-### 7.1 密钥自动恢复测试边界（2026-10-13）
+### 7.1 密钥自动恢复测试边界（2026-12-24）
 
 失效健康状态或自动禁用状态的统一 `routing_key_id` 密钥，由 Master 节点的
 `routing_key_recovery` 系统任务按到期时间测试。普通多密钥和平台站点子密钥共用
-`routing_key_healths` 的最近 5 条样本窗口；首次失败间隔 30 分钟重试，首次成功后
-额外确认 5 次、每次间隔 5 分钟。确认失败不会提前结束本轮，任务结果只保存测试、
-成功、失败和下次到期数量，不记录密钥或上游响应正文。
+`routing_key_healths` 的最近 5 条样本窗口。首次失败间隔 30 分钟重试，首次成功后
+每隔 5 分钟最多额外确认 5 次。确认失败继续本轮，窗口正常则立即结束计划。
+任务结果只保存测试、成功、失败、跳过和下次到期数量，不记录密钥或上游响应正文。
 
 恢复测试使用显式密钥选择路径，正常 Relay 路由仍过滤失效密钥。手动禁用密钥和手动
-禁用父渠道始终排除；凭据不可解密、模型能力不可用、额度耗尽或过期等静态不可测试
-情况记录失败样本。Redis 不参与恢复调度、样本保存或判定。
+禁用父渠道始终排除。平台站点按子密钥能力和测试分组选模，没有适配模型或本地
+计价失败时跳过。凭据不可解密、额度耗尽或过期等静态校验失败仍按原规则记录。
+Redis 不参与恢复调度、样本保存或判定。
 
 ### 7.2 系统维护更新边界（2026-10-13）
 
@@ -333,6 +334,7 @@ DSN、密码、Token、Cookie、API Key、Authorization 和上游 URL。定向�
 
 | 日期 | 变更类型 | 变更前 | 变更后 | 影响范围 | 验证依据 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | 密钥自动恢复 | 父渠道默认模型可能被子密钥拒绝，正常密钥仍显示计划 | 按子密钥选模，窗口正常时清除计划 | 恢复任务与管理端 | 模拟上游与组件测试 |
 | 2026-09-25 | 初次建立 | 仓库中没有统一功能原理基线 | 建立启动、分层、请求链路、部署边界和限制说明 | `main.go`、`router/`、`middleware/`、`model/`、`service/`、`relay/` | `main.go`、`model/main.go`、`router/` 静态核对 |
 | 2026-10-13 | 密钥自动恢复测试 | 失效或自动禁用密钥没有统一的密钥级周期测试，后台任务索引未记录恢复测试职责 | Master 注册并调度 `routing_key_recovery`，按 30 分钟探测和 5 次/5 分钟确认写入统一健康样本；手动禁用不自动恢复，Redis 不参与 | `main.go`、`controller/system_task_handlers.go`、`model/routing_key_health.go` | SQLite 定向模型/控制器测试、前端受影响组件测试；MySQL/PostgreSQL DSN 未配置 |
 | 2026-09-30 | 系统维护更新与回滚 | 前端直连 GitHub 且没有后端运维任务；旧版回滚会消耗唯一备份 | 增加 RootAuth 维护接口、SystemTask 进度、GitHub 缓存/checksum、裸机稳定备份交换、Docker helper/健康检查和重启探活 | `router/api-router.go`、`controller/system_update.go`、`service/system_update*.go`、`main.go`、维护页 | `go test ./service ./model ./controller ./router`、前端定向测试；未进行生产容器切换 |

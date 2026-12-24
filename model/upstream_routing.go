@@ -279,7 +279,10 @@ func parseChannelModelMappingForRouting(channel *Channel) map[string]string {
 }
 
 func resolveChannelUpstreamModelName(channel *Channel, modelName string) string {
-	modelMap := parseChannelModelMappingForRouting(channel)
+	return resolveMappedModelName(parseChannelModelMappingForRouting(channel), modelName)
+}
+
+func resolveMappedModelName(modelMap map[string]string, modelName string) string {
 	if len(modelMap) == 0 || strings.TrimSpace(modelName) == "" {
 		return modelName
 	}

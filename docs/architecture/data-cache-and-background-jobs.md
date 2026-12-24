@@ -1,7 +1,7 @@
 # 数据库、缓存与后台任务
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-10-13
+> 事实基线日期：2026-12-24
 > 主要代码来源：`model/main.go`、`common/database.go`、`common/redis.go`、`model/channel_cache.go`、`model/sync.go`、`service/system_task.go`、`service/task_polling.go`、`main.go`
 > 关联详细文档：[`system-overview.md`](./system-overview.md)、[`authentication-and-authorization.md`](./authentication-and-authorization.md)、[`tasks-and-plugins.md`](./tasks-and-plugins.md)、[`../rate-limiting.md`](../rate-limiting.md)
 
@@ -370,14 +370,19 @@ preflight、failed 或 helper 容器继续切换。稳定 backup 容器不再是
 **变更后**：新增 `routing_key_recovery` SystemTask，由 Master 节点通过现有
 `SystemTask` 数据库租约每分钟扫描到期候选。候选同时覆盖普通多密钥和平台站点
 子密钥，排除手动禁用密钥和手动禁用父渠道。任务的 Payload/State/Result 继续复用
-现有 JSON 字段，不新增数据库表或 SystemTask 列；Result 只记录 `tested`、
-`succeeded`、`failed`、`next_due` 数量。
+现有 JSON 字段，不新增数据库表或 SystemTask 列。Result 记录 `tested`、
+`succeeded`、`failed`、`skipped`、`next_due` 数量。
 
 恢复测试前端和后端都使用统一的显式 `routing_key_id` 选择路径。健康样本仍写入
 `routing_key_healths`，新增的恢复阶段、下次测试时间、最近测试时间和确认进度字段
 由 GORM `AutoMigrate` 在 SQLite、MySQL、PostgreSQL 上复用现有表扩展能力。首次失败
-下次测试为 30 分钟，首次成功后额外确认 5 次、每次间隔 5 分钟；确认失败不中断本轮。
+下次测试为 30 分钟，首次成功后最多额外确认 5 次、每次间隔 5 分钟。确认失败不中断本轮。
 Redis 不保存恢复状态，也不作为恢复判定来源。
+
+自 2026-12-24 起，`recordRoutingKeySample` 在同一事务中更新窗口并结束已恢复正常的计划，
+保留 `recovery_last_test_at`。扫描时对已启用且正常的旧计划按阶段和样本统计值做条件更新，
+不等下次测试到期。平台站点手动测试结束时刷新渠道列表、详情、子密钥和站点状态查询，
+无需等待子密钥的 30 秒缓存过期。数据库结构保持不变。
 
 ## 9. 维护时需要同步的关联模块
 
@@ -387,6 +392,7 @@ Redis 不保存恢复状态，也不作为恢复判定来源。
 
 | 日期 | 变更类型 | 变更前 | 变更后 | 影响范围 | 验证依据 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | 恢复状态持久化 | 窗口正常后恢复字段可能残留 | 同一事务结束计划，扫描清理旧状态，测试结束刷新子密钥 | `routing_key_healths` 及前端查询 | SQLite 3.50.4、MySQL 8.2.0、PostgreSQL 15.19 和组件测试 |
 | 2026-09-25 | 初次建立 | 仓库中没有统一功能原理基线 | 建立数据库选择、缓存生命周期、系统任务 Runner 和后台任务入口说明 | `model/`、`common/`、`service/system_task.go`、`main.go` | 数据库初始化、Redis、Runner 和启动注册代码静态核对 |
 | 2026-09-26 | 平台资源同步补充 | 平台站点同步主要以单个总快照和站点状态表示 | 增加资源类型独立状态、最近成功快照保留、完整分页缺失判定和安全验证失败回退基线 | 平台站点缓存、同步任务、资源查询 | `service/upstream_site.go` 当前快照逻辑与新增资源模型设计核对 |
 | 2026-09-27 | NewAPI 类平台资源失败持久化 | 认证成功后的 Token 分页失败可能阻断身份/余额保存，Cookie 轮换和资源失败状态无法稳定写入；失败轮次与最近成功时间边界不清晰 | 先保存认证轮换凭据，再按身份、用量、密钥和模型写入可用部分快照；分页/权限/安全验证失败保留旧密钥和能力，不执行缺失判定，不更新 `last_sync_at`，资源表保留最近成功时间和本次失败状态 | 平台站点数据库快照、后台同步、渠道缓存和路由模型索引 | `service/upstream_site.go`、`service/upstream_site_adapters.go`、`model/platform_site_resources.go`、SQLite 回归测试 |

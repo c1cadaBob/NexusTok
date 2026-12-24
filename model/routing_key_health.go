@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/setting/ratio_setting"
 
 	"gorm.io/gorm"
 )
@@ -94,6 +95,46 @@ type RoutingKeyRecoveryCandidate struct {
 	Status             int
 	AvailabilityReason string
 	Channel            *Channel
+	upstreamKeyID      uint
+	effectiveModels    []string
+}
+
+// TestModels 按当前子密钥的有效模型和测试用户分组筛选恢复模型，优先使用兼容的渠道测试模型。
+func (candidate *RoutingKeyRecoveryCandidate) TestModels(group string) ([]string, error) {
+	if candidate.Source != RoutingKeySourcePlatformSite || len(candidate.effectiveModels) == 0 {
+		return nil, nil
+	}
+	var abilities []UpstreamKeyAbility
+	if err := DB.Where("upstream_key_id = ? AND enabled = ?", candidate.upstreamKeyID, true).Find(&abilities).Error; err != nil {
+		return nil, err
+	}
+	supported := make(map[string]bool, len(candidate.effectiveModels))
+	for _, name := range candidate.effectiveModels {
+		supported[ratio_setting.RoutingMatchModelName(name)] = len(abilities) == 0
+	}
+	for _, ability := range abilities {
+		if ability.Group != "" && ability.Group != group {
+			continue
+		}
+		name := ratio_setting.RoutingMatchModelName(ability.Model)
+		if _, exists := supported[name]; exists {
+			supported[name] = true
+		}
+	}
+	// 返回映射前的请求名，交给测试入口按正常流程处理端点、模型映射和计费。
+	names := candidate.effectiveModels
+	if candidate.Channel.TestModel != nil {
+		names = append([]string{*candidate.Channel.TestModel}, names...)
+	}
+	modelMap := parseChannelModelMappingForRouting(candidate.Channel)
+	models := make([]string, 0, len(names))
+	for _, name := range uniqueModelNames(names) {
+		target := resolveMappedModelName(modelMap, name)
+		if supported[ratio_setting.RoutingMatchModelName(target)] {
+			models = append(models, name)
+		}
+	}
+	return models, nil
 }
 
 func routingKeyHealthTableReady(tx *gorm.DB) bool {
@@ -256,7 +297,7 @@ func healthRecoveryStateDue(health *RoutingKeyHealth, now int64) bool {
 }
 
 // ListDueRoutingKeyRecoveryCandidates 只返回已到期的恢复测试候选。手动禁用的密钥和
-// 渠道始终排除；静态可用性由调用方继续判断，以便不可测试的密钥也能记录失败样本。
+// 渠道始终排除。平台子密钥仅携带选模需要的能力快照，实际测试时重新校验。
 func ListDueRoutingKeyRecoveryCandidates(now time.Time) ([]RoutingKeyRecoveryCandidate, error) {
 	if DB == nil || !routingKeyHealthTableReady(DB) {
 		return nil, nil
@@ -283,6 +324,7 @@ func ListDueRoutingKeyRecoveryCandidates(now time.Time) ([]RoutingKeyRecoveryCan
 
 		status := common.ChannelStatusEnabled
 		availabilityReason := UpstreamAvailabilityRoutable
+		var upstreamKey UpstreamKey
 		switch routingKey.Source {
 		case RoutingKeySourceKeyChannel:
 			var key ChannelKey
@@ -305,12 +347,12 @@ func ListDueRoutingKeyRecoveryCandidates(now time.Time) ([]RoutingKeyRecoveryCan
 				continue
 			}
 		case RoutingKeySourcePlatformSite:
-			var key UpstreamKey
+			key := &upstreamKey
 			if err := DB.Where(
 				"routing_key_id = ? AND channel_id = ?",
 				routingKey.ID,
 				routingKey.ChannelID,
-			).First(&key).Error; err != nil {
+			).First(key).Error; err != nil {
 				continue
 			}
 			status = key.Status
@@ -323,7 +365,7 @@ func ListDueRoutingKeyRecoveryCandidates(now time.Time) ([]RoutingKeyRecoveryCan
 					status != UpstreamKeyStatusAutoDisabled) {
 				continue
 			}
-			availabilityKey := key
+			availabilityKey := *key
 			if status == UpstreamKeyStatusAutoDisabled {
 				availabilityKey.Status = UpstreamKeyStatusEnabled
 			}
@@ -334,21 +376,30 @@ func ListDueRoutingKeyRecoveryCandidates(now time.Time) ([]RoutingKeyRecoveryCan
 
 		var health *RoutingKeyHealth
 		var savedHealth RoutingKeyHealth
-		if err := DB.Where("routing_key_id = ?", routingKey.ID).First(&savedHealth).Error; err == nil {
+		if err := DB.Omit("SamplesJSON").Where("routing_key_id = ?", routingKey.ID).First(&savedHealth).Error; err == nil {
 			health = &savedHealth
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
 		}
-		summaryStatus := status
-		if status == common.ChannelStatusAutoDisabled {
-			summaryStatus = common.ChannelStatusEnabled
+		summary, staticFailure := healthSummaryFromBase(common.ChannelStatusEnabled, availabilityReason)
+		if !staticFailure {
+			summary = routingKeyHealthSummaryFromRecord(health, now, false)
 		}
-		summary := GetRoutingKeyHealthSummary(
-			routingKey.ID,
-			summaryStatus,
-			availabilityReason,
-			now,
-		)
+		if status == common.ChannelStatusEnabled && summary.Status == RoutingKeyHealthNormal {
+			// 清理升级前遗留的计划。若窗口已被并发请求改写，留给下一次扫描判断。
+			if health.RecoveryPhase != "" {
+				if err := DB.Model(&RoutingKeyHealth{}).
+					Where("routing_key_id = ? AND recovery_phase = ? AND last_sample_at = ?", routingKey.ID, health.RecoveryPhase, health.LastSampleAt).
+					Where("sample_count = ? AND success_count = ? AND max_first_latency_ms = ?", health.SampleCount, health.SuccessCount, health.MaxFirstLatencyMs).
+					Updates(map[string]any{
+						"recovery_phase": "", "recovery_next_test_at": 0,
+						"recovery_confirmations_done": 0, "recovery_confirmations_total": 0,
+					}).Error; err != nil {
+					return nil, err
+				}
+			}
+			continue
+		}
 		if summary.Status != RoutingKeyHealthInvalid &&
 			status != common.ChannelStatusAutoDisabled &&
 			(health == nil || health.RecoveryPhase != RoutingKeyRecoveryPhaseConfirming) {
@@ -357,14 +408,19 @@ func ListDueRoutingKeyRecoveryCandidates(now time.Time) ([]RoutingKeyRecoveryCan
 		if !healthRecoveryStateDue(health, nowUnix) {
 			continue
 		}
-		candidates = append(candidates, RoutingKeyRecoveryCandidate{
+		candidate := RoutingKeyRecoveryCandidate{
 			RoutingKeyID:       routingKey.ID,
 			ChannelID:          routingKey.ChannelID,
 			Source:             routingKey.Source,
 			Status:             status,
 			AvailabilityReason: availabilityReason,
 			Channel:            &channel,
-		})
+		}
+		if routingKey.Source == RoutingKeySourcePlatformSite && upstreamKey.ModelsSynced {
+			candidate.upstreamKeyID = upstreamKey.ID
+			candidate.effectiveModels = upstreamKey.GetEffectiveModels()
+		}
+		candidates = append(candidates, candidate)
 	}
 	return candidates, nil
 }
@@ -426,84 +482,7 @@ func RecordRoutingKeyHealthSample(
 	if unixTime <= 0 {
 		unixTime = common.GetTimestamp()
 	}
-	if firstLatencyMs < 0 {
-		firstLatencyMs = 0
-	}
-	sanitizedErrorSummary := ""
-	if len(errorSummary) > 0 {
-		sanitizedErrorSummary = sanitizeRoutingKeyHealthErrorSummary(errorSummary[0])
-	}
-	source = strings.TrimSpace(source)
-
-	var lastErr error
-	for range 2 {
-		lastErr = DB.Transaction(func(tx *gorm.DB) error {
-			if !routingKeyHealthTableReady(tx) {
-				return nil
-			}
-			var health RoutingKeyHealth
-			err := lockForUpdate(tx).Where("routing_key_id = ?", routingKeyID).First(&health).Error
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
-			}
-			samples := make([]RoutingKeyHealthSample, 0, routingKeyHealthWindowSize)
-			if err == nil {
-				parsed, parseErr := healthSamplesFromJSON(health.SamplesJSON)
-				if parseErr != nil {
-					return parseErr
-				}
-				samples = append(samples, parsed...)
-			}
-			samples = append(samples, RoutingKeyHealthSample{
-				Success:        success,
-				FirstLatencyMs: firstLatencyMs,
-				CreatedAt:      unixTime,
-				ErrorSummary:   sanitizedErrorSummary,
-			})
-			if len(samples) > routingKeyHealthWindowSize {
-				samples = samples[len(samples)-routingKeyHealthWindowSize:]
-			}
-			encoded, marshalErr := common.Marshal(samples)
-			if marshalErr != nil {
-				return marshalErr
-			}
-			sampleCount, successCount, maxFirstLatencyMs, lastFirstLatencyMs, lastSampleAt :=
-				summarizeHealthSamples(samples)
-			updates := map[string]any{
-				"channel_id":            channelID,
-				"source":                source,
-				"samples_json":          string(encoded),
-				"sample_count":          sampleCount,
-				"success_count":         successCount,
-				"max_first_latency_ms":  maxFirstLatencyMs,
-				"last_first_latency_ms": lastFirstLatencyMs,
-				"last_sample_at":        lastSampleAt,
-				"updated_at":            unixTime,
-			}
-			if err == nil {
-				return tx.Model(&RoutingKeyHealth{}).
-					Where("routing_key_id = ?", routingKeyID).
-					Updates(updates).Error
-			}
-			health = RoutingKeyHealth{
-				RoutingKeyID:       routingKeyID,
-				ChannelID:          channelID,
-				Source:             source,
-				SamplesJSON:        string(encoded),
-				SampleCount:        sampleCount,
-				SuccessCount:       successCount,
-				MaxFirstLatencyMs:  maxFirstLatencyMs,
-				LastFirstLatencyMs: lastFirstLatencyMs,
-				LastSampleAt:       lastSampleAt,
-				UpdatedAt:          unixTime,
-			}
-			return tx.Create(&health).Error
-		})
-		if lastErr == nil {
-			return nil
-		}
-	}
-	return lastErr
+	return recordRoutingKeySample(routingKeyID, channelID, source, success, firstLatencyMs, time.Unix(unixTime, 0), false, errorSummary...)
 }
 
 // RecordRoutingKeyRecoverySample 将恢复请求作为普通健康样本记录，并推进恢复测试节奏。
@@ -523,6 +502,17 @@ func RecordRoutingKeyRecoverySample(
 	if now.IsZero() {
 		now = time.Now()
 	}
+	if err := recordRoutingKeySample(routingKeyID, channelID, source, success, firstLatencyMs, now, true, errorSummary...); err != nil {
+		return err
+	}
+	if err := restoreAutoDisabledRoutingKeyIfHealthy(routingKeyID, channelID, success, now); err != nil {
+		return err
+	}
+	return ensureRoutingKeyRecoveryRetryIfStillInvalid(routingKeyID, channelID, now)
+}
+
+// 手动测试、真实请求和自动探测共用同一窗口，写入样本时在同一行锁内结束已恢复的计划。
+func recordRoutingKeySample(routingKeyID uint, channelID int, source string, success bool, firstLatencyMs int64, now time.Time, recovery bool, errorSummary ...string) error {
 	nowUnix := now.Unix()
 	if firstLatencyMs < 0 {
 		firstLatencyMs = 0
@@ -570,89 +560,62 @@ func RecordRoutingKeyRecoverySample(
 			sampleCount, successCount, maxFirstLatencyMs, lastFirstLatencyMs, lastSampleAt :=
 				summarizeHealthSamples(samples)
 
-			phase := health.RecoveryPhase
-			confirmationsDone := health.RecoveryConfirmationsDone
-			confirmationsTotal := health.RecoveryConfirmationsTotal
-			if confirmationsTotal <= 0 {
-				confirmationsTotal = RoutingKeyRecoveryConfirmations
+			health.RoutingKeyID = routingKeyID
+			health.ChannelID = channelID
+			health.Source = strings.TrimSpace(source)
+			health.SamplesJSON = string(encoded)
+			health.SampleCount = sampleCount
+			health.SuccessCount = successCount
+			health.MaxFirstLatencyMs = maxFirstLatencyMs
+			health.LastFirstLatencyMs = lastFirstLatencyMs
+			health.LastSampleAt = lastSampleAt
+			health.UpdatedAt = nowUnix
+			if recovery {
+				health.RecoveryLastTestAt = nowUnix
 			}
-			nextTestAt := nowUnix + int64(RoutingKeyRecoveryRetryInterval.Seconds())
-			if phase == RoutingKeyRecoveryPhaseConfirming {
-				confirmationsDone++
-				if confirmationsDone < confirmationsTotal {
-					nextTestAt = nowUnix + int64(RoutingKeyRecoveryConfirmInterval.Seconds())
-				} else {
-					confirmationsDone = confirmationsTotal
-					phase = ""
-					nextTestAt = 0
-				}
-			} else if success {
-				phase = RoutingKeyRecoveryPhaseConfirming
-				confirmationsDone = 0
-				nextTestAt = nowUnix + int64(RoutingKeyRecoveryConfirmInterval.Seconds())
-			} else {
-				phase = RoutingKeyRecoveryPhaseProbing
-				confirmationsDone = 0
-			}
-
-			values := map[string]any{
-				"channel_id":                   channelID,
-				"source":                       strings.TrimSpace(source),
-				"samples_json":                 string(encoded),
-				"sample_count":                 sampleCount,
-				"success_count":                successCount,
-				"max_first_latency_ms":         maxFirstLatencyMs,
-				"last_first_latency_ms":        lastFirstLatencyMs,
-				"last_sample_at":               lastSampleAt,
-				"updated_at":                   nowUnix,
-				"recovery_phase":               phase,
-				"recovery_next_test_at":        nextTestAt,
-				"recovery_last_test_at":        nowUnix,
-				"recovery_confirmations_done":  confirmationsDone,
-				"recovery_confirmations_total": confirmationsTotal,
-			}
-			if err == nil {
-				if updateErr := tx.Model(&RoutingKeyHealth{}).
-					Where("routing_key_id = ?", routingKeyID).
-					Updates(values).Error; updateErr != nil {
-					return updateErr
-				}
-			} else {
-				health = RoutingKeyHealth{
-					RoutingKeyID:               routingKeyID,
-					ChannelID:                  channelID,
-					Source:                     strings.TrimSpace(source),
-					SamplesJSON:                string(encoded),
-					SampleCount:                sampleCount,
-					SuccessCount:               successCount,
-					MaxFirstLatencyMs:          maxFirstLatencyMs,
-					LastFirstLatencyMs:         lastFirstLatencyMs,
-					LastSampleAt:               lastSampleAt,
-					UpdatedAt:                  nowUnix,
-					RecoveryPhase:              phase,
-					RecoveryNextTestAt:         nextTestAt,
-					RecoveryLastTestAt:         nowUnix,
-					RecoveryConfirmationsDone:  confirmationsDone,
-					RecoveryConfirmationsTotal: confirmationsTotal,
-				}
-				if createErr := tx.Create(&health).Error; createErr != nil {
-					return createErr
+			if recovery || health.RecoveryPhase != "" {
+				if routingKeyHealthSummaryFromRecord(&health, now, false).Status == RoutingKeyHealthNormal {
+					health.RecoveryPhase = ""
+					health.RecoveryNextTestAt = 0
+					health.RecoveryConfirmationsDone = 0
+					health.RecoveryConfirmationsTotal = 0
+				} else if recovery {
+					health.scheduleNextRecoveryTest(success, now)
 				}
 			}
-			return nil
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return tx.Create(&health).Error
+			}
+			return tx.Model(&health).Select("*").Omit("routing_key_id").UpdateColumns(&health).Error
 		})
 		if lastErr == nil {
-			break
+			return nil
 		}
 	}
-	if lastErr != nil {
-		return lastErr
-	}
+	return lastErr
+}
 
-	if err := restoreAutoDisabledRoutingKeyIfHealthy(routingKeyID, channelID, success, now); err != nil {
-		return err
+func (health *RoutingKeyHealth) scheduleNextRecoveryTest(success bool, now time.Time) {
+	if health.RecoveryConfirmationsTotal <= 0 {
+		health.RecoveryConfirmationsTotal = RoutingKeyRecoveryConfirmations
 	}
-	return ensureRoutingKeyRecoveryRetryIfStillInvalid(routingKeyID, channelID, now)
+	if health.RecoveryPhase == RoutingKeyRecoveryPhaseConfirming {
+		health.RecoveryConfirmationsDone++
+		if health.RecoveryConfirmationsDone >= health.RecoveryConfirmationsTotal {
+			health.RecoveryPhase = ""
+			health.RecoveryNextTestAt = 0
+			return
+		}
+	} else {
+		health.RecoveryConfirmationsDone = 0
+		if !success {
+			health.RecoveryPhase = RoutingKeyRecoveryPhaseProbing
+			health.RecoveryNextTestAt = now.Add(RoutingKeyRecoveryRetryInterval).Unix()
+			return
+		}
+		health.RecoveryPhase = RoutingKeyRecoveryPhaseConfirming
+	}
+	health.RecoveryNextTestAt = now.Add(RoutingKeyRecoveryConfirmInterval).Unix()
 }
 
 func restoreAutoDisabledRoutingKeyIfHealthy(routingKeyID uint, channelID int, success bool, now time.Time) error {

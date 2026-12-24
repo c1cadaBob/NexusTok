@@ -1,7 +1,7 @@
 # 上游渠道与平台站点设计
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-10-14
+> 事实基线日期：2026-12-24
 > 主要代码来源：`model/upstream_channel.go`、`model/routing_key.go`、`service/upstream_site.go`、`controller/upstream_channel.go`、`controller/channel-test.go`
 > 关联架构文档：[`docs/architecture/relay-routing-and-conversion.md`](architecture/relay-routing-and-conversion.md)、[`docs/architecture/provider-capability-matrix.md`](architecture/provider-capability-matrix.md)、[`docs/architecture/data-cache-and-background-jobs.md`](architecture/data-cache-and-background-jobs.md)、[`平台站点资源获取比较`](platform-site-resource-acquisition-comparison.md)
 
@@ -648,6 +648,14 @@ Cookie 手动输入。认证方式和站点地址在宽屏使用约 `2fr 8fr` �
 Query Cache。资源面板展示管理/Relay 地址、平台身份、余额、已用额度、额度单位、
 当前分组及倍率、协议端点、密钥统计、最近成功同步时间、旧快照和资源级失败原因。
 
+### 8.1 子密钥测试与健康状态（2026-12-24）
+
+手动测试传递全局 `key_id` 和所选 `model`。单次测试或整批测试完成后，弹窗与展开行
+共享的子密钥查询会重新获取健康状态。自动恢复使用同一子密钥已有的模型快照，与允许
+列表及测试用户分组能力取交集，优先使用匹配的渠道测试模型，并考虑本地计价配置。
+没有匹配模型时跳过，保留原健康样本。不会调用站点管理接口重新同步模型，也不会改用
+其他密钥。判定和退出条件见[密钥调度策略](key-routing-strategy.md)第 4.5 和 14.22 节。
+
 ## 9. 测试与验证
 
 单元测试覆盖：
@@ -696,6 +704,7 @@ New API Passkey/WebAuthn 和上游安全证明的自动完成能力。
 
 | 日期 | 变更类型 | 变更前 | 变更后 | 影响范围 | 验证依据 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | 平台子密钥测试 | 自动选模可能与指定子密钥不符，测试后页面仍用旧缓存 | 按密钥能力选模，手动测试后刷新子密钥查询 | 测试弹窗和子表 | 模拟上游和前端渠道测试 |
 | 2026-09-26 | 认证与资源同步基线 | 账号密码遇到 2FA 时只返回普通认证错误；快照主要覆盖余额、模型和密钥 | 增加短期认证流程、两类会话刷新契约、资源级失败/快照保留、管理/Relay 地址分离和新增资源接口设计基线 | NewAPI/Sub2API 认证、同步、管理端和测试 | 参考源路由核对；`service/upstream_site*.go`、`controller/upstream_channel.go`、参考项目认证实现 |
 | 2026-10-01 | Sub2API 登录服务条款兼容 | Sub2API 账号密码登录未读取公开条款设置，2FA 不携带最新版本，条款拒绝与凭据/安全验证状态边界不清 | 仅 Sub2API 密码登录按 `GET /api/v1/settings/public` 的启用标记和非空 revision 可选发送 `agreed_revision`；设置失败回退旧协议，2FA 重新读取，条款拒绝独立分类并保留最近成功快照；New API 不读取或发送该字段，不发送 `not_in_cn_confirmed`，不新增数据库结构 | Sub2API 认证、2FA、后台同步状态、快照和资源面板 | `service/upstream_site.go`、`service/upstream_site_adapters.go`、`service/platform_site_auth_flow.go`、`service/upstream_site_test.go`；Sub2API 参考源公开 DTO；SQLite 3.50.4、MySQL 8.2.0、PostgreSQL 15.19 矩阵 |
 

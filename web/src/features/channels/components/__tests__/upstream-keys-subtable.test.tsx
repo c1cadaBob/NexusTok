@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@c1cadabob.dev
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  QueryClient,
+  QueryClientProvider,
+  useQuery,
+} from '@tanstack/react-query'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import * as React from 'react'
@@ -667,10 +671,19 @@ function ChannelTestHarness(props: {
 
 function UpstreamKeysWithTestDialogHarness(props: { channel: Channel }) {
   const { open, setOpen } = useChannels()
+  const { data } = useQuery({
+    queryKey: ['upstream-keys', props.channel.id],
+    queryFn: () => channelsApi.getUpstreamKeys(props.channel.id),
+    staleTime: 30_000,
+  })
+  const channel = {
+    ...props.channel,
+    upstream_keys: data?.data?.items ?? props.channel.upstream_keys,
+  }
 
   return (
     <>
-      <UpstreamKeysSubTable channel={props.channel} />
+      <UpstreamKeysSubTable channel={channel} />
       <ChannelTestDialog
         open={open === 'test-channel'}
         onOpenChange={(nextOpen) => {
@@ -764,6 +777,37 @@ test('平台站点测试弹窗按所选密钥过滤模型并透传全局 key_id'
       expect.any(Function)
     )
   })
+})
+
+test('手动测试完成后立即刷新子密钥的健康状态', async () => {
+  const user = userEvent.setup()
+  const key = upstreamKey({
+    health_status: 'degraded',
+    health_success_count: 4,
+  })
+  const restored = upstreamKey({
+    recovery_phase: undefined,
+    recovery_next_test_at: undefined,
+  })
+  vi.mocked(channelsApi.getUpstreamKeys)
+    .mockResolvedValueOnce({ success: true, data: { items: [key], total: 1 } })
+    .mockResolvedValue({ success: true, data: { items: [restored], total: 1 } })
+
+  renderWithProviders(
+    <UpstreamKeysWithTestDialogHarness channel={platformChannel(key)} />
+  )
+  expect(screen.getByText('Recovery test')).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Test Connection' }))
+  expect(await screen.findByDisplayValue('Production key')).toBeInTheDocument()
+  const button = screen
+    .getAllByRole('button', { name: 'Test Connection' })
+    .at(-1)
+  if (!button) throw new Error('未找到模型测试按钮')
+  await user.click(button)
+  await waitFor(() => {
+    expect(screen.queryByText('Recovery test')).not.toBeInTheDocument()
+  })
+  expect(screen.getByText('Normal')).toBeInTheDocument()
 })
 
 test('渠道级获取模型时不传递子密钥 key_id', async () => {

@@ -23,6 +23,7 @@ const (
 )
 
 var errRoutingKeySelectionUnavailable = errors.New("所选密钥已失效，请刷新密钥列表后重新选择")
+var ErrRecoveryModelUnavailable = errors.New("upstream key does not support the test model")
 
 type RoutingKey struct {
 	ID          uint   `json:"id" gorm:"primaryKey"`
@@ -760,13 +761,17 @@ func GetRoutingKeyForRecoveryTest(channel *Channel, routingKeyID uint, group, mo
 		}
 		availabilityKey := *key
 		availabilityKey.Status = UpstreamKeyStatusEnabled
-		if availabilityKey.AvailabilityReason(now) != UpstreamAvailabilityRoutable {
+		switch availabilityKey.AvailabilityReason(now) {
+		case UpstreamAvailabilityRoutable:
+		case UpstreamAvailabilityModelsUnavailable:
+			return nil, ErrRecoveryModelUnavailable
+		default:
 			return nil, errors.New("upstream key is not statically testable")
 		}
 		upstreamModelName := resolveChannelUpstreamModelName(channel, modelName)
 		if strings.TrimSpace(upstreamModelName) != "" &&
 			!upstreamKeySupportsModel(key, group, upstreamModelName) {
-			return nil, errors.New("upstream key does not support the test model")
+			return nil, ErrRecoveryModelUnavailable
 		}
 		if err := key.LoadSecret(); err != nil {
 			return nil, errors.New("upstream key credential is unavailable")

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
@@ -404,6 +405,98 @@ func TestResolveChannelTestUserIDUsesRequestUser(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Equal(t, 2, userID)
+}
+
+func TestRoutingKeyRecoveryUsesSelectedKeyModels(t *testing.T) {
+	withSelfUseModeDisabled(t)
+	withTieredBillingConfig(t, map[string]string{"gpt-4o-mini": "tiered_expr"},
+		map[string]string{"gpt-4o-mini": `tier("base", p + c)`})
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.RoutingKeyHealth{}, &model.UpstreamKey{}, &model.UpstreamKeyAbility{},
+		&model.PlatformSiteAccount{}, &model.SystemTask{}, &model.SystemTaskLock{}, &model.Log{},
+		&model.PlatformSiteUsageCost{}, &model.PlatformSiteUsageCostWindow{}))
+	previousSecret := common.CryptoSecret
+	common.CryptoSecret = "recovery-test-fixture"
+	t.Cleanup(func() { common.CryptoSecret = previousSecret })
+	service.InitHttpClient()
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		var request struct {
+			Model string `json:"model"`
+		}
+		assert.NoError(t, common.DecodeJson(r.Body, &request))
+		assert.Equal(t, "gpt-4o-mini", request.Model)
+		assert.Equal(t, "/v1/chat/completions", r.URL.Path)
+		assert.Equal(t, "Bearer fixture-child", r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"test","model":"gpt-4o-mini","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
+	}))
+	t.Cleanup(server.Close)
+	user := &model.User{Username: "root-test", Role: common.RoleRootUser, Group: "default"}
+	require.NoError(t, db.Create(user).Error)
+	channel := &model.Channel{
+		Name: "拼车站", Type: constant.ChannelTypeNewAPI, BaseURL: &server.URL,
+		UpstreamKind: model.UpstreamKindPlatformSite, Status: common.ChannelStatusEnabled,
+		Models: "seedance2.0-930,gpt-4o-mini", Group: "default",
+	}
+	require.NoError(t, db.Create(channel).Error)
+	now := time.Now()
+	require.NoError(t, db.Create(&model.PlatformSiteAccount{
+		ChannelID: channel.Id, Platform: model.PlatformNewAPI, BaseURL: server.URL,
+		SyncStatus: model.UpstreamSiteSyncSuccess, LastSyncAt: now.Unix(),
+	}).Error)
+	secret, err := model.EncryptPlatformSiteCredential(model.PlatformSiteCredential{AccessToken: "fixture-child"})
+	require.NoError(t, err)
+	keys := []model.UpstreamKey{
+		{ExternalID: "child", Models: "unpriced-test,gpt-4o-mini"},
+		{ExternalID: "restricted", Models: "gpt-4o-mini", AllowedModelsJSON: common.GetPointer("[]")},
+		{ExternalID: "unpriced", Models: "unpriced-test"},
+	}
+	for i := range keys {
+		key := &keys[i]
+		key.ChannelID, key.Status = channel.Id, model.UpstreamKeyStatusEnabled
+		key.SecretCiphertext, key.ModelsSynced = secret, true
+		require.NoError(t, db.Create(key).Error)
+		require.NoError(t, model.EnsureRoutingKeyForUpstreamKey(db, key))
+		for range 5 {
+			require.NoError(t, model.RecordRoutingKeyHealthSample(key.RoutingKeyID, channel.Id, model.RoutingKeySourcePlatformSite, false, 0, now.Unix()))
+		}
+	}
+	task, err := model.CreateSystemTask(model.SystemTaskTypeRoutingKeyRecovery, nil, nil)
+	require.NoError(t, err)
+	task, claimed, err := model.ClaimSystemTask(task.ID, task.Type, "test", now.Add(time.Minute).Unix())
+	require.NoError(t, err)
+	require.True(t, claimed)
+	routingKeyRecoveryHandler{}.Run(t.Context(), task, "test")
+
+	task, err = model.GetSystemTaskByTaskID(task.TaskID)
+	require.NoError(t, err)
+	require.Equal(t, model.SystemTaskStatusSucceeded, task.Status, task.Error)
+	var result routingKeyRecoveryResult
+	require.NoError(t, task.DecodeResult(&result))
+	summary := model.GetRoutingKeyHealthSummary(keys[0].RoutingKeyID, common.ChannelStatusEnabled, model.UpstreamAvailabilityRoutable, now)
+	require.Len(t, summary.HealthSamples, 5)
+	assert.Equal(t, 1, summary.SuccessCount, summary.HealthSamples[4].ErrorSummary)
+	assert.Equal(t, int32(1), calls.Load())
+	assert.Equal(t, routingKeyRecoveryResult{Tested: 1, Succeeded: 1, Skipped: 2, NextDue: 1}, result)
+	assert.Equal(t, model.RoutingKeyRecoveryPhaseConfirming, model.GetRoutingKeyRecoveryState(keys[0].RoutingKeyID).Phase)
+	assert.Empty(t, model.GetRoutingKeyRecoveryState(keys[1].RoutingKeyID))
+	assert.Empty(t, model.GetRoutingKeyRecoveryState(keys[2].RoutingKeyID))
+
+	// 第一次成功来自自动探测。手动补齐五条成功后，确认计划应立即清除。
+	for range 4 {
+		manual := testChannel(t.Context(), channel, user.Id, "gpt-4o-mini", "", false, keys[0].RoutingKeyID, 0)
+		require.NoError(t, manual.localErr)
+		require.Nil(t, manual.newAPIError)
+	}
+	assert.Equal(t, int32(5), calls.Load())
+	summary = model.GetRoutingKeyHealthSummary(keys[0].RoutingKeyID, common.ChannelStatusEnabled, model.UpstreamAvailabilityRoutable, time.Now())
+	assert.Equal(t, model.RoutingKeyHealthNormal, summary.Status)
+	state := model.GetRoutingKeyRecoveryState(keys[0].RoutingKeyID)
+	assert.Empty(t, state.Phase)
+	assert.Zero(t, state.NextTestAt)
+	assert.NotZero(t, state.LastTestAt)
 }
 
 func TestSelectChannelsForAutomaticTestPassiveRecoveryOnlyUsesAutoDisabled(t *testing.T) {

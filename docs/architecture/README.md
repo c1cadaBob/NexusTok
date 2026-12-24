@@ -1,7 +1,7 @@
 # NexusTok 功能原理与实现偏差文档
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-10-16
+> 事实基线日期：2026-12-24
 > 主要代码来源：`main.go`、`router/`、`middleware/`、`controller/`、`service/`、`model/`、`relay/`、`pkg/`、`constant/`
 > 关联详细文档：[`docs/authentication.md`](../authentication.md)、[`docs/rate-limiting.md`](../rate-limiting.md)、[`docs/key-routing-strategy.md`](../key-routing-strategy.md)、[`docs/upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md)、[`docs/plugin-api/`](../plugin-api/)
 
@@ -230,6 +230,7 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 
 | 日期 | 变更类型 | 变更前 | 变更后 | 影响范围 | 验证依据 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-24 | 密钥恢复入口 | 调度索引未区分恢复与生产路由 | 恢复任务在 `controller/system_task_handlers.go` 选模，健康窗口与退出条件见[密钥调度策略](../key-routing-strategy.md) | 密钥恢复与渠道测试 | `model/routing_key_health.go`、`controller/channel-test.go` |
 | 2026-10-13 | 按发布版本选择回滚与数据备份恢复 | 更新/回滚依赖裸机 `.backup` 文件或 Docker 稳定备份容器，维护页不能从已发布版本中选择目标 | `/api/system-update/latest` 返回已发布 Release 列表，更新/回滚按目标版本校验资产或镜像标签；Docker 先拉取镜像并 preflight，再备份 `/data`、日志和主数据库，Redis 不作为恢复源；成功后只保留正式目标容器，preflight/staging/failed 仅用于切换与失败恢复；不新增数据库 Schema 或迁移 | Root 维护接口、SystemTask JSON、裸机二进制、Docker helper/Compose、维护页面和数据备份 | `controller/system_update.go`、`service/system_update.go`、`service/system_update_backup.go`、`service/system_update_docker.go`、维护页测试；SQLite/本地定向测试通过，未执行生产切换、Docker 真实工具容器和完整三数据库实测 |
 | 2026-09-25 | 初次建立 | 仓库中没有统一功能原理基线 | 建立架构文档总索引、维护入口、状态定义和偏差判断方法 | `docs/architecture/`、后续功能文档维护流程 | `main.go`、`router/`、`middleware/`、`service/`、`model/`、`relay/`、`pkg/` 静态核对 |
 | 2026-09-26 | 平台站点同步回归修复 | 渠道 2、4、5 的登录响应分类、兼容回退边界和失败快照语义未在总索引中记录 | 记录真实登录 DTO、交互验证/WAF/网络诊断、404/405 回退和旧快照保留规则，并链接专项文档与测试入口 | 平台站点认证、同步、资源快照、路由可用性和管理员诊断 | `service/upstream_site.go`、`service/upstream_site_adapters.go`、`service/upstream_site_test.go`、`docs/upstream-channel-platform-sites.md` |
