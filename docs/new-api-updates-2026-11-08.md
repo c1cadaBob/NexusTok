@@ -67,7 +67,7 @@
 | 18 | 11-15 | [57345547](https://github.com/QuantumNous/new-api/commit/57345547be11b8cc0d58252622d7319545fc6fdd) | 插件 | 请求插件声明范围并由管理员统一确认 | 独立评估 |
 | 19 | 11-15 | [09ac035a](https://github.com/QuantumNous/new-api/commit/09ac035a2ab28371421943e33898b595501e5988) | 插件 | 修复多个请求插件作用域匹配 | 独立评估 |
 | 20 | 11-15 | [288dea54](https://github.com/QuantumNous/new-api/commit/288dea5499571c40aceee6c8b47b726fb6d21bc8) | 维护 | 精简项目议题与合并请求模板 | 维护 |
-| 21 | 11-15 | [1c63cc8c](https://github.com/QuantumNous/new-api/commit/1c63cc8c903630cf16611515d81b9785134daf19) | 转发 | 请求自身导致的错误不应停用渠道 | 待核对 |
+| 21 | 11-15 | [1c63cc8c](https://github.com/QuantumNous/new-api/commit/1c63cc8c903630cf16611515d81b9785134daf19) | 转发 | 请求自身导致的错误不应停用渠道 | 已修复 |
 | 22 | 11-16 | [f36c460f](https://github.com/QuantumNous/new-api/commit/f36c460f0e86bb814c88642daf3e4764a3886a8a) | 维护 | 维护者模板豁免规则 | 维护 |
 | 23 | 11-16 | [ab85ae75](https://github.com/QuantumNous/new-api/commit/ab85ae75d9e8b720daa85b2768c058361ae1459c) | 界面 | 特殊分组倍率规则默认折叠 | 待核对 |
 | 24 | 11-16 | [ce8fc49e](https://github.com/QuantumNous/new-api/commit/ce8fc49e4b1a874aa917dce4f1a8416c52ec8ec0) | 渠道 | 批量打标签在同一事务读取新渠道数据 | 已修复 |

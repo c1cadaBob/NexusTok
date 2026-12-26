@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -47,6 +48,24 @@ func EnableChannel(channelId int, usingKey string, channelName string) {
 	}
 }
 
+// IsLocalRelayError 区分请求本身的处理错误和渠道、传输或上游错误。
+// 适配器解析响应后也可能包装成网关错误，需保留原始错误来源。
+func IsLocalRelayError(err *types.NewAPIError) bool {
+	if err == nil || types.IsChannelError(err) || err.GetErrorType() != types.ErrorTypeNewAPIError {
+		return false
+	}
+	switch err.GetErrorCode() {
+	case types.ErrorCodeDoRequestFailed, types.ErrorCodeReadResponseBodyFailed, types.ErrorCodeBadResponseStatusCode,
+		types.ErrorCodeBadResponse, types.ErrorCodeBadResponseBody, types.ErrorCodeEmptyResponse, types.ErrorCodeAwsInvokeError:
+		return false
+	}
+	var inner *types.NewAPIError
+	if errors.As(err.Unwrap(), &inner) && inner != err {
+		return IsLocalRelayError(inner)
+	}
+	return true
+}
+
 func ShouldDisableChannel(err *types.NewAPIError) bool {
 	if !common.AutomaticDisableChannelEnabled {
 		return false
@@ -57,7 +76,7 @@ func ShouldDisableChannel(err *types.NewAPIError) bool {
 	if types.IsChannelError(err) {
 		return true
 	}
-	if types.IsSkipRetryError(err) {
+	if IsLocalRelayError(err) || types.IsSkipRetryError(err) {
 		return false
 	}
 	if operation_setting.ShouldDisableByStatusCode(err.StatusCode) {

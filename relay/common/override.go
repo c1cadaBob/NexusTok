@@ -73,6 +73,8 @@ type ParamOperation struct {
 	Logic      string               `json:"logic,omitempty"`      // AND, OR (默认OR)
 }
 
+var ErrParamOverrideRequestType = errors.New("请求值与覆盖规则要求的类型不符")
+
 type ParamOverrideReturnError struct {
 	Message    string
 	StatusCode int
@@ -670,7 +672,7 @@ func checkSingleCondition(data []byte, contextJSON string, condition ConditionOp
 
 	result, err := compareGjsonValues(value, targetValue, strings.ToLower(condition.Mode))
 	if err != nil {
-		return false, fmt.Errorf("comparison failed for path %s: %v", condition.Path, err)
+		return false, fmt.Errorf("comparison failed for path %s: %w", condition.Path, err)
 	}
 
 	if condition.Invert {
@@ -747,7 +749,7 @@ func compareEqual(jsonValue, targetValue gjson.Result) (bool, error) {
 
 	// 如果类型不同，报错
 	if jsonValue.Type != targetValue.Type {
-		return false, fmt.Errorf("compare for different types, got %v and %v", jsonValue.Type, targetValue.Type)
+		return false, fmt.Errorf("%w，收到 %v，预期 %v", ErrParamOverrideRequestType, jsonValue.Type, targetValue.Type)
 	}
 
 	switch jsonValue.Type {
@@ -764,10 +766,13 @@ func compareEqual(jsonValue, targetValue gjson.Result) (bool, error) {
 
 func compareNumeric(jsonValue, targetValue gjson.Result, operator string) (bool, error) {
 	// 只有数字类型才支持数值比较
-	if jsonValue.Type != gjson.Number || targetValue.Type != gjson.Number {
+	if targetValue.Type != gjson.Number {
 		return false, fmt.Errorf("numeric comparison requires both values to be numbers, got %v and %v", jsonValue.Type, targetValue.Type)
 	}
 
+	if jsonValue.Type != gjson.Number {
+		return false, fmt.Errorf("%w，收到 %v，预期数字", ErrParamOverrideRequestType, jsonValue.Type)
+	}
 	jsonNum := jsonValue.Num
 	targetNum := targetValue.Num
 

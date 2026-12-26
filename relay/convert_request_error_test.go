@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	kitreasoning "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/reasoning"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
+	"github.com/c1cadaBob/NexusTok/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,4 +97,64 @@ func hasHostDiagnosticCode(diagnostics []types.ConversionDiagnostic, code string
 		}
 	}
 	return false
+}
+
+func TestParamOverrideFailureClassification(t *testing.T) {
+	condition := func(mode string, value any) map[string]any {
+		return map[string]any{"operations": []any{map[string]any{
+			"path": "max_tokens", "mode": "set", "value": 512,
+			"conditions": []any{map[string]any{"path": "temperature", "mode": mode, "value": value}},
+		}}}
+	}
+	for _, tc := range []struct {
+		name     string
+		body     string
+		override map[string]any
+		code     types.ErrorCode
+		status   int
+		local    bool
+	}{
+		{name: "numeric rule meets a string request value", body: `{"temperature":"hot"}`, override: condition("gt", 1), code: types.ErrorCodeInvalidRequest, status: http.StatusBadRequest, local: true},
+		{name: "equality rule meets a request value of another type", body: `{"temperature":"1"}`, override: condition("full", 1), code: types.ErrorCodeInvalidRequest, status: http.StatusBadRequest, local: true},
+		{name: "numeric rule with a non-numeric rule value", body: `{"temperature":2}`, override: condition("gt", "1"), code: types.ErrorCodeChannelParamOverrideInvalid, status: http.StatusInternalServerError, local: false},
+		{name: "unsupported comparison mode", body: `{"temperature":2}`, override: condition("between", 1), code: types.ErrorCodeChannelParamOverrideInvalid, status: http.StatusInternalServerError, local: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := relaycommon.ApplyParamOverride([]byte(tc.body), tc.override, nil)
+			require.Error(t, err)
+
+			apiErr := newAPIErrorFromParamOverride(err)
+
+			assert.Equal(t, tc.code, apiErr.GetErrorCode())
+			assert.Equal(t, tc.status, apiErr.StatusCode)
+			assert.Equal(t, tc.local, service.IsLocalRelayError(apiErr))
+			assert.True(t, types.IsSkipRetryError(apiErr))
+		})
+	}
+}
+
+func TestLocalRequestErrorsDoNotDisableChannel(t *testing.T) {
+	prev, keywords, ranges := common.AutomaticDisableChannelEnabled, operation_setting.AutomaticDisableKeywords, operation_setting.AutomaticDisableStatusCodeRanges
+	t.Cleanup(func() {
+		common.AutomaticDisableChannelEnabled, operation_setting.AutomaticDisableKeywords, operation_setting.AutomaticDisableStatusCodeRanges = prev, keywords, ranges
+	})
+	common.AutomaticDisableChannelEnabled = true
+	operation_setting.AutomaticDisableKeywords = []string{"permission denied"}
+	require.NoError(t, operation_setting.AutomaticDisableStatusCodesFromString("401"))
+	keyword := errors.New("permission denied")
+	upstream := types.NewOpenAIError(keyword, types.ErrorCodeBadResponseStatusCode, 401)
+	for _, tc := range []struct {
+		err            *types.NewAPIError
+		local, disable bool
+	}{
+		{types.NewError(keyword, types.ErrorCodeConvertRequestFailed), true, false},
+		{types.NewErrorWithStatusCode(errors.New("本地拒绝"), types.ErrorCodeInvalidRequest, 401), true, false},
+		{types.NewError(keyword, types.ErrorCodeBadResponseBody), false, true},
+		{types.NewError(errors.New("配置错误"), types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry()), false, true},
+		{types.NewErrorWithStatusCode(upstream, types.ErrorCodeInvalidRequest, 401), false, true},
+		{types.NewError(errors.New("连接失败"), types.ErrorCodeDoRequestFailed), false, false},
+	} {
+		assert.Equal(t, tc.local, service.IsLocalRelayError(tc.err), tc.err.GetErrorCode())
+		assert.Equal(t, tc.disable, service.ShouldDisableChannel(tc.err), tc.err.GetErrorCode())
+	}
 }

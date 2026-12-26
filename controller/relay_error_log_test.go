@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -95,5 +96,36 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 	assert.NotContains(t, userOther, "admin_info")
 	for _, key := range []string{"channel_id", "channel_name", "channel_type"} {
 		assert.NotContains(t, userOther, key)
+	}
+}
+
+func TestChannelErrorHealthDatabaseMatrix(t *testing.T) {
+	previous := constant.ErrorLogEnabled
+	constant.ErrorLogEnabled = false
+	t.Cleanup(func() { constant.ErrorLogEnabled = previous })
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("未配置 " + dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.RoutingKeyHealth{}))
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			common.SetContextKey(ctx, constant.ContextKeyRoutingKeyId, 17)
+			common.SetContextKey(ctx, constant.ContextKeyChannelId, 101)
+			channel := types.ChannelError{ChannelId: 101}
+
+			processChannelError(ctx, channel, types.NewError(errors.New("请求转换失败"), types.ErrorCodeConvertRequestFailed), nil)
+			var rows int64
+			require.NoError(t, db.Model(&model.RoutingKeyHealth{}).Count(&rows).Error)
+			assert.Zero(t, rows)
+
+			processChannelError(ctx, channel, types.NewOpenAIError(errors.New("上游故障"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway), nil)
+			var health model.RoutingKeyHealth
+			require.NoError(t, db.First(&health, 17).Error)
+			assert.Equal(t, 1, health.SampleCount)
+			assert.Zero(t, health.SuccessCount)
+		})
 	}
 }
