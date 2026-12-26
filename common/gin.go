@@ -33,6 +33,14 @@ func IsRequestBodyTooLargeError(err error) bool {
 	return errors.As(err, &mbe)
 }
 
+// NormalizeRelayPath 仅在匹配中继路由时把游乐场路径映射为标准 API 路径。
+func NormalizeRelayPath(path string) string {
+	if rest, ok := strings.CutPrefix(path, "/pg/"); ok {
+		return "/v1/" + rest
+	}
+	return path
+}
+
 func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 	// 首先检查是否有 BodyStorage 缓存
 	if storage, exists := c.Get(KeyBodyStorage); exists && storage != nil {

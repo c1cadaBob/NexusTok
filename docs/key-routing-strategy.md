@@ -986,3 +986,9 @@ Origin、Capture ID 校验的失败消息。失败不调用完成接口、不创
 **变更前** 后端已支持火山方舟获取模型，前端可获取类型缺少 45，管理页缺失对应入口和同步配置。
 
 **变更后** 类型 45 开放原有模型获取、检查与同步选项。新建使用 ChannelSensitiveWrite 保护的 POST /api/channel/fetch_models，已保存渠道使用 ChannelOperate 保护的 GET /api/channel/fetch_models/:id，可按原规则选 key_id。常规方舟查询 /api/v3/models，特殊地址沿用 ChannelSpecialBases 的映射，不自动启用同步。
+
+## 2026-12-26 统一游乐场与中继 API 的渠道匹配路径
+
+**变更前** 游乐场在构建中继信息时才转换 /pg 前缀。候选过滤和高级自定义路由仍使用原路径，因而可能选不到支持 Chat 的渠道。
+
+**变更后** 渠道过滤、重试和高级自定义路由均把 /pg/ 前缀映为 /v1/，仅在路径起始位置生效。游乐场权限、日志原始地址、分组与密钥优先级保持不变。

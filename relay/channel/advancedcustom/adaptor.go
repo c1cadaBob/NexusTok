@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/c1cadaBob/NexusTok/relay/channel"
 	"github.com/c1cadaBob/NexusTok/relay/channel/claude"
@@ -399,12 +400,13 @@ func (a *Adaptor) resolve(c *gin.Context, info *relaycommon.RelayInfo) error {
 
 func incomingRequestPath(c *gin.Context, info *relaycommon.RelayInfo) string {
 	if c != nil && c.Request != nil && c.Request.URL != nil {
-		return c.Request.URL.Path
+		return common.NormalizeRelayPath(c.Request.URL.Path)
 	}
 	if info == nil {
 		return ""
 	}
-	return strings.Split(info.RequestURLPath, "?")[0]
+	path, _, _ := strings.Cut(info.RequestURLPath, "?")
+	return common.NormalizeRelayPath(path)
 }
 
 func (a *Adaptor) routeURL(info *relaycommon.RelayInfo) (string, error) {

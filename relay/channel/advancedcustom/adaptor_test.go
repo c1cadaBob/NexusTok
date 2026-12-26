@@ -882,3 +882,23 @@ func TestNativeGeminiStreamRoute(t *testing.T) {
 	assert.Equal(t, "sse", u.Query().Get("alt"))
 	assert.True(t, info.DisablePing)
 }
+
+func TestPlaygroundUsesChatRoute(t *testing.T) {
+	info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+		IncomingPath: "/v1/chat/completions", UpstreamPath: "https://gateway.example/chat", Converter: relayconvert.ConverterNone,
+	}}})
+	info.RequestURLPath = "/pg/chat/completions?stream=true"
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, info.RequestURLPath, nil)
+	for _, ctx := range []*gin.Context{c, nil} {
+		a := &Adaptor{}
+		require.NoError(t, a.resolve(ctx, info))
+		target, err := a.GetRequestURL(info)
+		require.NoError(t, err)
+		assert.Equal(t, "https://gateway.example/chat", target)
+	}
+	assert.Equal(t, info.RequestURLPath, c.Request.URL.String())
+	info.RequestURLPath = "/pg-other/chat/completions"
+	_, err := (&Adaptor{}).GetRequestURL(info)
+	require.Error(t, err)
+}
