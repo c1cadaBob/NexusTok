@@ -16,13 +16,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@c1cadabob.dev
 */
+import i18next from 'i18next'
 import { createContext, useContext } from 'react'
 
 import {
   BILLING_PRICING_VARS,
+  parseTiersFromExpr,
   splitBillingExprAndRequestRules,
 } from '@/features/pricing/lib/billing-expr'
-import { tryParseVisualConfig } from '@/features/pricing/lib/tier-expr'
+import { formatBillingCondition } from '@/features/pricing/lib/billing-expression/condition-display'
+import { compileBillingExpression } from '@/features/pricing/lib/billing-expression/parser'
+import { toIntlLocale } from '@/i18n/languages'
 
 import type { PricingSyncValues } from '../types'
 import {
@@ -134,40 +138,40 @@ export function getSyncExpressionPricing(
   expression: string,
   t: (key: string) => string
 ) {
+  if (compileBillingExpression(expression).status !== 'ready') return null
   const { billingExpr, requestRuleExpr } =
     splitBillingExprAndRequestRules(expression)
-  const config = tryParseVisualConfig(billingExpr)
-  if (!config) return null
-  // Do not turn malformed or overflowing upstream numbers into free prices.
-  const body = billingExpr.replaceAll(/"(?:\\.|[^"\\])*"/g, '')
-  for (const match of body.matchAll(/\*\s*([+\-\d.eE]+)/g)) {
-    if (!Number.isFinite(Number(match[1])) || Number(match[1]) < 0) return null
+  const tiers = parseTiersFromExpr(billingExpr)
+  // 同步表格使用每百万令牌的单价，混合按次计费时保留完整表达式。
+  if (!tiers.length || tiers.some((tier) => tier.billingUnit === 'request')) {
+    return null
   }
-  const fields = BILLING_PRICING_VARS.filter(
-    (field) =>
-      field.tierField && new RegExp(`\\b${field.key}\\s*\\*`).test(body)
-  )
+  const locale = toIntlLocale(i18next.resolvedLanguage || i18next.language)
   const conditionLabels = {
     p: t('Input tokens'),
     c: t('Output tokens'),
-    len: t('Length'),
+    len: t('Full input length'),
   }
   return {
     requestRuleExpr,
-    tiers: config.tiers.map((tier) => ({
+    tiers: tiers.map((tier) => ({
       label: tier.label,
-      condition: tier.conditions
-        .map(
-          (condition) =>
-            `${conditionLabels[condition.var]} ${condition.op} ${Number(condition.value).toLocaleString()}`
-        )
-        .join(' ∧ '),
-      lines: fields.map((field) => ({
-        label: t(field.shortLabel),
-        value: `$${formatPricingNumber(
-          field.tierField ? Number(tier[field.tierField]) : 0
-        )}`,
-      })),
+      condition: tier.conditionText
+        ? (formatBillingCondition(tier.conditionText, t, locale) ??
+          tier.conditionText)
+        : tier.conditions
+            .map(
+              ({ var: name, op, value }) =>
+                `${conditionLabels[name]} ${op} ${value.toLocaleString(locale)}`
+            )
+            .join(' ∧ '),
+      lines: BILLING_PRICING_VARS.flatMap(({ field, shortLabel }) => {
+        const price = field && tier[field]
+        if (typeof price !== 'number') return []
+        return [
+          { label: t(shortLabel), value: `$${formatPricingNumber(price)}` },
+        ]
+      }),
     })),
   }
 }

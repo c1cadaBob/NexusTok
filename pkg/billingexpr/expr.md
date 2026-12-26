@@ -398,3 +398,9 @@ This enables future evolution without breaking existing expressions.
 | Frontend display | `web/src/helpers/render.jsx`, `web/src/helpers/utils.jsx` |
 | Model detail | `web/src/components/table/model-pricing/modal/components/DynamicPricingBreakdown.jsx` |
 | Log display | `web/src/hooks/usage-logs/useUsageLogsData.jsx`, `web/src/components/table/usage-logs/UsageLogsColumnDefs.jsx` |
+
+## 2026-12-26 价格同步的阶梯预览
+
+**变更前** 手动同步预览按可视化编辑器能识别的形式提取价格。调整价格项顺序可能导致只能显示源码，按整段表达式选取字段也无法准确表示各档的价格项。
+
+**变更后** 同步表格和确认对话框共用 `getSyncExpressionPricing`，按本站 `parseTiersFromExpr` 识别的各档字段分别显示每百万令牌单价。缺少字段时不展示该项，明确写入的零价保留。带按次档位、无法解析或不能完整展示的表达式保留源码。此处只读取表达式，不改变写入、预扣和结算规则。

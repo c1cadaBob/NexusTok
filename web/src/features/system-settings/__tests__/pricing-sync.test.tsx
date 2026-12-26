@@ -18,6 +18,7 @@ For commercial licensing, please contact support@c1cadabob.dev
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
+  act,
   cleanup,
   render,
   screen,
@@ -25,6 +26,7 @@ import {
   waitFor,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import i18next from 'i18next'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -35,8 +37,10 @@ import {
 } from '@/features/model-pricing/pricing'
 import { api } from '@/lib/api'
 
+import { SyncPriceCell } from '../models/upstream-price-cells'
 import { UpstreamRatioSync } from '../models/upstream-ratio-sync'
 import {
+  describeSyncPrice,
   getSyncPriceLines,
   type PricingSourceSelections,
 } from '../models/upstream-ratio-sync-helpers'
@@ -207,6 +211,59 @@ describe('pricing synchronization', () => {
     expect(screen.getByText('$0.2')).toBeVisible()
     expect(screen.getByText('$0.4')).toBeVisible()
     expect(screen.getByText(custom)).toBeVisible()
+  })
+
+  it('同步表格与确认预览仅在明确设置零价的阶梯展示免费缓存', () => {
+    const values = {
+      billing_mode: 'tiered_expr',
+      billing_expr:
+        'len <= 128000 ? tier("short", p * 2 + cr * 0 + cc1h * 5 + c * 8) : tier("long", p * 4 + c * 12)',
+    }
+    render(<SyncPriceCell values={values} />)
+    expect(screen.getAllByText('Cache Read')).toHaveLength(1)
+    expect(screen.getAllByText('Cache Write (1h)')).toHaveLength(1)
+    expect(
+      screen.getAllByRole('definition').map((cell) => cell.textContent)
+    ).toEqual(['$2', '$8', '$0', '$5', '$4', '$12'])
+    const preview = describeSyncPrice(values, (key) => key)
+    expect(preview).toContain('Cache Read: $0')
+    expect(preview.split('long\n')[1]).toBe('Input: $4\nOutput: $12')
+  })
+
+  it('切换界面语言时按当前区域格式化完整输入长度', async () => {
+    const previous = i18next.language
+    render(
+      <SyncPriceCell
+        values={{
+          billing_mode: 'tiered_expr',
+          billing_expr:
+            'len <= 128000 ? tier("short", p * 2) : tier("long", p * 4)',
+        }}
+      />
+    )
+    try {
+      await act(() => i18next.changeLanguage('zhCN'))
+      expect(screen.getByText(/128,000/)).toBeVisible()
+      await act(() => i18next.changeLanguage('fr'))
+      expect(
+        screen.getByText(/128\u202f000/, { normalizer: (text) => text })
+      ).toBeVisible()
+    } finally {
+      await act(() => i18next.changeLanguage(previous))
+    }
+  })
+
+  it.each([
+    'tier("request", fixed(0.1))',
+    'len <= 100 ? tier("a", p * 2) : tier("b", fixed(0))',
+    'tier("base", p * 2) * (header("speed") == "fast" ? 1e309 : 1)',
+  ])('无法按每百万令牌报价时保留原始表达式 %s', (source) => {
+    const values = { billing_mode: 'tiered_expr', billing_expr: source }
+    render(<SyncPriceCell values={values} />)
+    expect(screen.getByText(source)).toBeVisible()
+    expect(describeSyncPrice(values, (key) => key)).toBe(
+      `Expression pricing\n${source}`
+    )
   })
 
   it('shows a mobile comparison list and preserves source-wide selection', async () => {

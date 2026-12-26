@@ -90,7 +90,7 @@
 | 41 | 11-22 | [1a395c76](https://github.com/QuantumNous/new-api/commit/1a395c76a9c4111fe83080297b9fd0dfe6600025) | 支付 | 易支付 RSA 回调校验商户编号 | 独立评估 |
 | 42 | 11-22 | [51a1ceea](https://github.com/QuantumNous/new-api/commit/51a1ceeaec14ede2130ade924dcc46a6316a49a5) | 转发 | 补全 DeepSeek 支持的端点元数据 | 已修复 |
 | 43 | 11-23 | [ede88eb1](https://github.com/QuantumNous/new-api/commit/ede88eb1cc8383131d28b60dc86cdbe9194a84a9) | 插件 | 支持批量更新市场插件 | 独立评估 |
-| 44 | 11-23 | [cb074d31](https://github.com/QuantumNous/new-api/commit/cb074d31e296b53ce252d402a7063079cbf7f990) | 界面 | 同步价格时按阶梯展示上游表达式 | 待核对 |
+| 44 | 11-23 | [cb074d31](https://github.com/QuantumNous/new-api/commit/cb074d31e296b53ce252d402a7063079cbf7f990) | 界面 | 同步价格时按阶梯展示上游表达式 | 已修复 |
 | 45 | 11-24 | [c53dcf33](https://github.com/QuantumNous/new-api/commit/c53dcf3356744bbb50fc61cb72af05053caed2f6) | 转发 | Chat 转 Gemini 时保留缓存用量 | 已修复 |
 | 46 | 11-24 | [6627f0e3](https://github.com/QuantumNous/new-api/commit/6627f0e3f37c002564b630a73e5afb0d28a92d3b) | 依赖 | 更新 OpenTelemetry trace | 维护 |
 | 47 | 11-25 | [def76a60](https://github.com/QuantumNous/new-api/commit/def76a60d6453525c11cbb03cae3d279a826e6f0) | 插件 | 放宽插件响应与 JSON 克隆大小限制 | 独立评估 |
