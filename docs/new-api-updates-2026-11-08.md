@@ -172,13 +172,13 @@
 | 113 | 12-22 | [820c4e6b](https://github.com/QuantumNous/new-api/commit/820c4e6bca6cf0418627a114f1bf3b268f71d1b0) | 维护 | 发布前核对插件市场同步 | 维护 |
 | 114 | 12-22 | [caedc72f](https://github.com/QuantumNous/new-api/commit/caedc72f93b9e2f1fd711b211d8c9215d8ad519d) | 计费 | 订阅额度退款与预扣记录同事务提交 | 已修复 |
 | 115 | 12-22 | [0fb8bc03](https://github.com/QuantumNous/new-api/commit/0fb8bc0336a1b4cf98d40c590344d311e7daffd1) | 异构 | Linux amd64 无 AVX 构建兼容性修复 | 不适用 |
-| 116 | 12-22 | [ecb04dee](https://github.com/QuantumNous/new-api/commit/ecb04deef2f03522ab460b5032e616d54710f916) | 计费 | 直接写库时资金与令牌差额共同结算 | 待核对 |
+| 116 | 12-22 | [ecb04dee](https://github.com/QuantumNous/new-api/commit/ecb04deef2f03522ab460b5032e616d54710f916) | 计费 | 直接写库时资金与令牌差额共同结算 | 部分修复（实时语音按次价格） |
 | 117 | 12-22 | [e1f6cc41](https://github.com/QuantumNous/new-api/commit/e1f6cc414f2c70d138d646f9028116e491ada1d9) | 渠道 | 重建渠道缓存时补齐缺失分组映射 | 已修复 |
 | 118 | 12-22 | [7ff301fb](https://github.com/QuantumNous/new-api/commit/7ff301fbe98042020ad0b8b62dee51c45b5eed38) | 账号 | 绑定与登录共用一次性验证码逻辑 | 独立评估 |
 | 119 | 12-22 | [81ccb574](https://github.com/QuantumNous/new-api/commit/81ccb574d0a4b2f2402e8a901564a855d1328d0d) | 计费 | Gemini 原生按最终生成的图像数量结算 | 待核对 |
 | 120 | 12-22 | [69b6fd00](https://github.com/QuantumNous/new-api/commit/69b6fd004ef6e0c797f743c9f1bd46fd31763fa1) | 渠道 | 按管理权限返回渠道配置并隐藏短密钥 | 待核对 |
 | 121 | 12-23 | [fe1d2e19](https://github.com/QuantumNous/new-api/commit/fe1d2e19c1148e2d03d8e1f8855935895a770b56) | 计费 | Gemini 断流时保留已预留图片费用 | 待核对 |
-| 122 | 12-23 | [eacc5ef5](https://github.com/QuantumNous/new-api/commit/eacc5ef508b531382dd467b252e5d58c45b81007) | 计费 | 音频按次计价传入实际模型价格 | 待核对 |
+| 122 | 12-23 | [eacc5ef5](https://github.com/QuantumNous/new-api/commit/eacc5ef508b531382dd467b252e5d58c45b81007) | 计费 | 音频按次计价传入实际模型价格 | 已修复 |
 | 123 | 12-23 | [cfa2d8fc](https://github.com/QuantumNous/new-api/commit/cfa2d8fc33430fc14babd5072d5d2e871ace283c) | 支付 | 各渠道充值入账统一计算，修复 Creem 金额换算 | 独立评估 |
 | 124 | 12-23 | [48b80d5d](https://github.com/QuantumNous/new-api/commit/48b80d5d8f5b2e35078aeed47ab73275863b48d0) | 转发 | 非透传 Gemini 规范化内联 Base64 | 待核对 |
 | 125 | 12-23 | [850ada42](https://github.com/QuantumNous/new-api/commit/850ada42c0aca2285a00153a76ee152a87c2affc) | 计费 | 钱包直接预扣按数据库余额判断并处理缓存竞态 | 待核对 |

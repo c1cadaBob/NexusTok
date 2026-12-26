@@ -74,6 +74,8 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Logf("database: %s", version)
 			runFixedPriceAccountingCases(t, db)
+			t.Run("音频按次计价", func(t *testing.T) { testAudioPerRequestSettlement(t, db, false) })
+			t.Run("实时语音按次计价", func(t *testing.T) { testAudioPerRequestSettlement(t, db, true) })
 			t.Run("订阅补扣和幂等退款", func(t *testing.T) {
 				require.NoError(t, db.AutoMigrate(&model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}))
 				sub := model.UserSubscription{AmountTotal: 100, AmountUsed: 90, Status: "active"}
@@ -115,6 +117,48 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			})
 		})
 	}
+}
+
+func testAudioPerRequestSettlement(t *testing.T, db *gorm.DB, realtime bool) {
+	t.Helper()
+	const initial, charge = 20000, 7500
+	user := model.User{Username: "audio_matrix", Quota: initial, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	t.Cleanup(func() {
+		assert.NoError(t, db.Where("user_id = ?", user.Id).Delete(&model.Log{}).Error)
+		assert.NoError(t, db.Unscoped().Delete(&user).Error)
+	})
+	token := model.Token{UserId: user.Id, Key: "audio-matrix", RemainQuota: initial, Status: common.TokenStatusEnabled}
+	require.NoError(t, db.Create(&token).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&token).Error) })
+	channel := model.Channel{Name: "audio-matrix"}
+	require.NoError(t, db.Create(&channel).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Delete(&channel).Error) })
+
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/audio/speech", nil)
+	info := &relaycommon.RelayInfo{
+		UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id},
+		OriginModelName: "audio-matrix", StartTime: time.Now(), ForcePreConsume: true,
+		PriceData: hosttypes.PriceData{UsePrice: true, ModelPrice: 0.02, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 0.75}},
+	}
+	info.UserSetting.BillingPreference = "wallet_only"
+	require.Nil(t, PreConsumeBilling(ctx, charge, info))
+	if realtime {
+		usage := &dto.RealtimeUsage{OutputTokens: 17, TotalTokens: 17}
+		usage.OutputTokenDetails.AudioTokens = 17
+		PostWssConsumeQuota(ctx, info, info.OriginModelName, usage, "")
+	} else {
+		usage := &dto.Usage{CompletionTokens: 17, TotalTokens: 17}
+		usage.CompletionTokenDetails.AudioTokens = 17
+		PostAudioConsumeQuota(ctx, info, usage, "")
+	}
+	assert.Equal(t, initial-charge, getUserQuota(t, user.Id))
+	assert.Equal(t, charge, getTokenUsedQuota(t, token.Id))
+	assert.EqualValues(t, charge, getChannelUsedQuota(t, channel.Id))
+	var log model.Log
+	require.NoError(t, db.Where("user_id = ?", user.Id).Take(&log).Error)
+	assert.Equal(t, charge, log.Quota)
 }
 
 func runFixedPriceAccountingCases(t *testing.T, db *gorm.DB) {
