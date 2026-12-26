@@ -5,12 +5,19 @@ import (
 	"testing"
 
 	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/model"
 	"github.com/c1cadaBob/NexusTok/setting"
 	"github.com/c1cadaBob/NexusTok/setting/operation_setting"
 	"github.com/stretchr/testify/require"
 )
 
 func TestFormatWaffoPancakeAmount_UsesDisplayPriceString(t *testing.T) {
+	price, display := setting.WaffoPancakeUnitPrice, operation_setting.GetGeneralSetting().QuotaDisplayType
+	t.Cleanup(func() {
+		setting.WaffoPancakeUnitPrice = price
+		operation_setting.GetGeneralSetting().QuotaDisplayType = display
+	})
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
 	testCases := []struct {
 		name     string
 		amount   float64
@@ -23,7 +30,10 @@ func TestFormatWaffoPancakeAmount_UsesDisplayPriceString(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.expected, formatWaffoPancakeAmount(tc.amount))
+			setting.WaffoPancakeUnitPrice = tc.amount
+			q, err := quoteTopUp(model.PaymentProviderWaffoPancake, 1, "default")
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, q.total.StringFixed(q.precision))
 		})
 	}
 }
@@ -83,7 +93,9 @@ func TestGetWaffoPancakePayMoney(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			operation_setting.GetGeneralSetting().QuotaDisplayType = tc.quotaDisplayType
-			actual := getWaffoPancakePayMoney(tc.amount, tc.group)
+			q, err := quoteTopUp(model.PaymentProviderWaffoPancake, tc.amount, tc.group)
+			require.NoError(t, err)
+			actual := q.total.InexactFloat64()
 			require.InDelta(t, tc.expected, actual, 0.000001)
 		})
 	}
