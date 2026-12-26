@@ -98,9 +98,9 @@
 | 49 | 11-26 | [81c1fd20](https://github.com/QuantumNous/new-api/commit/81c1fd20efade39a5d5692c8018dfef4cfb30e1d) | 异构 | 打开模型排序对话框时才读取选项 | 不适用 |
 | 50 | 11-27 | [fde819b0](https://github.com/QuantumNous/new-api/commit/fde819b05adfb057059f5efddf24b74fbdf97160) | 渠道 | 匿名访问分组接口跳过用户查询 | 已修复 |
 | 51 | 11-27 | [00056f5d](https://github.com/QuantumNous/new-api/commit/00056f5db7cc672155eec76d22623c78a16ce6ef) | 账号 | 密码重置按存储地址精确匹配并一次性消费验证码 | 独立评估 |
-| 52 | 11-27 | [5f8525d8](https://github.com/QuantumNous/new-api/commit/5f8525d83ce2d0bd5ca339be9f22d792bf20160f) | 转发 | Claude 思考用量映射为推理令牌 | 待核对 |
+| 52 | 11-27 | [5f8525d8](https://github.com/QuantumNous/new-api/commit/5f8525d83ce2d0bd5ca339be9f22d792bf20160f) | 转发 | Claude 思考用量映射为推理令牌 | 已修复 |
 | 53 | 11-27 | [3333fc67](https://github.com/QuantumNous/new-api/commit/3333fc67661f35eed392e3e8cb2bc9fe7277c638) | 计费 | Gemini 缺少用量时内联音频按时长估算 | 待核对 |
-| 54 | 11-27 | [caa32a30](https://github.com/QuantumNous/new-api/commit/caa32a3012fad325b51c737f3d4c897671742a27) | 转发 | Claude SSE 数据帧去掉多余换行 | 待核对 |
+| 54 | 11-27 | [caa32a30](https://github.com/QuantumNous/new-api/commit/caa32a3012fad325b51c737f3d4c897671742a27) | 转发 | Claude SSE 数据帧去掉多余换行 | 已修复 |
 | 55 | 11-27 | [0c1be7b1](https://github.com/QuantumNous/new-api/commit/0c1be7b1a97f07a36ef50072381abb2b6aac9432) | 异构 | 插件契约单独拆分 pluginkit | 不适用 |
 | 56 | 11-27 | [5ff8157d](https://github.com/QuantumNous/new-api/commit/5ff8157dd22cf37764cb963bd455bbf6687d3ec3) | 转发 | Claude 工具输入顶层组合 schema 兼容 | 待核对 |
 | 57 | 11-27 | [dc2750cd](https://github.com/QuantumNous/new-api/commit/dc2750cd5d233efc4ad0f855c91431c39f992ff1) | 异构 | 独立构建 pluginkit 使用仓库中的 relaykit | 不适用 |
