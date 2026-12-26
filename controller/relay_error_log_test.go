@@ -3,17 +3,22 @@ package controller
 import (
 	"context"
 	"errors"
-	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/c1cadaBob/NexusTok/model"
+	"github.com/c1cadaBob/NexusTok/relay/helper"
+	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
+	"github.com/c1cadaBob/NexusTok/service"
+	"github.com/c1cadaBob/NexusTok/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -139,6 +144,7 @@ func TestChannelErrorHealthDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.First(&health, 17).Error)
 			assert.Equal(t, 1, health.SampleCount)
 			assert.Zero(t, health.SuccessCount)
+			t.Run("中断计费和退款", func(t *testing.T) { testInterruptedRelay(t, db) })
 		})
 	}
 }
@@ -150,4 +156,87 @@ func TestStreamRetryStopsAfterWrite(t *testing.T) {
 	assert.True(t, shouldRetry(ctx, failure, 1))
 	require.NoError(t, helper.StringData(ctx, "{}"))
 	assert.False(t, shouldRetry(ctx, failure, 1))
+}
+
+func testInterruptedRelay(t *testing.T, db *gorm.DB) {
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.Log{}, &model.PlatformSiteAccount{}))
+	previousTimeout, previousRetry, previousPre, previousLogging := constant.StreamingTimeout, common.RetryTimes, common.PreConsumedQuota, constant.ErrorLogEnabled
+	constant.StreamingTimeout, common.RetryTimes, common.PreConsumedQuota, constant.ErrorLogEnabled = 30, 1, 100, true
+	t.Cleanup(func() {
+		constant.StreamingTimeout, common.RetryTimes, common.PreConsumedQuota, constant.ErrorLogEnabled = previousTimeout, previousRetry, previousPre, previousLogging
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"stream-test":1}`))
+	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(`{"stream-test":1}`))
+	service.InitTokenEncoders()
+	const initial = 1000
+	user := model.User{Username: "stream_user", Quota: initial}
+	require.NoError(t, db.Create(&user).Error)
+	token := model.Token{UserId: user.Id, Key: "stream-matrix", RemainQuota: initial}
+	require.NoError(t, db.Create(&token).Error)
+	channel := model.Channel{Name: "stream", Type: constant.ChannelTypeOpenAI}
+	require.NoError(t, db.Create(&channel).Error)
+	for _, tc := range []struct {
+		name, chunk            string
+		charge, logType, keyID int
+	}{
+		{"仅起始事件退预扣", `{"choices":[{"delta":{"role":"assistant"}}]}`, 0, model.LogTypeError, 18},
+		{"按已报告用量扣费", `{"choices":[{"delta":{"content":"已送达"}}],"usage":{"prompt_tokens":5,"prompt_tokens_details":{"audio_tokens":1},"completion_tokens":3,"total_tokens":8}}`, 8, model.LogTypeConsume, 19},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = w.Write([]byte("data: " + tc.chunk + "\n\ndata: " + `{"error":{"type":"server_error","message":"private-upstream-detail"}}` + "\n\n"))
+			}))
+			t.Cleanup(upstream.Close)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"stream-test","stream":true,"messages":[{"role":"user","content":"测试"}]}`))
+			c.Request.Header.Set("Content-Type", "application/json")
+			defer common.CleanupBodyStorage(c)
+			common.SetContextKey(c, constant.ContextKeyUserId, user.Id)
+			common.SetContextKey(c, constant.ContextKeyTokenId, token.Id)
+			common.SetContextKey(c, constant.ContextKeyTokenKey, token.Key)
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+			common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{BillingPreference: "wallet_only"})
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+			common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
+			common.SetContextKey(c, constant.ContextKeyChannelType, channel.Type)
+			common.SetContextKey(c, constant.ContextKeyRoutingKeyId, tc.keyID)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "stream-test")
+			Relay(c, types.RelayFormatOpenAI)
+			require.EqualValues(t, 1, calls.Load(), recorder.Body.String())
+			assert.Equal(t, 1, strings.Count(recorder.Body.String(), "upstream_stream_error"))
+			assert.NotContains(t, recorder.Body.String(), "[DONE]")
+			assert.NotContains(t, recorder.Body.String(), "private-upstream-detail")
+			var account model.User
+			var key model.Token
+			require.NoError(t, db.First(&account, user.Id).Error)
+			require.NoError(t, db.First(&key, token.Id).Error)
+			assert.Equal(t, initial-tc.charge, account.Quota)
+			assert.Equal(t, initial-tc.charge, key.RemainQuota)
+			assert.Equal(t, tc.charge, key.UsedQuota)
+			var health model.RoutingKeyHealth
+			require.NoError(t, db.First(&health, tc.keyID).Error)
+			assert.Equal(t, 1, health.SampleCount)
+			assert.Zero(t, health.SuccessCount)
+			var logs []model.Log
+			require.NoError(t, db.Where("user_id = ?", user.Id).Find(&logs).Error)
+			require.Len(t, logs, 1)
+			assert.Equal(t, tc.logType, logs[0].Type)
+			assert.Equal(t, tc.charge, logs[0].Quota)
+			if tc.charge > 0 {
+				assert.Contains(t, recorder.Body.String(), "已送达")
+				assert.Contains(t, logs[0].Other, `"partial_output":true`)
+				assert.Contains(t, logs[0].Other, `"stream_interrupted":true`)
+				assert.Contains(t, logs[0].Other, `"usage_billing_path":"upstream"`)
+				assert.NotContains(t, logs[0].Other, `"local_count_tokens":true`)
+				assert.Equal(t, 5, logs[0].PromptTokens)
+				assert.Equal(t, 3, logs[0].CompletionTokens)
+			}
+			require.NoError(t, db.Where("user_id = ?", user.Id).Delete(&model.Log{}).Error)
+		})
+	}
 }

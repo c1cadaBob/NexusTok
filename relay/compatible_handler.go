@@ -84,14 +84,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 			return newApiErr
 		}
 
-		var containAudioTokens = usage.CompletionTokenDetails.AudioTokens > 0 || usage.PromptTokensDetails.AudioTokens > 0
-		var containsAudioRatios = ratio_setting.ContainsAudioRatio(info.OriginModelName) || ratio_setting.ContainsAudioCompletionRatio(info.OriginModelName)
-
-		if containAudioTokens && containsAudioRatios {
-			service.PostAudioConsumeQuota(c, info, usage, "")
-		} else {
-			service.PostTextConsumeQuota(c, info, usage, nil)
-		}
+		SettleGenerationUsage(c, info, usage)
 		return nil
 	}
 
@@ -175,13 +168,27 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 		return newApiErr
 	}
 
-	var containAudioTokens = usage.(*dto.Usage).CompletionTokenDetails.AudioTokens > 0 || usage.(*dto.Usage).PromptTokensDetails.AudioTokens > 0
-	var containsAudioRatios = ratio_setting.ContainsAudioRatio(info.OriginModelName) || ratio_setting.ContainsAudioCompletionRatio(info.OriginModelName)
-
-	if containAudioTokens && containsAudioRatios {
-		service.PostAudioConsumeQuota(c, info, usage.(*dto.Usage), "")
-	} else {
-		service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
-	}
+	SettleGenerationUsage(c, info, usage.(*dto.Usage))
 	return nil
+}
+
+// SettleGenerationUsage 让已交付的中断请求沿用正常请求的文本和音频计费选择。
+func SettleGenerationUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) {
+	var audio bool
+	switch info.RelayFormat {
+	case types.RelayFormatOpenAIResponses:
+		audio = strings.HasPrefix(info.OriginModelName, "gpt-4o-audio")
+	case types.RelayFormatOpenAI:
+		hasAudio := usage != nil && (usage.CompletionTokenDetails.AudioTokens > 0 || usage.PromptTokensDetails.AudioTokens > 0)
+		audio = hasAudio && (ratio_setting.ContainsAudioRatio(info.OriginModelName) || ratio_setting.ContainsAudioCompletionRatio(info.OriginModelName))
+	}
+	var extra []string
+	if info.HasPartialStreamUsage() {
+		extra = []string{"流式响应中断，按已输出用量结算"}
+	}
+	if audio {
+		service.PostAudioConsumeQuota(c, info, usage, strings.Join(extra, ""))
+		return
+	}
+	service.PostTextConsumeQuota(c, info, usage, extra)
 }

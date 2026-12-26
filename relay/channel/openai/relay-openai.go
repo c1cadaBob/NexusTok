@@ -125,6 +125,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var deliveredToolCount, deliveredNames int
 
 	failed := false
+	var errorFrame string
 	helper.StreamScannerWithFirstResponse(c, resp, info, hasOpenAIStreamOutput, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {
 			before := c.GetInt("stream_frames_sent")
@@ -149,6 +150,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			return
 		}
 		if isError || decodeErr != nil {
+			errorFrame = data
 			failed = true
 			sr.Stop(nil)
 			return
@@ -164,14 +166,22 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 	})
 	if failed || helper.DownstreamClosed(c) {
-		partial := service.ResponseText2Usage(c, responseTextBuilder.String()[:info.StreamDeliveredTextBytes], info.UpstreamModelName, info.GetEstimatePromptTokens())
-		var last struct {
-			Usage *dto.Usage `json:"usage"`
+		if !info.StreamOutputDelivered {
+			return nil, helper.StreamFailure(c, info, true, nil)
 		}
-		if common.UnmarshalJsonStr(lastStreamData, &last) == nil && service.ValidUsage(last.Usage) {
-			partial = last.Usage
-			applyUsagePostProcessing(info, partial, common.StringToByteSlice(lastStreamData))
-		} else {
+		var partial *dto.Usage
+		for _, data := range []string{errorFrame, lastStreamData, secondLastStreamData} {
+			var frame struct {
+				Usage *dto.Usage `json:"usage"`
+			}
+			if data != "" && common.UnmarshalJsonStr(data, &frame) == nil && service.ValidUsage(frame.Usage) {
+				partial = frame.Usage
+				applyUsagePostProcessing(info, partial, common.StringToByteSlice(data))
+				break
+			}
+		}
+		if partial == nil {
+			partial = service.ResponseText2Usage(c, responseTextBuilder.String()[:info.StreamDeliveredTextBytes], info.UpstreamModelName, info.GetEstimatePromptTokens())
 			partial.CompletionTokens += deliveredToolCount * 7
 			partial.TotalTokens = partial.PromptTokens + partial.CompletionTokens
 		}

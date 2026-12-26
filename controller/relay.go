@@ -219,6 +219,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.PartialStreamUsage = nil
 		relayInfo.PartialRealtimeUsage = nil
 		relayInfo.StreamStatus = nil
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, false)
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
@@ -423,16 +424,9 @@ func settleInterruptedStream(c *gin.Context, info *relaycommon.RelayInfo) {
 		service.PostWssConsumeQuota(c, info, info.UpstreamModelName, usage, "实时语音中断，按累计用量结算")
 		return
 	}
-	partial := info.PartialStreamUsage
-	if partial == nil {
-		return
+	if info.PartialStreamUsage != nil {
+		relay.SettleGenerationUsage(c, info, info.PartialStreamUsage)
 	}
-	const detail = "流式响应中断，按已输出用量结算"
-	if partial.CompletionTokenDetails.AudioTokens > 0 || partial.PromptTokensDetails.AudioTokens > 0 {
-		service.PostAudioConsumeQuota(c, info, partial, detail)
-		return
-	}
-	service.PostTextConsumeQuota(c, info, partial, []string{detail})
 }
 
 func processChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
