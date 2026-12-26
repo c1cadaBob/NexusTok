@@ -269,6 +269,59 @@ func TestPaymentConcurrentCompletion(t *testing.T) {
 	assert.Equal(t, int64(1), count)
 }
 
+func TestPaymentSubscriptionPurchaseLimit(t *testing.T) {
+	for _, method := range []string{model.PaymentMethodStripe, model.PaymentMethodBalance} {
+		t.Run(method, func(t *testing.T) {
+			db, user := setupPaymentOrders(t)
+			const initialQuota = 1_500_000
+			require.NoError(t, db.Model(&user).Update("quota", initialQuota).Error)
+			plan := model.SubscriptionPlan{Title: "限购一次", PriceAmount: 2, DurationUnit: "day", DurationValue: 1, Enabled: true, MaxPurchasePerUser: 1}
+			require.NoError(t, db.Create(&plan).Error)
+			model.InvalidateSubscriptionPlanCache(plan.Id)
+			t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
+			const provider = model.PaymentProviderStripe
+			trades := []string{"plan_first"}
+			if method == model.PaymentMethodStripe {
+				trades = append(trades, "plan_second")
+			}
+			for _, trade := range trades {
+				order := model.SubscriptionOrder{UserId: user.Id, PlanId: plan.Id, Money: 2, TradeNo: trade, PaymentProvider: provider, Status: common.TopUpStatusPending}
+				require.NoError(t, order.Insert())
+			}
+			if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+				// SQLite 串行写入，不在持有读锁时启动另一笔写事务。
+				require.NoError(t, model.CompleteSubscriptionOrder("plan_first", "", provider, ""))
+			} else {
+				// 精确模拟第二笔订单拿到用户锁之前，第一笔在另一个连接上提交。
+				const hook = "限购套餐首笔付款提交"
+				submitted := false
+				require.NoError(t, db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+					if tx.Statement.Table == "users" && !submitted {
+						submitted = true
+						tx.AddError(model.CompleteSubscriptionOrder("plan_first", "", provider, ""))
+					}
+				}))
+				t.Cleanup(func() { require.NoError(t, db.Callback().Query().Remove(hook)) })
+			}
+			if method == model.PaymentMethodStripe {
+				require.ErrorContains(t, model.CompleteSubscriptionOrder("plan_second", "", provider, ""), "已达到该套餐购买上限")
+				assert.Equal(t, common.TopUpStatusPending, model.GetSubscriptionOrderByTradeNo("plan_second").Status)
+			} else {
+				require.ErrorContains(t, model.PurchaseSubscriptionWithBalance(user.Id, plan.Id), "已达到该套餐购买上限")
+			}
+			require.NoError(t, db.First(&user, user.Id).Error)
+			assert.Equal(t, initialQuota, user.Quota)
+			assert.Equal(t, common.TopUpStatusSuccess, model.GetSubscriptionOrderByTradeNo("plan_first").Status)
+			count, err := model.CountUserSubscriptionsByPlan(user.Id, plan.Id)
+			require.NoError(t, err)
+			assert.Equal(t, int64(1), count)
+			var records int64
+			require.NoError(t, db.Model(&model.TopUp{}).Where("user_id = ?", user.Id).Count(&records).Error)
+			assert.Equal(t, int64(1), records)
+		})
+	}
+}
+
 func TestStripePaidWebhookRetries(t *testing.T) {
 	confirmPaymentComplianceForTest(t)
 	db, user := setupPaymentOrders(t)

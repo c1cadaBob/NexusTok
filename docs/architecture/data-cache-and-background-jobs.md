@@ -754,3 +754,9 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 **变更前** 支付预览没有按 Stripe 商品币种验证金额，订阅在事务中可能另占数据库连接。
 
 **变更后** 仅在节点内保留当前 Stripe Price ID 的固定币种。查询失败等待 10 秒再尝试，调整价格的结账仍需从 Stripe 读取 Price 和核对返回小计。支付回调重试由支付方负责，没有增加后台任务。订阅开通复用当前事务读取套餐和数据库时间。
+
+## 2026-12-26 订阅事务的读取顺序
+
+**变更前** MySQL 的可重复读事务在套餐缓存未命中时，可能先读取套餐建立快照，再等待同一用户的其他购买事务提交，导致限购计数过旧。
+
+**变更后** `CompleteSubscriptionOrder` 和 `PurchaseSubscriptionWithBalance` 都在用户加锁后才调用 `getSubscriptionPlanByIdTx`。MySQL 和 PostgreSQL 沿用 `lockForUpdate`，SQLite 仍依靠事务串行写入。保留原套餐缓存和限购条件，不增加索引、缓存键或后台对账任务。
