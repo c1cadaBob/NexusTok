@@ -33,6 +33,7 @@
 | 渠道、密钥、模型获取和路由 | [`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md) | [`key-routing-strategy.md`](../key-routing-strategy.md)、[`upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md)、`middleware/distributor.go`、`model/upstream_routing.go` |
 | New API/Sub2API 平台站点资源链路 | [`../platform-site-resource-acquisition-comparison.md`](../platform-site-resource-acquisition-comparison.md) | [`upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md)、`service/upstream_site.go`、`service/upstream_site_adapters.go`、`controller/upstream_channel.go`、本机参考源和旧版备份 |
 | 新 Relay Format、Endpoint、请求转换 | [`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md) | `router/relay-router.go`、`relaykit/`、`relay/channel/` |
+| 模型资料与价格自动同步 | [后台任务](./data-cache-and-background-jobs.md)、[计费与额度](./billing-and-quota.md) | `controller/model_auto_sync.go`、`model/model_auto_sync.go`、`web/src/features/system-settings/models/` |
 | 价格、倍率、表达式、额度 | [`billing-and-quota.md`](./billing-and-quota.md) | `pkg/billingexpr/expr.md`、`service/billing*.go`、`common/quota_math.go` |
 | 视频、音乐、异步任务和任务产物 | [`tasks-and-plugins.md`](./tasks-and-plugins.md) | `service/task_polling.go`、`model/task.go`、`router/task-router.go`、`router/video-router.go` |
 | Sobek 插件、协议和插件版本 | [`tasks-and-plugins.md`](./tasks-and-plugins.md) | [`plugin-api/README.md`](../plugin-api/README.md)、[`plugin-api/v1.md`](../plugin-api/v1.md)、`pkg/jsplugin/` |
@@ -256,3 +257,9 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 **变更前** 管理员日志成本只在行内展示。
 
 **变更后** 管理员用量后显示整个筛选范围的请求级上游成本，详见 [计费与额度](./billing-and-quota.md) 和 [数据与缓存](./data-cache-and-background-jobs.md)。
+
+## 2026-12-26 模型自动同步
+
+**变更前** 模型管理只能手动同步资料和价格。
+
+**变更后** 超级管理员可以在“系统设置 → 模型与路由 → 模型自动同步”分别启用两项任务。详见[后台任务](./data-cache-and-background-jobs.md)和[定价保护规则](./billing-and-quota.md)。

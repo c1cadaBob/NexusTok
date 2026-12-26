@@ -1,7 +1,7 @@
 # 系统总览与请求生命周期
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-24
+> 事实基线日期：2026-12-26
 > 主要代码来源：`main.go`、`router/main.go`、`router/`、`middleware/`、`controller/`、`service/`、`model/main.go`、`common/`
 > 关联详细文档：[`README.md`](./README.md)、[`authentication-and-authorization.md`](./authentication-and-authorization.md)、[`data-cache-and-background-jobs.md`](./data-cache-and-background-jobs.md)
 
@@ -21,7 +21,7 @@ NexusTok 是一个 Go AI API Gateway。Go 进程对外提供管理 API、统一 
 4. 初始化选项、日志数据库、Redis、性能指标、系统监控和 i18n。
 5. 启动鉴权产物清理、渠道缓存、选项同步、插件同步、授权策略同步、数据看板。
 6. 按配置启动渠道自动更新、Codex 凭据刷新、订阅额度重置、节点状态上报。
-7. 注册渠道检测、上游模型更新、密钥自动恢复测试、异步任务轮询和系统维护更新/回滚
+7. 注册渠道检测、上游模型更新、模型资料与价格自动同步、密钥自动恢复测试、异步任务轮询和系统维护更新/回滚
    等系统任务，启动
    `service.StartSystemTaskRunner`。
 8. 创建 Gin Server，配置可信代理、Request ID、版本、i18n、日志和静态前端，再由
@@ -348,3 +348,9 @@ DSN、密码、Token、Cookie、API Key、Authorization 和上游 URL。定向�
 | 2026-09-30 | v0.2.2 生产默认部署 | Compose 使用浮动依赖、明文默认密码和相对目录，服务依赖未按健康状态编排；单容器示例未明确不包含外部数据库/缓存 | Compose 固定 PostgreSQL 15 + Redis 7，密码由 `.env`/部署脚本生成，应用端口为 `3030`，数据/日志使用 `/opt/nexustok` 持久化目录，单容器仅保留 SQLite/无 Redis 兼容模式 | `docker-compose.yml`、`scripts/deploy.sh`、`Dockerfile`、`VERSION`、Docker 发布工作流和中文部署文档 | `docker compose config`、`bash -n scripts/deploy.sh`、隔离三服务栈和真实 SQLite 3.50.4/MySQL 8.2.0/PostgreSQL 15.19 矩阵已通过；生产 Dockerfile 完整构建因 `proxy.golang.org` 超时未完成，远端发布以标签工作流为准 |
 | 2026-10-01 | v0.2.3 安全依赖与部署发布 | README 多语言存在旧端口、旧镜像和宣传栏目；发布工作流 Secret 名称不匹配；部署文档未完整覆盖单机、多机、备份和故障边界 | 统一六种 README、宝塔文档和架构事实为 `3030`、Compose、PostgreSQL 15 + Redis 7；补充多机共享外部服务、主从职责、代理和回滚；工作流使用 `DOCKER_USERNAME`/`DOCKER_PASSWORD`；前端/Electron 依赖按本地审计结果最小升级，数据库代码和 Schema 未修改 | `README*.md`、`docs/installation/BT.md`、`.github/workflows/docker-*.yml`、web/Electron 依赖 | Bun/npm 审计、govulncheck、前端全量回归、Go vet/build/test、relaykit 构建、Compose 配置和隔离三服务健康检查已通过；推送反馈仍有 1 条中等级 Dependabot 警报，认证 API、v0.2.3 镜像、多架构 manifest、Cosign 和远端 Release 待验证 |
 | 2026-10-01 | v0.2.4 部署故障修复与发布准备 | PostgreSQL 历史唯一约束可能导致启动迁移以 `SQLSTATE 42704` 失败；部署脚本可能先启动应用再暴露 `.env` 密码不一致；全新部署清理边界未集中记录 | 已知历史唯一对象在 `AutoMigrate` 前转换为独立唯一索引；Compose 健康检查和部署脚本先执行真实 TCP 密码认证，失败时不启动应用；补充 named volume、Redis 临时状态、数据/日志路径、备份、精确清理和 Komari 保护边界；发布目标为 `v0.2.4` 与 `latest` | `model/subscription_pre_consume_migration.go`、`docker-compose.yml`、`scripts/deploy.sh`、部署文档和发布说明 | SQLite 定向迁移测试、Compose 配置和脚本语法待本次完成；真实 PostgreSQL/MySQL 矩阵、发布工作流和远端全量清理结果按最终报告记录，未完成前不宣称三数据库兼容验证完成 |
+
+## 2026-12-26 模型自动同步
+
+**变更前** 渠道模型发现已有后台任务，模型管理的资料和价格更新需要手动发起。
+
+**变更后** 超级管理员从模型管理的更多菜单或系统设置进入 `/system-settings/models/auto-sync`。读取和保存复用 `RootAuth()` 保护的 `GET /api/option/` 和 `PUT /api/option/`，主节点负责调度。原管理员资料预览及应用接口 `GET /api/models/sync_upstream/preview` 和 `POST /api/models/sync_upstream` 仍由 `AdminAuth()` 保护。手动取价和改价仍需超级管理员权限。

@@ -285,6 +285,11 @@ export const STATIC_I18N_KEYS = [
   'Existing account will be reused',
   'Not set yet',
 
+  // 模型设置导航和系统任务
+  'Enter a whole number from 1 to 525600.',
+  'Automatic model sync',
+  'Automatically sync model metadata',
+  'Automatically sync model pricing',
   // Models section-registry nav (dynamic titleKey)
   'Grok',
 

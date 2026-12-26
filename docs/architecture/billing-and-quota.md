@@ -1,7 +1,7 @@
 # 计费、额度与结算原理
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-24
+> 事实基线日期：2026-12-26
 > 主要代码来源：`service/billing.go`、`service/billing_session.go`、`service/quota.go`、`service/tiered_settle.go`、`relay/helper/price.go`、`relay/common/relay_info.go`、`common/quota_math.go`、`service/log_info_generate.go`、`pkg/billingexpr/`
 > 关联详细文档：[`../key-routing-strategy.md`](../key-routing-strategy.md)、[`../plugin-api/README.md`](../plugin-api/README.md)、[`../../pkg/billingexpr/expr.md`](../../pkg/billingexpr/expr.md)、[`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md)、[`tasks-and-plugins.md`](./tasks-and-plugins.md)
 
@@ -16,6 +16,7 @@
 | 模式 | 入口/来源 | 当前作用 |
 | --- | --- | --- |
 | 旧倍率计费 | `setting/ratio_setting/`、`relay/helper/price.go` | 模型倍率、补全倍率、音频倍率、分组倍率和用户组倍率 |
+| 自动同步价格 | `controller/model_auto_sync.go`、`model/model_auto_sync.go` | 超级管理员启用后将公开价格写入本站定价配置 |
 | 内置模型价格 | `setting/billing_setting/builtin_billing.go` | 以 USD/百万 Token 表达的内置模型价格 |
 | Tiered Billing Expression | `pkg/billingexpr/`、`service/tiered_settle.go` | 按上下文长度、输入/输出、缓存和其它变量分段计算 |
 | 图片价格 | Image Relay 的 `PriceData` 和图片参数 | 数量、分辨率、质量等计费乘数 |
@@ -200,3 +201,14 @@ AUTH_SESSION_ISSUANCE_LIMIT` 不触发管理员路由回退或绕过认证，需
 **变更前** 用量统计没有区分本地费用与上游成本。
 
 **变更后** 管理员统计新增独立的 upstream_cost（内部额度）。全量筛选命中的消费和错误日志按请求与渠道去重，累加已有真实或估算成本。无匹配或汇总失败返回 null，已记录的 0 仍返回 0。不改用户扣费或结算。
+
+## 2026-12-26 自动同步模型价格
+
+**变更前** 管理员在预览后手动选择要同步的价格。
+
+**变更后** 手动入口保留。启用价格自动同步后，主节点读取 `https://models.dev/api.json`（上限 10 MiB），复用 `controller/ratio_sync.go` 的供应商选择和价格转换。优先匹配推断的厂商，再尝试对应厂商前缀，其他候选优先正数和较低的输入单价。按规范化后的模型名与本站模型精确匹配。
+
+- 普通价格沿用输入单价除以 2 的模型倍率，输出和缓存等按与输入单价的比例换算。普通零倍率跳过。上下文阶梯使用美元每百万 Token 的表达式并通过原有校验。计费引擎原有的固定输出倍率规则继续生效。
+- 仅处理本站已管理或已启用的模型。“保留本地”、非精确匹配规则、通配符、会被归一成其他名称的别名、任务插件及其别名都跳过。首次仅接管未配置或与默认价格配置完全相同的模型。已有非默认人工定价（包括显式免费和表达式）保留。
+- `model.ApplyAutomaticPricing` 将价格和上次自动写入的版本 `model_auto_pricing_versions` 一起提交。后续价格与版本不符时跳过，防止覆盖手工改价。手动输入与默认值或上次自动版本完全相同时无法按值区分，可用“保留本地”明确排除。内部版本不经通用选项接口读写。
+- 缺少匹配价格时保留原值。价格更新后刷新定价及公开倍率缓存，新价格参与后续计费，不追溯调整历史用量和上游成本。

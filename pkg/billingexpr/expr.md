@@ -285,9 +285,16 @@ The editor outputs a billing expression string and an optional request rule expr
 
 **File**: `setting/billing_setting/tiered_billing.go`
 
-Two option maps stored in the `options` DB table:
-- `ModelBillingMode`: `{ "model-name": "tiered_expr" }` — activates tiered billing for a model
-- `ModelBillingExpr`: `{ "model-name": "tier(\"base\", p * 2.5 + c * 15)" }` — the expression
+2026-12-26 模型价格同步与存储
+
+**变更前** 文档使用旧键名描述模式和表达式，价格同步由管理员手动发起。
+
+**变更后** 在 `options` 表中按模型名保存两个映射。手动设置和自动价格同步共用这些配置。
+
+- `billing_setting.billing_mode` 保存模式，如 `{"model-name":"tiered_expr"}`。
+- `billing_setting.billing_expr` 保存表达式，如 `{"model-name":"tier(\"base\", p * 2.5 + c * 15)"}`。
+
+启用自动同步后，models.dev 的上下文阶梯由 `controller/ratio_sync.go` 转换为按美元每百万 Token 计价的表达式。普通价格沿用倍率转换。已有人工定价保护规则见[计费与额度](../../docs/architecture/billing-and-quota.md)。
 
 On save, the expression is validated:
 1. Compiled via `billingexpr.CompileFromCache()` — syntax check

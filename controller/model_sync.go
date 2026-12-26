@@ -252,22 +252,21 @@ type metadataSyncCandidate struct {
 	VendorToCreate string                `json:"vendor_to_create,omitempty"`
 }
 
-func fetchMetadataCatalog(c *gin.Context, locale string) (metadataSyncSource, map[string]model.MetadataValues, map[string]model.Vendor, error) {
+func fetchMetadataCatalog(ctx context.Context, locale string) (metadataSyncSource, map[string]model.MetadataValues, map[string]model.Vendor, error) {
 	resolved, valid := normalizeLocale(locale)
 	if !valid {
 		return metadataSyncSource{}, nil, nil, errors.New("unsupported metadata language")
 	}
 	modelsURL, vendorsURL := getUpstreamURLs(resolved)
 	source := metadataSyncSource{Locale: resolved, ModelsURL: modelsURL, VendorsURL: vendorsURL}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), time.Duration(common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 15))*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(common.GetEnvOrDefault("SYNC_HTTP_TIMEOUT_SECONDS", 15))*time.Second)
 	defer cancel()
 	var modelsEnv upstreamEnvelope[upstreamModel]
 	var vendorsEnv upstreamEnvelope[upstreamVendor]
 	var modelsErr, vendorsErr error
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); modelsErr = fetchJSON(ctx, modelsURL, &modelsEnv) }()
-	go func() { defer wg.Done(); vendorsErr = fetchJSON(ctx, vendorsURL, &vendorsEnv) }()
+	wg.Go(func() { modelsErr = fetchJSON(ctx, modelsURL, &modelsEnv) })
+	wg.Go(func() { vendorsErr = fetchJSON(ctx, vendorsURL, &vendorsEnv) })
 	wg.Wait()
 	if modelsErr != nil {
 		return source, nil, nil, fmt.Errorf("fetch models (%s, %s): %w", resolved, modelsURL, modelsErr)
@@ -315,29 +314,42 @@ func fetchMetadataCatalog(c *gin.Context, locale string) (metadataSyncSource, ma
 }
 
 func SyncUpstreamPreview(c *gin.Context) {
-	source, upstream, upstreamVendors, err := fetchMetadataCatalog(c, c.Query("locale"))
+	source, upstream, upstreamVendors, err := fetchMetadataCatalog(c.Request.Context(), c.Query("locale"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	locals, vendors, err := model.GetMetadataSyncState(model.DB)
+	candidates, err := metadataSyncCandidates(upstream, upstreamVendors)
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	common.ApiSuccess(c, gin.H{"source": source, "candidates": candidates})
+}
+
+// 本站范围包含已管理模型及已启用但缺少资料的模型。
+func siteSyncModels() (map[string]*model.Model, map[string]*model.Vendor, error) {
+	locals, vendors, err := model.GetMetadataSyncState(model.DB)
+	if err != nil {
+		return nil, nil, err
 	}
 	missing, err := model.GetMissingModels()
 	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	siteNames := make(map[string]bool)
-	allNames := make(map[string]bool)
-	for name := range locals {
-		siteNames[name] = true
-		allNames[name] = true
+		return nil, nil, err
 	}
 	for _, name := range missing {
-		siteNames[name] = true
+		locals[name] = nil
+	}
+	return locals, vendors, nil
+}
+
+func metadataSyncCandidates(upstream map[string]model.MetadataValues, upstreamVendors map[string]model.Vendor) ([]metadataSyncCandidate, error) {
+	locals, vendors, err := siteSyncModels()
+	if err != nil {
+		return nil, err
+	}
+	allNames := make(map[string]bool)
+	for name := range locals {
 		allNames[name] = true
 	}
 	for name := range upstream {
@@ -355,7 +367,7 @@ func SyncUpstreamPreview(c *gin.Context) {
 	candidates := make([]metadataSyncCandidate, 0, len(names))
 	for _, name := range names {
 		candidate := metadataSyncCandidate{ModelName: name, Scope: "catalog", Kind: "create", Fields: []metadataSyncField{}}
-		if siteNames[name] {
+		if _, ok := locals[name]; ok {
 			candidate.Scope = "site"
 		}
 		local := locals[name]
@@ -407,7 +419,7 @@ func SyncUpstreamPreview(c *gin.Context) {
 		}
 		candidates = append(candidates, candidate)
 	}
-	common.ApiSuccess(c, gin.H{"source": source, "candidates": candidates})
+	return candidates, nil
 }
 
 func SyncUpstreamModels(c *gin.Context) {
@@ -420,7 +432,7 @@ func SyncUpstreamModels(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Preview and select metadata changes before applying"})
 		return
 	}
-	source, upstream, vendors, err := fetchMetadataCatalog(c, request.Locale)
+	source, upstream, vendors, err := fetchMetadataCatalog(c.Request.Context(), request.Locale)
 	if err != nil {
 		common.ApiError(c, err)
 		return

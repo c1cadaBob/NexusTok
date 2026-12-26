@@ -578,7 +578,7 @@ export function ModelMutateDrawer(props: {
                               </FormLabel>
                               <FormDescription>
                                 {t(
-                                  'Allows selected fields to be overwritten after a sync preview. No automatic synchronization.'
+                                  'Allow manual metadata updates and scheduled metadata and pricing sync when enabled in system settings.'
                                 )}
                               </FormDescription>
                             </div>

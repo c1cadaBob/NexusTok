@@ -27,6 +27,8 @@ const (
 	SystemTaskTypeLogCleanup            = "log_cleanup"
 	SystemTaskTypeChannelTest           = "channel_test"
 	SystemTaskTypeModelUpdate           = "model_update"
+	SystemTaskTypeModelMetadataSync     = "model_metadata_sync"
+	SystemTaskTypeModelPricingSync      = "model_pricing_sync"
 	SystemTaskTypeMidjourneyPoll        = "midjourney_poll"
 	SystemTaskTypeAsyncTaskPoll         = "async_task_poll"
 	SystemTaskTypeUpstreamSync          = "upstream_sync"

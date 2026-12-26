@@ -418,3 +418,9 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 `https://tk.shour.bond`、页面声明 Relay `https://api-image.shour.bond`、管理/Relay
 请求头隔离、完整 Key 模型确认、最近成功快照或浏览器 Cleanup；旧版账号池和完整
 同步链路仍未恢复。
+
+## 2026-12-26 公开目录与渠道能力边界
+
+**变更前** 公开模型资料与价格预设用于手动同步。
+
+**变更后** 增加两个默认关闭的主节点任务，分别读取 llm-metadata 模型及厂商目录和 models.dev 价格。两者仅维护本站资料与定价。公开目录命中不能证明渠道支持模型、端点或流式调用。所有渠道的 Adaptor、Relay Format、请求协议及逐密钥模型探测方式保持原状。

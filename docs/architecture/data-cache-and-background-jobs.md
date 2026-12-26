@@ -1,7 +1,7 @@
 # 数据库、缓存与后台任务
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-24
+> 事实基线日期：2026-12-26
 > 主要代码来源：`model/main.go`、`common/database.go`、`common/redis.go`、`model/channel_cache.go`、`model/sync.go`、`service/system_task.go`、`service/task_polling.go`、`main.go`
 > 关联详细文档：[`system-overview.md`](./system-overview.md)、[`authentication-and-authorization.md`](./authentication-and-authorization.md)、[`tasks-and-plugins.md`](./tasks-and-plugins.md)、[`../rate-limiting.md`](../rate-limiting.md)
 
@@ -250,6 +250,7 @@ Redis、独立 Redis 和关闭 Redis 的 Session/限流差异继续按现有代�
 
 - 渠道检测/定期渠道测试；
 - 上游渠道模型更新和平台站点同步；
+- 本站模型资料同步和价格同步，默认均关闭；
 - Midjourney、Suno、视频等异步任务轮询；
 - 日志清理；
 - 订阅额度日/周/月/自定义周期重置；
@@ -262,6 +263,21 @@ Redis、独立 Redis 和关闭 Redis 的 Session/限流差异继续按现有代�
   执行首次探测和确认阶段。
 
 每个任务是否启用、运行间隔、Master 限制和失败重试由各自 Handler 的 `Enabled`、配置和系统任务实现决定，不能只根据任务名称判断正在运行。
+
+## 2026-12-26 模型自动同步
+
+**变更前** 上游渠道模型更新只维护渠道模型列表，缺少定期刷新本站资料和价格的任务。
+
+**变更后** 超级管理员通过系统选项 `ModelAutoSync` 一次保存两个任务的配置。`value` 是序列化的 JSON 字符串，默认内容如下。
+
+```json
+{"metadata_enabled":false,"metadata_minutes":1440,"locale":"zh","pricing_enabled":false,"pricing_minutes":1440}
+```
+
+两个周期独立，均限 1 到 525600 整数分钟。资料语言支持 `zh`、`en`、`ja`。无效配置拒绝保存。主节点启动时及其后约每 15 秒检查一次。没有历史记录时首次启用即可排队，有记录时按上次任务的 `updated_at` 计算下一次到期时间。两类任务各有租约，任务开始时检查开关，拉取后在写入前再次检查。单项失败记录错误，等下一周期重试。
+
+- `model_metadata_sync` 复用手动预览的候选和版本校验。资料源默认为 `https://basellm.github.io/llm-metadata/api/i18n/{locale}/newapi/` 下的 `models.json` 与 `vendors.json`，仓库根地址可由 `SYNC_UPSTREAM_BASE` 指定。只处理本站已管理模型和已启用但缺资料的模型。缺失时按上游资料新建，按需创建厂商。已有模型只更新有变化且非空的描述、图标、标签和厂商，保留端点、匹配规则和广场可见性。来源缺失或标为“保留本地”的模型跳过。版本冲突时整批回滚。
+- `model_pricing_sync` 独立拉取 models.dev 公开价格，不依赖资料源命中。价格写入事务及覆盖限制见[计费与额度](./billing-and-quota.md)。两项任务沿用已有的系统任务、选项和业务表，无需迁移。
 
 ## 7. 日志存储与多节点一致性
 

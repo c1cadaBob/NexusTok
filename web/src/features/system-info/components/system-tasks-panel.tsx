@@ -83,6 +83,8 @@ const TYPE_LABEL: Record<string, string> = {
   log_cleanup: 'Log cleanup',
   channel_test: 'Batch channel test',
   model_update: 'Batch upstream model update',
+  model_metadata_sync: 'Automatically sync model metadata',
+  model_pricing_sync: 'Automatically sync model pricing',
   midjourney_poll: 'Drawing task polling',
   async_task_poll: 'Async task polling',
 }
@@ -136,6 +138,24 @@ function SystemTasksTable(props: SystemTasksTableProps) {
         <TableBody>
           {props.tasks.map((task) => {
             const progress = getProgress(task)
+            let detail = task.error || '-'
+            if (
+              task.status === 'succeeded' &&
+              (task.type === 'model_metadata_sync' ||
+                task.type === 'model_pricing_sync') &&
+              task.result
+            ) {
+              detail = task.result.disabled
+                ? t('Disabled')
+                : t(
+                    '{{created}} created, {{updated}} updated, {{skipped}} skipped',
+                    {
+                      created: task.result.created_count,
+                      updated: task.result.updated_count,
+                      skipped: task.result.skipped_count,
+                    }
+                  )
+            }
             return (
               <TableRow key={task.task_id} className='hover:bg-muted/30'>
                 <TableCell className='px-4 py-3 align-middle'>
@@ -191,10 +211,13 @@ function SystemTasksTable(props: SystemTasksTableProps) {
                   )}
                 </TableCell>
                 <TableCell
-                  className='text-destructive max-w-[220px] truncate py-3 pr-4 align-middle text-xs'
-                  title={task.error || undefined}
+                  className={cn(
+                    'max-w-[220px] truncate py-3 pr-4 align-middle text-xs',
+                    task.error ? 'text-destructive' : 'text-muted-foreground'
+                  )}
+                  title={detail}
                 >
-                  {task.error || '-'}
+                  {detail}
                 </TableCell>
               </TableRow>
             )

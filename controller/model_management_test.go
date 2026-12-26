@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/model"
@@ -1143,6 +1144,142 @@ func TestModelDeletionDatabaseMatrix(t *testing.T) {
 				_, err := model.DeleteModelMetadata(ids, true, false)
 				assert.Error(t, err)
 			}
+		})
+	}
+}
+
+func TestModelAutoSyncDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("未配置 " + dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.SystemTaskLock{}))
+			metadata := modelSyncHandler(model.SystemTaskTypeModelMetadataSync)
+			pricing := modelSyncHandler(model.SystemTaskTypeModelPricingSync)
+			assert.False(t, metadata.Enabled())
+			assert.False(t, pricing.Enabled())
+			assert.Equal(t, 24*time.Hour, pricing.Interval())
+			const config = `{"metadata_enabled":true,"metadata_minutes":60,"locale":"en","pricing_enabled":true,"pricing_minutes":180}`
+			var response struct{ Success bool }
+			modelManagementRequest(t, UpdateOption, http.MethodPut, "/api/option/", map[string]any{"key": model.ModelAutoSyncOption, "value": config}, &response)
+			require.True(t, response.Success)
+			require.Error(t, model.UpdateOption(model.ModelAutoSyncOption, strings.Replace(config, "60", "0", 1)))
+			require.Error(t, model.UpdateOption(model.ModelAutoSyncOption, strings.Replace(config, "180", "1.5", 1)))
+			require.Error(t, model.UpdateOption(model.ModelAutoSyncOption, strings.Replace(config, "180", "525601", 1)))
+			require.Error(t, model.UpdateOption(model.ModelAutoSyncOption, strings.Replace(config, `"en"`, `"xx"`, 1)))
+			require.Error(t, model.UpdateOption("model_auto_pricing_versions", "{}"))
+			assert.True(t, metadata.Enabled())
+			assert.True(t, pricing.Enabled())
+			assert.Equal(t, time.Hour, metadata.Interval())
+			assert.Equal(t, 3*time.Hour, pricing.Interval())
+			local := &model.Model{ModelName: "auto-local", SyncOfficial: 1, Status: 0, Tags: "保留标签", Endpoints: `{"openai":"/local"}`}
+			require.NoError(t, local.Insert())
+			require.NoError(t, (&model.Model{ModelName: "auto-blocked", SyncOfficial: 0, Description: "本地"}).Insert())
+			require.NoError(t, (&model.Model{ModelName: "auto-custom", SyncOfficial: 1}).Insert())
+			require.NoError(t, db.Create(&model.Ability{Model: "auto-new", ChannelId: 1, Group: "default", Enabled: true}).Error)
+			require.NoError(t, db.Create(&model.Ability{Model: "price-only", ChannelId: 1, Group: "default", Enabled: true}).Error)
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{
+				{ModelName: "auto-custom", ExpectedVersion: model.ModelPricingVersion(model.PricingValues{}), Pricing: model.PricingValues{"ModelPrice": float64(0)}},
+			}))
+			var input atomic.Int32
+			input.Store(4)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/i18n/en/newapi/models.json":
+					_, _ = w.Write([]byte(`[{"model_name":"auto-local","description":"已更新","status":1},{"model_name":"auto-blocked","description":"不可覆盖"},{"model_name":"auto-new","vendor_name":"同步厂商","status":1},{"model_name":"catalog-only"}]`))
+				case "/api/i18n/en/newapi/vendors.json":
+					_, _ = w.Write([]byte(`[{"name":"同步厂商","status":1}]`))
+				case "/api.json":
+					if r.URL.Query().Has("disable") {
+						disabled := strings.Replace(config, `"pricing_enabled":true`, `"pricing_enabled":false`, 1)
+						if err := model.UpdateOption(model.ModelAutoSyncOption, disabled); err != nil {
+							w.WriteHeader(http.StatusInternalServerError)
+							return
+						}
+					}
+					_, _ = fmt.Fprintf(w, `{"openai":{"models":{
+						"auto-local":{"cost":{"input":%d,"output":12}},
+						"price-only":{"cost":{"input":10,"output":20}},
+						"auto-new":{"cost":{"input":2,"output":8,"context_over_200k":{"input":4,"output":16}}},
+						"auto-blocked":{"cost":{"input":1,"output":2}},
+						"auto-custom":{"cost":{"input":2,"output":3}},
+						"catalog-only":{"cost":{"input":4,"output":5}}
+					}}}`, input.Load())
+				default:
+					w.WriteHeader(http.StatusServiceUnavailable)
+				}
+			}))
+			defer server.Close()
+			t.Setenv("SYNC_UPSTREAM_BASE", server.URL)
+			t.Setenv("SYNC_HTTP_RETRY", "1")
+			task, err := model.CreateSystemTask(metadata.Type(), nil, nil)
+			require.NoError(t, err)
+			task, claimed, err := model.ClaimSystemTask(task.ID, task.Type, "model-test", common.GetTimestamp()+60)
+			require.NoError(t, err)
+			require.True(t, claimed)
+			metadata.Run(t.Context(), task, "model-test")
+			task, err = model.GetSystemTaskByTaskID(task.TaskID)
+			require.NoError(t, err)
+			require.Equal(t, model.SystemTaskStatusSucceeded, task.Status, task.Error)
+			var result modelSyncResult
+			require.NoError(t, task.DecodeResult(&result))
+			assert.Equal(t, 1, result.Created)
+			assert.Equal(t, 1, result.Updated)
+			locals, _, err := model.GetMetadataSyncState(db)
+			require.NoError(t, err)
+			assert.NotContains(t, locals, "catalog-only")
+			assert.NotContains(t, locals, "price-only")
+			assert.Positive(t, locals["auto-new"].VendorID)
+			assert.Equal(t, "本地", locals["auto-blocked"].Description)
+			assert.Equal(t, "已更新", locals["auto-local"].Description)
+			assert.Equal(t, "保留标签", locals["auto-local"].Tags)
+			assert.Equal(t, 0, locals["auto-local"].Status)
+			assert.Equal(t, local.Endpoints, locals["auto-local"].Endpoints)
+			again, err := syncModelMetadata(t.Context())
+			require.NoError(t, err)
+			assert.Zero(t, again.Created+again.Updated)
+
+			url := server.URL + "/api.json"
+			result, err = syncModelPricing(t.Context(), url)
+			require.NoError(t, err)
+			assert.Equal(t, 3, result.Updated)
+			input.Store(6)
+			result, err = syncModelPricing(t.Context(), url+"?disable=1")
+			require.NoError(t, err)
+			assert.True(t, result.Disabled)
+			assert.False(t, pricing.Enabled())
+			assert.True(t, metadata.Enabled())
+			require.NoError(t, model.UpdateOption(model.ModelAutoSyncOption, config))
+			result, err = syncModelPricing(t.Context(), url)
+			require.NoError(t, err)
+			assert.Equal(t, 1, result.Updated)
+			snapshot, err := model.GetModelPricingSnapshot([]string{"auto-local", "auto-blocked", "auto-custom", "auto-new", "catalog-only", "price-only"})
+			require.NoError(t, err)
+			entries := map[string]model.ModelPricingEntry{}
+			for _, entry := range snapshot.Entries {
+				entries[entry.ModelName] = entry
+			}
+			assert.Empty(t, entries["auto-blocked"].Configured)
+			assert.Empty(t, entries["catalog-only"].Configured)
+			assert.Equal(t, float64(5), entries["price-only"].Configured["ModelRatio"])
+			assert.Equal(t, float64(0), entries["auto-custom"].Configured["ModelPrice"])
+			assert.Contains(t, entries["auto-new"].Configured["billing_setting.billing_expr"], "200000")
+			assert.Equal(t, float64(3), entries["auto-local"].Configured["ModelRatio"])
+			assert.Equal(t, float64(2), entries["auto-local"].Configured["CompletionRatio"])
+			require.NoError(t, model.UpdateModelPricing([]model.ModelPricingChange{
+				{ModelName: "auto-local", ExpectedVersion: entries["auto-local"].Version, Pricing: model.PricingValues{"ModelPrice": float64(9)}},
+			}))
+			input.Store(8)
+			result, err = syncModelPricing(t.Context(), url)
+			require.NoError(t, err)
+			assert.Zero(t, result.Updated)
+			_, err = syncModelPricing(t.Context(), server.URL+"/unavailable")
+			require.Error(t, err)
+			snapshot, err = model.GetModelPricingSnapshot([]string{"auto-local"})
+			require.NoError(t, err)
+			assert.Equal(t, float64(9), snapshot.Entries[0].Configured["ModelPrice"])
 		})
 	}
 }

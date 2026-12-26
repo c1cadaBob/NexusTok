@@ -23,6 +23,8 @@ import (
 func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(channelTestHandler{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
+	service.RegisterSystemTaskHandler(modelSyncHandler(model.SystemTaskTypeModelMetadataSync))
+	service.RegisterSystemTaskHandler(modelSyncHandler(model.SystemTaskTypeModelPricingSync))
 	service.RegisterSystemTaskHandler(upstreamSiteSyncHandler{})
 	service.RegisterSystemTaskHandler(routingKeyRecoveryHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})

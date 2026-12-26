@@ -268,6 +268,15 @@ func ValidateModelPricing(name string, values PricingValues) error {
 	return nil
 }
 
+func replaceModelPricing(values map[string]map[string]any, name string, pricing PricingValues) {
+	for _, key := range modelPricingOptionKeys {
+		delete(values[key], name)
+		if value, exists := pricing[key]; exists {
+			values[key][name] = value
+		}
+	}
+}
+
 func UpdateModelPricing(changes []ModelPricingChange) error {
 	if len(changes) == 0 {
 		return errors.New("select model pricing changes before saving")
@@ -295,12 +304,7 @@ func UpdateModelPricing(changes []ModelPricingChange) error {
 			if change.Reset {
 				pricing = modelPricingValues(defaults, change.ModelName)
 			}
-			for _, key := range modelPricingOptionKeys {
-				delete(values[key], change.ModelName)
-				if value, exists := pricing[key]; exists {
-					values[key][change.ModelName] = value
-				}
-			}
+			replaceModelPricing(values, change.ModelName, pricing)
 		}
 		return nil
 	})
@@ -362,6 +366,14 @@ func mutateModelPricingOptions(mutate func(*gorm.DB, map[string]map[string]any) 
 			}
 			row := Option{Key: key, Value: string(encoded)}
 			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+				return err
+			}
+		}
+		// 首次写入时，其他节点可能已先创建并修改缺失的价格项。
+		// 加锁重读后再核对版本，避免用最初读到的默认值覆盖人工改价。
+		if len(existing) < len(modelPricingOptionKeys) {
+			values, _, _, err = readModelPricingMaps(lockForUpdate(tx))
+			if err != nil {
 				return err
 			}
 		}

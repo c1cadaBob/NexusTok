@@ -1,7 +1,7 @@
 # 异步任务与 Sobek 插件原理
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-24
+> 事实基线日期：2026-12-26
 > 主要代码来源：`pkg/jsplugin/engine.go`、`pkg/jsplugin/registry.go`、`pkg/jsplugin/routing.go`、`controller/task_plugin.go`、`controller/plugin_protocol.go`、`service/task_polling.go`、`service/task_plugin_audit.go`、`service/system_task.go`、`service/system_update.go`、`service/system_update_docker.go`、`model/task.go`、`model/system_task.go`、`model/task_plugin.go`、`relay/plugin_protocol.go`、`router/task-router.go`、`router/task-plugin-protocol-router.go`
 > 关联详细文档：[`../plugin-api/README.md`](../plugin-api/README.md)、[`../plugin-api/v1.md`](../plugin-api/v1.md)、[`../plugin-api/v1.schema.json`](../plugin-api/v1.schema.json)、[`../plugin-api/v1.d.ts`](../plugin-api/v1.d.ts)、[`billing-and-quota.md`](./billing-and-quota.md)
 
@@ -127,3 +127,11 @@ Capability URL 不是上游 URL。读取时 Host 仍要加载任务、用户和�
 | 2026-10-16 | 平台站点成本查询会话与请求关联修正 | 成本查询每次重新登录，NewAPI 普通账号固定访问管理员日志，标准 `X-Request-ID` 无法参与精确匹配，429 会话签发限制可能造成重复登录 | NewAPI 优先 `/api/log/self`，仅 `404/405` 回退 `/api/log/`；Sub2API 保持普通 usage 优先；按渠道缓存并串行复用成本查询会话，认证失效才重认证，429 使用失败冷却；兼容标准请求 ID并保持自定义头优先；不新增 SystemTask、数据库表或迁移 | `service/platform_site_usage_cost.go`、`service/http.go`、`relay/channel/api_request.go`、`service/upstream_site_test.go` | `go test ./service ./relay/channel`；无数据库 Schema 变更 |
 | 2026-10-02 | Docker 更新任务端口预检 | 更新任务在旧容器仍绑定宿主端口时启动同端口 staging 容器，可能因端口占用失败 | 增加无端口 preflight 探活和正式容器停旧后启动流程；失败时恢复旧容器并保留稳定 backup | `service/system_update_docker.go`、系统更新任务状态和失败终态 | `go test ./service -run 'Docker(Update\|Updated\|Readiness\|Helper\|Pull\|Staging)' -count=1` |
 | 2026-10-19 | Docker Compose 更新 helper 挂载 | helper 只继承数据/日志和 Docker Socket，宿主 Compose 配置不可见，故无法读取并更新 YAML；通用脱敏还会遮蔽文件名 | 创建 helper 前校验 Compose 路径元数据并挂载去重后的配置父目录为同路径 `rw`；应用容器无需预先可见宿主目录；helper 内继续验证文件并原子改写/恢复；非 Compose 无额外挂载，冲突或只读挂载提前拒绝 | `service/system_update_docker.go`、`service/system_update.go` | Compose/helper 定向测试与全量 Go 测试通过；v0.2.10 已仅替换生产 `nexustok` 服务，健康及 API 正常、数据服务未重启；隔离挂载读写/重命名通过，未创建实际系统更新任务 |
+
+## 2026-12-26 模型自动同步
+
+**变更前** 系统任务没有单独记录本站资料及价格的更新结果。
+
+**变更后** `controller.RegisterScheduledSystemTasks` 为 `model_metadata_sync` 和 `model_pricing_sync` 分别注册处理器。每次完成在 `result` 中记录模型数 `created_count`、`updated_count`、`skipped_count`。跳过数包含未变化、未匹配和受保护的本站模型。开关已关闭或本次拉取的资料语言已变时，任务跳过写入并返回 `disabled=true`。失败信息经系统任务响应脱敏。
+
+超级管理员可在系统信息的系统任务面板查看最近 20 条任务中的执行结果，也可通过 `GET /api/system-task/list`、`GET /api/system-task/:task_id` 查询。任务插件及其别名跳过自动定价，插件的用量字段与结算规则不变。

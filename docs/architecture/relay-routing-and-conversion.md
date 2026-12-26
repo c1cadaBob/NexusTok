@@ -159,3 +159,9 @@ NewAPI 与 Sub2API 的管理地址和 Relay 地址分开保存：
 | 2026-09-25 | 初次建立 | 仓库中没有统一功能原理基线 | 建立入口、分发、密钥选择、转换、流式和 Usage 的实现说明 | `router/`、`middleware/distributor.go`、`model/*routing*`、`relay/`、`relaykit/` | 路由、Adaptor 注册、流式列表和路由选择代码静态核对 |
 | 2026-09-30 | 平台站点 NewAPI 路由与地址校准 | 平台站点 `key_id`、错误 RoutingKey 关系、管理/Relay 地址和别名模型判断边界不统一，存在错误 Key 或重复 `/v1` 的风险 | 以 `RoutingKey.ID` 为规范身份并按渠道/来源/来源记录修复关系；兼容同渠道历史 `UpstreamKey.ID`；管理/Relay 地址分离并规范化 Relay 根地址；模型映射后统一判断真实上游能力；使用完整子密钥 Bearer 认证 | `model/routing_key.go`、`model/upstream_channel.go`、`model/channel.go`、`service/upstream_site.go`、NewAPI/Sub2API 平台站点 | `go test ./model ./controller ./service ./relay/channel/newapi ./relay/common`、脱敏 HTTP fixture 和 SQLite |
 | 2026-10-19 | 密钥健康样本与失败诊断 | 失败健康样本固定保存 `first_latency_ms=0` 且没有错误概括；健康接口只给出统计字段，前端无法核对导致状态的最近 5 条请求 | 按已选中的统一 `routing_key_id` 保存失败实际耗时/首字延迟和脱敏截断 `error_summary`；兼容旧 `samples_json`；健康接口返回 `health_samples`，状态 Tooltip 最新优先展示最多 5 条样本；五样本判定和单次测试不清空窗口规则不变 | `model/routing_key_health.go`、`service/upstream_key_usage.go`、`controller/relay.go`、`controller/channel-test.go`、`controller/channel.go`、`controller/upstream_channel.go`、`web/src/features/channels/` | `go test ./model ./service ./controller`；SQLite 3.49.1、MySQL 8.2.0、PostgreSQL 15.19 样本 JSON、旧 JSON 和重复 AutoMigrate 验证；密钥状态相关 Vitest 40 项、typecheck、lint、生产构建通过 |
+
+## 2026-12-26 自动同步与 Relay 的边界
+
+**变更前** 渠道模型更新任务和模型管理的手动同步分别维护可用模型与本站资料。
+
+**变更后** 新增的资料、价格任务只维护本站目录和计费配置。渠道模型发现仍由 `model_update` 等原有入口处理。Relay 按原有候选过滤、优先级、权重和回退流程选取渠道和密钥，价格取自更新后的本站配置。
