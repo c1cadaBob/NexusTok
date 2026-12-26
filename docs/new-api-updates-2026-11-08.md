@@ -81,7 +81,7 @@
 | 32 | 11-20 | [b2d12187](https://github.com/QuantumNous/new-api/commit/b2d12187a07b884eec601589992aa4a93714f30c) | 异构 | 用 moego WebP 并行压缩图片 | 不适用 |
 | 33 | 11-20 | [329e899e](https://github.com/QuantumNous/new-api/commit/329e899ebeee564907ddd9298eb0e5182197ac9e) | 任务 | 修复图片任务插件的参数覆盖，补百炼用例 | 待核对 |
 | 34 | 11-20 | [4407b847](https://github.com/QuantumNous/new-api/commit/4407b8470f4a7e286247da2b59e674639d158dec) | 任务 | 进度 100% 但未结束时继续轮询 | 已修复 |
-| 35 | 11-20 | [5cc15921](https://github.com/QuantumNous/new-api/commit/5cc159213b0df1243acebfdb18cecb6f7879ddc4) | 任务 | JSON 输入也能构造纯文本 multipart | 待核对 |
+| 35 | 11-20 | [5cc15921](https://github.com/QuantumNous/new-api/commit/5cc159213b0df1243acebfdb18cecb6f7879ddc4) | 任务 | JSON 输入也能构造纯文本 multipart | 已修复 |
 | 36 | 11-20 | [48f9df96](https://github.com/QuantumNous/new-api/commit/48f9df96ea7c68eae04a0f3687869f232f48929f) | 任务 | 修复私有渠道任务媒体下载 | 待核对 |
 | 37 | 11-20 | [a85f7e84](https://github.com/QuantumNous/new-api/commit/a85f7e844d79e705d63d8a3ae38e05624861995e) | 转发 | Gemini 4 按模型家族前缀匹配 | 已修复 |
 | 38 | 11-20 | [ac1330c5](https://github.com/QuantumNous/new-api/commit/ac1330c5c86c3dccd560068706321050de15ea16) | 选配 | 可灵 4.0 增加横竖 4 比 3 尺寸 | 独立评估 |
