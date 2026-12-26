@@ -508,3 +508,9 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 **变更前** 豆包视频的 OpenAI 视频入口未声明草稿依赖，单图字段只影响任务类型，提交请求缺少首帧。
 
 **变更后** 内置豆包插件 1.0.3 的 openai_video 在 JSON 与 multipart 两种入口均通过 originTaskIds 声明草稿，复用宿主校验与上游 ID 回填，未解析时拒绝提交。没有显式媒体或草稿时才将 input_reference 或 image 用作 first_frame。两种输入的 duration 均按 seconds 校验后传递。没有改插件协议及用户自定义副本。
+
+## 2026-12-26 校准 Claude Opus 和 Sonnet 5.6 的自适应思考强度
+
+**变更前** Claude 5.6 沿用通用 5 系配置，未指定强度时使用 high，关闭思考时传 disabled。
+
+**变更后** Opus 和 Sonnet 5.6 未指定强度时采用 medium，关闭思考请求回退为 adaptive 与 low。保留显式支持的强度与既有采样限制。本站没有 block_binding 字段，未引入该扩展或新增价格。

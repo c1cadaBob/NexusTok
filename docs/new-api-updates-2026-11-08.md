@@ -185,7 +185,7 @@
 | 126 | 12-23 | [8ee27c64](https://github.com/QuantumNous/new-api/commit/8ee27c64a8dcabe08f591b20249bdb7ad4874130) | 插件 | 插件内联媒体规范化及实例级读取限制 | 独立评估 |
 | 127 | 12-23 | [8f7a9d3f](https://github.com/QuantumNous/new-api/commit/8f7a9d3f3ad32af906f6359849ffb1b58926e509) | 运维 | 退出前写回待处理批量账务变更 | 待核对 |
 | 128 | 12-23 | [ad1988f7](https://github.com/QuantumNous/new-api/commit/ad1988f70283bc7893d3d69147a789177ac8a55a) | 支付 | Stripe 已支付订单可重试履约并防重复入账 | 独立评估 |
-| 129 | 12-23 | [9e6e9e77](https://github.com/QuantumNous/new-api/commit/9e6e9e77ea40a2e61a12aab0e96ebd460d3a73cc) | 选配 | Claude Opus 和 Sonnet 5.6 思考能力 | 独立评估 |
+| 129 | 12-23 | [9e6e9e77](https://github.com/QuantumNous/new-api/commit/9e6e9e77ea40a2e61a12aab0e96ebd460d3a73cc) | 选配 | Claude Opus 和 Sonnet 5.6 思考能力 | 已适配（Opus 与 Sonnet 5.6 默认强度、禁用回退及跨协议转换。本站 DTO 无 block_binding） |
 | 130 | 12-23 | [96fbc6bb](https://github.com/QuantumNous/new-api/commit/96fbc6bb1aac76bfc5677e59088afd33668bdbf8) | 插件 | 请求插件共享模型匹配并支持正则 | 独立评估 |
 | 131 | 12-23 | [7a6baa0c](https://github.com/QuantumNous/new-api/commit/7a6baa0cba5becf8c76ab0352ee3ade0086570d0) | 界面 | 用户抽屉的订阅表格保持宽度 | 已修复 |
 | 132 | 12-23 | [1e4ca0b2](https://github.com/QuantumNous/new-api/commit/1e4ca0b24e2972a2c53047923d12b58dcc2c0563) | 维护 | 登录流程过期测试使用保留期常量 | 维护 |

@@ -170,3 +170,25 @@ func TestOpenAIPivotDoesNotTreatMaxAndXHighAsEquivalent(t *testing.T) {
 	_, err = FromOpenAIResponses(responses)
 	require.ErrorIs(t, err, ErrEffortConflict)
 }
+
+func TestClaude56Thinking(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6-20261201"} {
+		t.Run(model, func(t *testing.T) {
+			for _, input := range []Intent{{}, {Mode: ModeAdaptive}, {Mode: ModeEnabled}} {
+				render, err := RenderClaude(model, input, nil, 0)
+				require.NoError(t, err)
+				assert.Equal(t, EffortMedium, render.EffectiveEffort)
+				assert.True(t, render.ClearSampling)
+				assert.Equal(t, EffortMedium, ResolveClaudeDefault(model, input).Effort)
+			}
+			render, err := RenderClaude(model, Intent{Mode: ModeDisabled, Effort: EffortNone}, nil, 0)
+			require.NoError(t, err)
+			require.NotNil(t, render.Thinking)
+			assert.Equal(t, "adaptive", render.Thinking.Type)
+			assert.Equal(t, EffortLow, render.OutputEffort)
+			high := Intent{Mode: ModeEnabled, Effort: EffortHigh}
+			assert.Equal(t, high, ResolveClaudeDefault(model, high))
+		})
+	}
+	assert.Equal(t, EffortHigh, ResolveClaudeDefault("claude-sonnet-5", Intent{}).Effort)
+}
