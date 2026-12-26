@@ -460,3 +460,9 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 **变更前** Claude 的思考令牌未映射到 OpenAI 推理明细，流事件多一个换行。
 
 **变更后** 按 output_tokens 限制 thinking_tokens 后传入 reasoning_tokens，累计明细显式为零时覆盖，缺失时保留。总输出仍只计一次。Claude 数据帧使用统一的双换行分隔。
+
+## 2026-12-26 修复 Responses 推理正文重复与结构化输出层级
+
+**变更前** 只有推理内容时也可能写入 Chat 正文。Chat 与 Responses 的结构化格式往返时可能多一层 type 或打乱属性顺序。
+
+**变更后** 正文提取排除推理，估算仍保留推理文本。统一解包 json_schema，外层显式值优先，原始 schema 和 strict=false 均保留。

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
+	sharedopenai "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/kitutil"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/reasoning"
 )
@@ -407,27 +408,26 @@ func responsesRequestTextToChatResponseFormat(raw json.RawMessage) (*dto.Respons
 		return nil, nil
 	}
 
-	var textConfig map[string]any
+	var textConfig map[string]json.RawMessage
 	if err := kitutil.Unmarshal(raw, &textConfig); err != nil {
 		return nil, fmt.Errorf("invalid text config: %w", err)
 	}
-	format, ok := textConfig["format"].(map[string]any)
-	if !ok {
+	var format map[string]json.RawMessage
+	if kitutil.Unmarshal(textConfig["format"], &format) != nil || format == nil {
+		return nil, nil
+	}
+	var formatType string
+	if kitutil.Unmarshal(format["type"], &formatType) != nil || strings.TrimSpace(formatType) == "" {
 		return nil, nil
 	}
 
-	formatType := strings.TrimSpace(kitutil.Interface2String(format["type"]))
-	if formatType == "" {
-		return nil, nil
-	}
-
-	out := &dto.ResponseFormat{Type: formatType}
-	if formatType == "json_schema" {
-		schemaRaw, err := kitutil.Marshal(format)
+	out := &dto.ResponseFormat{Type: strings.TrimSpace(formatType)}
+	if out.Type == "json_schema" {
+		schema, err := kitutil.Marshal(sharedopenai.JSONSchemaFields(format))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("invalid JSON schema format: %w", err)
 		}
-		out.JsonSchema = schemaRaw
+		out.JsonSchema = schema
 	}
 	return out, nil
 }

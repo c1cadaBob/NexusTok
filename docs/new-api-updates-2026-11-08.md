@@ -207,11 +207,11 @@
 | 148 | 12-25 | [26f9a1c8](https://github.com/QuantumNous/new-api/commit/26f9a1c801bee66defd49d7085f7bb24003088f1) | 异构 | 升级 moejs 和 moego 到新预览版 | 不适用 |
 | 149 | 12-25 | [4ad62ad8](https://github.com/QuantumNous/new-api/commit/4ad62ad84f00b8cefd7634b31d5367b698616291) | 转发 | 修复 Chat 转 Messages 流事件和历史工具调用 | 待核对 |
 | 150 | 12-25 | [faad5a13](https://github.com/QuantumNous/new-api/commit/faad5a136a8d7a7dbc425486b8252326f62d52d2) | 转发 | Responses 流正确传播上游错误 | 待核对 |
-| 151 | 12-25 | [dea1ad31](https://github.com/QuantumNous/new-api/commit/dea1ad3149ca7293d65166fe16627d4d20762059) | 转发 | Responses 推理内容避免重复写入 Chat 正文 | 待核对 |
+| 151 | 12-25 | [dea1ad31](https://github.com/QuantumNous/new-api/commit/dea1ad3149ca7293d65166fe16627d4d20762059) | 转发 | Responses 推理内容避免重复写入 Chat 正文 | 已修复 |
 | 152 | 12-25 | [9cf7a50d](https://github.com/QuantumNous/new-api/commit/9cf7a50d0db5fb53acb5bd87df279ebe0ba239b5) | 转发 | 补齐 Responses 缓冲终帧的正文与工具调用 | 待核对 |
 | 153 | 12-25 | [2f085577](https://github.com/QuantumNous/new-api/commit/2f085577c1ce238fc66c837964a69154418e0e8f) | 转发 | 保留 Claude 多段思考并在明确结束时补停止原因 | 待核对 |
 | 154 | 12-25 | [6190ceaf](https://github.com/QuantumNous/new-api/commit/6190ceaf7a416f2cec75080843810af9d0e629f8) | 转发 | 限制 OpenRouter 上的 Claude 缓存标记 | 待核对 |
-| 155 | 12-25 | [7c2758ea](https://github.com/QuantumNous/new-api/commit/7c2758eadae0e335c3aa88d21e9cdff81a80393e) | 转发 | 修正 Responses 转 Chat 的 JSON Schema 层级 | 待核对 |
+| 155 | 12-25 | [7c2758ea](https://github.com/QuantumNous/new-api/commit/7c2758eadae0e335c3aa88d21e9cdff81a80393e) | 转发 | 修正 Responses 转 Chat 的 JSON Schema 层级 | 已修复 |
 | 156 | 12-25 | [9f90e336](https://github.com/QuantumNous/new-api/commit/9f90e336892c37fa7b7db89b0f1fdad48eb3a207) | 维护 | 跳过不相关前端检查并行分片测试 | 维护 |
 | 157 | 12-26 | [39be81d5](https://github.com/QuantumNous/new-api/commit/39be81d536131002a69e21e3aba77058f9eaa34a) | 转发 | 校验 Claude 工具结束并保留 Responses 流结果 | 待核对 |
 | 158 | 12-26 | [d95323c2](https://github.com/QuantumNous/new-api/commit/d95323c269f022b0a9c054d28b8560ac601783b4) | 转发 | OpenRouter Chat 保留 Messages 缓存提示 | 待核对 |

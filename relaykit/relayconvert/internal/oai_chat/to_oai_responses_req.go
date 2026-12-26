@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
+	sharedopenai "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/kitutil"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/reasoning"
 	"github.com/samber/lo"
@@ -46,22 +47,10 @@ func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) jso
 	}
 
 	if reqFormat.Type == "json_schema" && len(reqFormat.JsonSchema) > 0 {
-		var chatSchema map[string]any
+		var chatSchema map[string]json.RawMessage
 		if err := kitutil.Unmarshal(reqFormat.JsonSchema, &chatSchema); err == nil {
-			for key, value := range chatSchema {
-				if key == "type" {
-					continue
-				}
+			for key, value := range sharedopenai.JSONSchemaFields(chatSchema) {
 				format[key] = value
-			}
-
-			if nested, ok := format["json_schema"].(map[string]any); ok {
-				for key, value := range nested {
-					if _, exists := format[key]; !exists {
-						format[key] = value
-					}
-				}
-				delete(format, "json_schema")
 			}
 		} else {
 			format["json_schema"] = reqFormat.JsonSchema
