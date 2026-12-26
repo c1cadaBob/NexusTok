@@ -143,7 +143,7 @@
 | 89 | 12-13 | [8cbf6f6f](https://github.com/QuantumNous/new-api/commit/8cbf6f6f64348129c7e4f2de4f31af01ae8a9fbd) | 任务 | Vidu 结果与制品优先使用水印视频 | 已修复 |
 | 90 | 12-13 | [f165fba6](https://github.com/QuantumNous/new-api/commit/f165fba68efae4ba8e9dfcb0f904c5dd0e418eea) | 转发 | Chat 和 Responses 支持自定义工具双向转换 | 待核对 |
 | 91 | 12-13 | [464c5899](https://github.com/QuantumNous/new-api/commit/464c589982263194e1cd1a80d375861707abbc5c) | 计费 | 低额度通知按实际结算后的余额判断 | 待核对 |
-| 92 | 12-13 | [abb94811](https://github.com/QuantumNous/new-api/commit/abb94811a6128699c556f08e9614557f77820f32) | 任务 | 声明豆包草稿对视频协议的依赖 | 待核对 |
+| 92 | 12-13 | [abb94811](https://github.com/QuantumNous/new-api/commit/abb94811a6128699c556f08e9614557f77820f32) | 任务 | 声明豆包草稿对视频协议的依赖 | 已修复 |
 | 93 | 12-13 | [8a84f11a](https://github.com/QuantumNous/new-api/commit/8a84f11a2906e57c0412347c8b6ff3072ef23d1a) | 依赖 | 更新 Brotli 至 1.2.7 | 已修复 |
 | 94 | 12-13 | [4efdd213](https://github.com/QuantumNous/new-api/commit/4efdd213f195f871e15b2754c4efd0c6c812ab1e) | 依赖 | 更新 Go、Web 和 Electron 依赖并稳定 SQLite 测试 | 维护 |
 | 95 | 12-13 | [233c4de4](https://github.com/QuantumNous/new-api/commit/233c4de4ac0ebba83b2092c1558fd6270f5cc824) | 界面 | 俄语和越南语区分时间与耗时 | 已修复 |
@@ -156,7 +156,7 @@
 | 102 | 12-13 | [1e7d0932](https://github.com/QuantumNous/new-api/commit/1e7d0932f4406ec169a805eb2d8ca2f8201eb4ff) | 账号 | 统一账户邮件的发送条件和外部响应 | 独立评估 |
 | 103 | 12-13 | [75bc8dcf](https://github.com/QuantumNous/new-api/commit/75bc8dcf80e506f6b10667a4729bac5037f32a70) | 选配 | AstrLink 导入供应商入口 | 独立评估 |
 | 104 | 12-14 | [65e80c79](https://github.com/QuantumNous/new-api/commit/65e80c796ab47c42e0e37a27fddf6bf21c6f6b11) | 异构 | 更新渠道免扣费开关的界面测试 | 不适用 |
-| 105 | 12-17 | [1ed50703](https://github.com/QuantumNous/new-api/commit/1ed5070315b912e9902e66b4725cefac08ec6dbc) | 任务 | 修复豆包单张参考图和百炼图片模型映射 | 待核对 |
+| 105 | 12-17 | [1ed50703](https://github.com/QuantumNous/new-api/commit/1ed5070315b912e9902e66b4725cefac08ec6dbc) | 任务 | 修复豆包单张参考图和百炼图片模型映射 | 部分修复（豆包单图。本站百炼插件仅提供视频，没有上游图片任务映射入口） |
 | 106 | 12-17 | [f45ab1c2](https://github.com/QuantumNous/new-api/commit/f45ab1c2d5ffbf3f7a8ef732a5287767eabef2c2) | 插件 | 任务插件批量查询收集未命中项并支持自定义错误 | 独立评估 |
 | 107 | 12-17 | [dcd91be6](https://github.com/QuantumNous/new-api/commit/dcd91be658dfee3f6c933155c9cd56b668698b58) | 转发 | Chat 转 Responses 接受扁平自定义工具和工具选择 | 待核对 |
 | 108 | 12-17 | [01432535](https://github.com/QuantumNous/new-api/commit/0143253591179419b6a1a374ee8e350018dd6c66) | 插件 | 插件并发、挂起和空闲池上限可配置 | 独立评估 |

@@ -7,7 +7,7 @@ export const meta = {
     en: "Volcengine Doubao Seedance video generation (text-to-video, image-to-video, and video-to-video)",
     zh: "火山引擎豆包 Seedance 视频生成（文生视频、图生视频、视频生视频）",
   },
-  version: "1.0.2",
+  version: "1.0.3",
   author: { name: "QuantumNous" },
   channelTypes: [54, 45], // VolcEngine-type channels serve Ark video models with the same wire format
   models: [
@@ -255,6 +255,12 @@ export function buildSubmitRequest(ctx) {
   for (const url of images) imageContent.push({ type: "image_url", image_url: { url: url } });
   const metadataContent = Array.isArray(body.content) ? body.content : [];
   body.content = imageContent.concat(metadataContent).filter((item) => item && item.type !== "text");
+  // 显式媒体或草稿优先，缺省时才将单张参考图作为首帧。
+  const reference = req.input_reference ?? req.image;
+  if (!body.content.length && reference != null) {
+    if (typeof reference !== "string" || !reference.trim()) throw new Error("input_reference or image must be a non-empty string");
+    body.content.push({ type: "image_url", image_url: { url: reference.trim() }, role: "first_frame" });
+  }
   const hasReference = body.content.length > 0;
   if (trimmed(req.prompt) || !hasReference) body.content.push({ type: "text", text: req.prompt || "" });
   if (Array.isArray(body.content)) body.content = rewriteDraftTaskContent(body.content, ctx.originTasks);
@@ -447,21 +453,29 @@ const legacyRenderers = {
   },
 };
 
+function openAIVideoIntent(model, req) {
+  const seconds = req.seconds === undefined ? req.duration : req.seconds;
+  if (seconds !== undefined && (!Number.isFinite(Number(seconds)) || Number(seconds) <= 0 || Number(seconds) > 3600))
+    throw new Error("seconds must be between 1 and 3600");
+  const requestBody = Object.assign({}, req, { model: model });
+  if (seconds !== undefined) requestBody.seconds = Number(seconds);
+  const intent = {
+    kind: "submit",
+    model: model,
+    action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
+    requestBody: requestBody,
+  };
+  const originTaskIds = draftTaskIds((req.metadata || {}).content);
+  if (originTaskIds.length) intent.originTaskIds = originTaskIds;
+  return intent;
+}
+
 protocols.openai_video = {
   decodeRequest: function (ctx) {
     if (!ctx.body || (ctx.body.kind !== "json" && ctx.body.kind !== "multipart")) throw new Error("JSON or multipart body required");
     if (ctx.body.kind === "json") {
       if (!ctx.body.value || Array.isArray(ctx.body.value)) throw new Error("JSON object required");
-      const req = ctx.body.value;
-      const seconds = req.seconds === undefined ? req.duration : req.seconds;
-      if (seconds !== undefined && (!Number.isFinite(Number(seconds)) || Number(seconds) <= 0 || Number(seconds) > 3600))
-        throw new Error("seconds must be between 1 and 3600");
-      return {
-        kind: "submit",
-        model: ctx.model,
-        action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
-        requestBody: Object.assign({}, req, { model: ctx.model }),
-      };
+      return openAIVideoIntent(ctx.model, ctx.body.value);
     }
     const first = function (name) {
       const values = (ctx.body.fields || {})[name] || [];
@@ -484,17 +498,7 @@ protocols.openai_video = {
       req.metadata = parsed;
     }
     if ((ctx.body.files || []).length) throw new Error("Doubao requires image and video references to be URLs inside metadata.content");
-    if (req.seconds !== undefined) req.seconds = Number(req.seconds);
-    else if (req.duration !== undefined) req.seconds = Number(req.duration);
-    const seconds = req.seconds === undefined ? req.duration : req.seconds;
-    if (seconds !== undefined && (!Number.isFinite(Number(seconds)) || Number(seconds) <= 0 || Number(seconds) > 3600))
-      throw new Error("seconds must be between 1 and 3600");
-    return {
-      kind: "submit",
-      model: ctx.model,
-      action: req.input_reference || req.image ? "image_to_video" : "text_to_video",
-      requestBody: Object.assign({}, req, { model: ctx.model }),
-    };
+    return openAIVideoIntent(ctx.model, req);
   },
   render: function (ctx, task) {
     return legacyRenderers.openai_video(task);
