@@ -861,3 +861,24 @@ func mustAdvancedCustomRawMessage(t *testing.T, value any) []byte {
 	require.NoError(t, err)
 	return raw
 }
+
+func TestNativeGeminiStreamRoute(t *testing.T) {
+	info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+		IncomingPath: "/v1beta/models/{model}:generateContent",
+		UpstreamPath: "https://upstream.example/models/{model}:generateContent?existing=1",
+		Converter:    relayconvert.ConverterNone,
+	}}})
+	info.RelayFormat = types.RelayFormatGemini
+	info.RelayMode = relayconstant.RelayModeGemini
+	info.UpstreamModelName = "gemini-test"
+	info.RequestURLPath = "/v1beta/models/gemini-test:streamGenerateContent"
+	info.IsStream = true
+	raw, err := (&Adaptor{}).GetRequestURL(info)
+	require.NoError(t, err)
+	u, err := url.Parse(raw)
+	require.NoError(t, err)
+	assert.Equal(t, "/models/gemini-test:streamGenerateContent", u.Path)
+	assert.Equal(t, "1", u.Query().Get("existing"))
+	assert.Equal(t, "sse", u.Query().Get("alt"))
+	assert.True(t, info.DisablePing)
+}

@@ -72,7 +72,7 @@
 | 23 | 11-16 | [ab85ae75](https://github.com/QuantumNous/new-api/commit/ab85ae75d9e8b720daa85b2768c058361ae1459c) | 界面 | 特殊分组倍率规则默认折叠 | 待核对 |
 | 24 | 11-16 | [ce8fc49e](https://github.com/QuantumNous/new-api/commit/ce8fc49e4b1a874aa917dce4f1a8416c52ec8ec0) | 渠道 | 批量打标签在同一事务读取新渠道数据 | 已修复 |
 | 25 | 11-17 | [bb30732b](https://github.com/QuantumNous/new-api/commit/bb30732b839781aac57c4b084226d134c9d2d04b) | 界面 | 统一缓存计费类别和时长文案 | 待核对 |
-| 26 | 11-17 | [e8c6a5d9](https://github.com/QuantumNous/new-api/commit/e8c6a5d953afe874345f7b6031f6b3cf1f4d7ed3) | 转发 | Gemini 文本块按原文拼接 | 待核对 |
+| 26 | 11-17 | [e8c6a5d9](https://github.com/QuantumNous/new-api/commit/e8c6a5d953afe874345f7b6031f6b3cf1f4d7ed3) | 转发 | Gemini 文本块按原文拼接 | 已修复 |
 | 27 | 11-17 | [669d7749](https://github.com/QuantumNous/new-api/commit/669d774976369e986f03b6e24fff1042f6f94832) | 转发 | Gemini 4 按模型映射思考等级 | 待核对 |
 | 28 | 11-18 | [3546e938](https://github.com/QuantumNous/new-api/commit/3546e93827a3ea3e97e9f5c1a90a8567830edd78) | 转发 | GPT-6.2 Astra 和 Sol 沿用 GPT-6 参数规则 | 待核对 |
 | 29 | 11-18 | [58f786fb](https://github.com/QuantumNous/new-api/commit/58f786fbfed6fe616a8eafb1d9d4cb51bbe268ec) | 维护 | 说明 Midjourney 图片的访问范围 | 维护 |
@@ -91,7 +91,7 @@
 | 42 | 11-22 | [51a1ceea](https://github.com/QuantumNous/new-api/commit/51a1ceeaec14ede2130ade924dcc46a6316a49a5) | 转发 | 补全 DeepSeek 支持的端点元数据 | 待核对 |
 | 43 | 11-23 | [ede88eb1](https://github.com/QuantumNous/new-api/commit/ede88eb1cc8383131d28b60dc86cdbe9194a84a9) | 插件 | 支持批量更新市场插件 | 独立评估 |
 | 44 | 11-23 | [cb074d31](https://github.com/QuantumNous/new-api/commit/cb074d31e296b53ce252d402a7063079cbf7f990) | 界面 | 同步价格时按阶梯展示上游表达式 | 待核对 |
-| 45 | 11-24 | [c53dcf33](https://github.com/QuantumNous/new-api/commit/c53dcf3356744bbb50fc61cb72af05053caed2f6) | 转发 | Chat 转 Gemini 时保留缓存用量 | 待核对 |
+| 45 | 11-24 | [c53dcf33](https://github.com/QuantumNous/new-api/commit/c53dcf3356744bbb50fc61cb72af05053caed2f6) | 转发 | Chat 转 Gemini 时保留缓存用量 | 已修复 |
 | 46 | 11-24 | [6627f0e3](https://github.com/QuantumNous/new-api/commit/6627f0e3f37c002564b630a73e5afb0d28a92d3b) | 依赖 | 更新 OpenTelemetry trace | 维护 |
 | 47 | 11-25 | [def76a60](https://github.com/QuantumNous/new-api/commit/def76a60d6453525c11cbb03cae3d279a826e6f0) | 插件 | 放宽插件响应与 JSON 克隆大小限制 | 独立评估 |
 | 48 | 11-25 | [c27abf36](https://github.com/QuantumNous/new-api/commit/c27abf36268001ebfcf4f478ba0f7bae1c19de22) | 选配 | 模型广场增加推荐与用量排序 | 独立评估 |
@@ -122,12 +122,12 @@
 | 68 | 12-02 | [0d0d396f](https://github.com/QuantumNous/new-api/commit/0d0d396f487206da2170436dd80e9353208562da) | 任务 | 使用已有状态索引筛选未完成任务 | 已修复 |
 | 69 | 12-02 | [1c0b4d64](https://github.com/QuantumNous/new-api/commit/1c0b4d64714184408403fa8c9b7ff584575386cd) | 计费 | 订阅补扣超额时扣到上限并记录差额 | 已修复 |
 | 70 | 12-02 | [16369071](https://github.com/QuantumNous/new-api/commit/16369071a17e9a34615d5fb6068a215ef25bd6c6) | 转发 | 统一游乐场路径后再匹配渠道路由 | 待核对 |
-| 71 | 12-02 | [5f56c685](https://github.com/QuantumNous/new-api/commit/5f56c685d471ae49a6917b8930688aec27b5f3c3) | 转发 | Gemini 流结束原因只在终止块发送 | 待核对 |
+| 71 | 12-02 | [5f56c685](https://github.com/QuantumNous/new-api/commit/5f56c685d471ae49a6917b8930688aec27b5f3c3) | 转发 | Gemini 流结束原因只在终止块发送 | 已修复 |
 | 72 | 12-02 | [5911c8cc](https://github.com/QuantumNous/new-api/commit/5911c8cca84a5efc3b39d63499aaf0116cd061df) | 转发 | 客户端取消 Redis 限流检查时返回 499 | 待核对 |
 | 73 | 12-03 | [080997bf](https://github.com/QuantumNous/new-api/commit/080997bf237508908ceac2f95b4721daa5c06b4e) | 转发 | Claude 输出后停止切换渠道并转发错误 | 待核对 |
 | 74 | 12-05 | [6e40d9a6](https://github.com/QuantumNous/new-api/commit/6e40d9a639ff048ac4e0ac6634b724a8c16215cb) | 界面 | 自定义 HTML 页脚使用统一净化组件 | 待核对 |
 | 75 | 12-09 | [7572c759](https://github.com/QuantumNous/new-api/commit/7572c75985e9b30d17d2a162e7acf17b256bbb16) | 维护 | 记录订阅管理权限和议题分类规则 | 维护 |
-| 76 | 12-10 | [bdad0460](https://github.com/QuantumNous/new-api/commit/bdad0460966bd8f20c3931d6d2b04f7f602b450a) | 转发 | 高级自定义渠道改写 Gemini 原生流地址 | 待核对 |
+| 76 | 12-10 | [bdad0460](https://github.com/QuantumNous/new-api/commit/bdad0460966bd8f20c3931d6d2b04f7f602b450a) | 转发 | 高级自定义渠道改写 Gemini 原生流地址 | 已修复 |
 | 77 | 12-12 | [bc4b67ac](https://github.com/QuantumNous/new-api/commit/bc4b67acf39f49ddda6133d65a90c52cb93043f6) | 插件 | 插件声明只读 GET 资源路由 | 独立评估 |
 | 78 | 12-13 | [20649adf](https://github.com/QuantumNous/new-api/commit/20649adf131345d2eb4bca20bda5eea50f06c535) | 转发 | GPT-6.3 Astra 使用 GPT-6 采样参数规则 | 待核对 |
 | 79 | 12-13 | [fc1800b3](https://github.com/QuantumNous/new-api/commit/fc1800b3977887350a0bb7940238b9b21bafd9e0) | 运维 | 规范对外错误、诊断和日志导出的字段 | 待核对 |

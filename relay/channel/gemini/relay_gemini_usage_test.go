@@ -639,3 +639,39 @@ func TestGeminiStreamHandlerEmptyUsageMetadataBuildsEstimatedBillingUsage(t *tes
 	require.Equal(t, usage.CompletionTokens, usage.BillingUsage.GeminiUsageMetadata.CandidatesTokenCount)
 	require.True(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
 }
+
+func TestGeminiChatStreamFinishOnlyOnce(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 300
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-test"}}
+	const body = `data: {"candidates":[{"content":{"parts":[{"text":"甲"}]},"finishReason":"FINISH_REASON_UNSPECIFIED"}]}
+data: {"candidates":[{"content":{"parts":[{"text":"乙"}]},"finishReason":"MAX_TOKENS"}]}
+data: {"candidates":[{"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":2,"totalTokenCount":7}}
+data: [DONE]
+`
+	usage, err := GeminiChatStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))})
+	require.Nil(t, err)
+	require.Equal(t, 7, usage.TotalTokens)
+	var events []string
+	for line := range strings.SplitSeq(recorder.Body.String(), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var chunk dto.ChatCompletionsStreamResponse
+		require.NoError(t, common.UnmarshalJsonStr(data, &chunk))
+		for _, choice := range chunk.Choices {
+			if text := choice.Delta.GetContentString(); text != "" {
+				events = append(events, text)
+			}
+			if choice.FinishReason != nil {
+				events = append(events, *choice.FinishReason)
+			}
+		}
+	}
+	require.Equal(t, []string{"甲", "乙", "length"}, events)
+}
