@@ -50,9 +50,18 @@ func GetPasswordEncryptionKey(c *gin.Context) {
 	})
 }
 
-func Login(c *gin.Context) {
-	if !common.PasswordLoginEnabled {
+func passwordLoginAllowed(c *gin.Context) bool {
+	common.OptionMapRWMutex.RLock()
+	enabled := common.PasswordLoginEnabled
+	common.OptionMapRWMutex.RUnlock()
+	if !enabled {
 		common.ApiErrorI18n(c, i18n.MsgUserPasswordLoginDisabled)
+	}
+	return enabled
+}
+
+func Login(c *gin.Context) {
+	if !passwordLoginAllowed(c) {
 		return
 	}
 	var loginRequest LoginRequest
@@ -216,12 +225,8 @@ func writeLoginResponse(c *gin.Context, user *model.User, bundle *service.AuthBu
 }
 
 func Register(c *gin.Context) {
-	if !common.RegisterEnabled {
-		common.ApiErrorI18n(c, i18n.MsgUserRegisterDisabled)
-		return
-	}
-	if !common.PasswordRegisterEnabled {
-		common.ApiErrorI18n(c, i18n.MsgUserPasswordRegisterDisabled)
+	requireEmail, ok := passwordRegistrationPolicy(c)
+	if !ok {
 		return
 	}
 	var user model.User
@@ -240,29 +245,17 @@ func Register(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgUserInputInvalid, map[string]any{"Error": err.Error()})
 		return
 	}
-	if common.EmailVerificationEnabled {
+	if requireEmail {
 		if user.Email == "" || user.VerificationCode == "" {
 			common.ApiErrorI18n(c, i18n.MsgUserEmailVerificationRequired)
 			return
 		}
-		if !common.VerifyCodeWithKey(user.Email, user.VerificationCode, common.EmailVerificationPurpose) {
-			common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
-			return
-		}
-		if err := model.EnsureEmailAvailable(user.Email, 0); err != nil {
-			if errors.Is(err, model.ErrEmailAlreadyTaken) {
-				common.ApiErrorI18n(c, i18n.MsgUserEmailAlreadyTaken)
-				return
-			}
-			common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+		if _, err := service.ValidateAccountEmail(user.Email); err != nil {
+			writeSecurityOperationError(c, err)
 			return
 		}
 	}
-	emailForExistCheck := ""
-	if common.EmailVerificationEnabled {
-		emailForExistCheck = user.Email
-	}
-	exist, err := model.CheckUserExistOrDeleted(user.Username, emailForExistCheck)
+	exist, err := model.CheckUserExistOrDeleted(user.Username, "")
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 		common.SysLog(fmt.Sprintf("CheckUserExistOrDeleted error: %v", err))
@@ -281,7 +274,16 @@ func Register(c *gin.Context) {
 		InviterId:   inviterId,
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
 	}
-	if common.EmailVerificationEnabled {
+	if requireEmail {
+		valid, err := model.ConsumeRegistrationCode(user.Email, user.VerificationCode)
+		if err != nil {
+			common.ApiErrorI18n(c, i18n.MsgDatabaseError)
+			return
+		}
+		if !valid {
+			common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
+			return
+		}
 		cleanUser.Email = user.Email
 	}
 	if err := cleanUser.Insert(inviterId); err != nil {

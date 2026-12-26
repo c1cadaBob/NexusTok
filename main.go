@@ -271,6 +271,9 @@ func main() {
 	case <-drain.Done():
 		common.SysError("后台任务未全部结束")
 	}
+	if err := controller.WaitForAccountEmails(ctx); err != nil {
+		common.SysError("关闭服务时账号邮件仍在投递")
+	}
 	persist, cancelPersist := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelPersist()
 	if err := stopWriters(persist); err != nil {

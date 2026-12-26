@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -254,4 +256,43 @@ func TestTryUserAuthCredentialClassification(t *testing.T) {
 	router.ServeHTTP(databaseFailureResponse, databaseFailureRequest)
 	assert.Equal(t, http.StatusInternalServerError, databaseFailureResponse.Code)
 	assert.Contains(t, databaseFailureResponse.Body.String(), "AUTH_INTERNAL_ERROR")
+}
+
+type turnstileTestTransport struct {
+	status int
+	body   string
+}
+
+func (tr turnstileTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: tr.status, Body: io.NopCloser(strings.NewReader(tr.body)), Request: req}, nil
+}
+
+func TestTurnstileRequiresSuccessfulVerification(t *testing.T) {
+	oldClient, enabled := turnstileClient, common.TurnstileCheckEnabled
+	t.Cleanup(func() { turnstileClient, common.TurnstileCheckEnabled = oldClient, enabled })
+	common.TurnstileCheckEnabled = true
+	router := gin.New()
+	router.GET("/verification", TurnstileCheck(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	for _, tc := range []struct {
+		query  string
+		status int
+		body   string
+		allow  bool
+	}{
+		{"", 200, `{"success":true}`, false},
+		{"?turnstile=example", 503, `{"success":true}`, false},
+		{"?turnstile=example", 200, "unexpected", false},
+		{"?turnstile=example", 200, `{"success":false}`, false},
+		{"?turnstile=example", 200, `{"success":true}`, true},
+	} {
+		turnstileClient = &http.Client{Transport: turnstileTestTransport{tc.status, tc.body}}
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", "/verification"+tc.query, nil))
+		if tc.allow {
+			assert.Equal(t, http.StatusNoContent, w.Code)
+		} else {
+			assert.Contains(t, w.Body.String(), `"success":false`)
+			assert.NotContains(t, w.Body.String(), "unexpected")
+		}
+	}
 }

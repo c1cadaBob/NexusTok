@@ -156,3 +156,22 @@ func urlQueryEscape(value string) string {
 	replacer := strings.NewReplacer("+", "%2B", "=", "%3D")
 	return replacer.Replace(value)
 }
+
+func TestSetUpLoggerRedactsAccountQueries(t *testing.T) {
+	previous := gin.DefaultWriter
+	var output bytes.Buffer
+	gin.DefaultWriter = &output
+	t.Cleanup(func() { gin.DefaultWriter = previous })
+	router := gin.New()
+	SetUpLogger(router)
+	for _, path := range []string{"/api/verification", "/api/reset_password", "/user/reset", "/api/user/register", "/api/user/login"} {
+		router.Any(path, func(c *gin.Context) {
+			assert.Equal(t, "challenge", c.Query("turnstile"))
+			c.Status(http.StatusNoContent)
+		})
+		output.Reset()
+		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path+"?turnstile=challenge&email=member&token=unused", nil))
+		assert.Contains(t, output.String(), path)
+		assert.NotContains(t, output.String(), "?")
+	}
+}

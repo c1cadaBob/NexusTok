@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/logger"
@@ -330,7 +331,7 @@ func emailQuery(tx *gorm.DB, email string) *gorm.DB {
 	if tx == nil {
 		tx = DB
 	}
-	return tx.Unscoped().Model(&User{}).Where("LOWER(email) = ?", NormalizeEmail(email))
+	return tx.Unscoped().Model(&User{}).Where("LOWER(TRIM(email)) = ?", NormalizeEmail(email))
 }
 
 func CountUsersByEmail(email string) (int64, error) {
@@ -1067,10 +1068,14 @@ func (user *User) ValidateAndFill() (err error) {
 	if username == "" || password == "" {
 		return ErrUserEmptyCredentials
 	}
-	// find by username or email
-	err = DB.Where("username = ? OR email = ?", username, username).First(user).Error
+	// 用户名优先。邮箱登录只接受唯一且规范化后完全相同的地址。
+	err = DB.Where("username = ?", username).First(user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Contains(username, "@") {
+		user.Email = username
+		err = user.FillUserByEmail()
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrEmailNotFound) || errors.Is(err, ErrEmailAmbiguous) {
 			return ErrInvalidCredentials
 		}
 		return fmt.Errorf("%w: %v", ErrDatabase, err)
@@ -1097,7 +1102,11 @@ func (user *User) FillUserByEmail() error {
 	if user.Email == "" {
 		return errors.New("email 为空！")
 	}
-	DB.Where(User{Email: user.Email}).First(user)
+	matched, err := GetUniqueUserByEmail(user.Email)
+	if err != nil {
+		return err
+	}
+	*user = *matched
 	return nil
 }
 
@@ -1158,22 +1167,32 @@ func IsEmailAlreadyTaken(email string) bool {
 }
 
 func GetUniqueUserByEmail(email string) (*User, error) {
+	return uniqueUserByEmail(DB, email)
+}
+
+func uniqueUserByEmail(tx *gorm.DB, email string) (*User, error) {
 	email = NormalizeEmail(email)
 	if email == "" {
 		return nil, ErrEmailNotFound
 	}
 	var users []User
-	if err := DB.Where("LOWER(email) = ?", email).Limit(2).Find(&users).Error; err != nil {
+	if err := tx.Where("LOWER(TRIM(email)) = ?", email).Find(&users).Error; err != nil {
 		return nil, err
 	}
-	switch len(users) {
-	case 0:
-		return nil, ErrEmailNotFound
-	case 1:
-		return &users[0], nil
-	default:
-		return nil, ErrEmailAmbiguous
+	var matched *User
+	for i := range users {
+		if NormalizeEmail(users[i].Email) != email {
+			continue
+		}
+		if matched != nil {
+			return nil, ErrEmailAmbiguous
+		}
+		matched = &users[i]
 	}
+	if matched == nil {
+		return nil, ErrEmailNotFound
+	}
+	return matched, nil
 }
 
 func IsWeChatIdAlreadyTaken(wechatId string) bool {
@@ -1197,18 +1216,50 @@ func IsTelegramIdAlreadyTaken(telegramId string) bool {
 }
 
 func ResetUserPasswordByEmail(email string, password string) error {
-	if email == "" || password == "" {
-		return errors.New("邮箱地址或密码为空！")
-	}
-	user, err := GetUniqueUserByEmail(email)
-	if err != nil {
-		return err
+	return resetUserPassword(email, password, nil, 0)
+}
+
+func resetUserPassword(email, password string, flow *AuthFlow, version int64) error {
+	if NormalizeEmail(email) == "" || password == "" {
+		return ErrEmailNotFound
 	}
 	hashedPassword, err := common.HashAccountPassword(password)
 	if err != nil {
 		return err
 	}
-	if err = DB.Transaction(func(tx *gorm.DB) error {
+	var user *User
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if flow != nil {
+			now := time.Now()
+			claim := tx.Model(&AuthFlow{}).Where("id = ? AND payload = ? AND consumed_at IS NULL AND expires_at > ?", flow.Id, flow.Payload, now).Update("consumed_at", now)
+			if claim.Error != nil {
+				return claim.Error
+			}
+			if claim.RowsAffected != 1 {
+				return ErrAuthFlowInvalid
+			}
+		}
+		if err := lockNormalizedEmail(tx, email); err != nil {
+			return err
+		}
+		matched, err := uniqueUserByEmail(tx, email)
+		if err != nil {
+			return err
+		}
+		// 仅按主键锁定邮箱所有者，避免规范化表达式在 MySQL 上锁住无关账号。
+		user = &User{}
+		if err := lockForUpdate(tx).First(user, matched.Id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrEmailNotFound
+			}
+			return err
+		}
+		if NormalizeEmail(user.Email) != NormalizeEmail(email) {
+			return ErrEmailNotFound
+		}
+		if flow != nil && (user.Id != flow.UserId || user.Status != common.UserStatusEnabled || user.AuthVersion != version) {
+			return ErrAuthFlowInvalid
+		}
 		if _, err := IncrementUserAuthVersionWithTx(tx, user.Id); err != nil {
 			return err
 		}

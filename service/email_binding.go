@@ -33,6 +33,8 @@ type EmailBindingData struct {
 // ValidateAccountEmail is shared with registration mail delivery so binding
 // cannot bypass the site's existing domain, alias and address-length rules.
 func ValidateAccountEmail(email string) (string, error) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	email = model.NormalizeEmail(email)
 	if common.Validate.Var(email, "required,email,max=50") != nil {
 		return "", ErrAccountEmailInvalid
@@ -97,6 +99,9 @@ func ResendAccountEmailBinding(identity AuthIdentity, token string) (*EmailBindi
 	if err != nil {
 		return nil, err
 	}
+	if _, err := ValidateAccountEmail(state.Email); err != nil {
+		return nil, err
+	}
 	context, err := common.Marshal(AccountBindingContext{Provider: "email", Email: state.Email})
 	if err != nil {
 		return nil, err
@@ -148,6 +153,16 @@ type emailBindingCodes struct {
 	NewHash, OldHash string
 }
 
+func NewAccountEmailCode() (string, string, error) {
+	number, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+	if err != nil {
+		return "", "", err
+	}
+	code := fmt.Sprintf("%06d", number.Int64())
+	hash, err := common.Password2Hash(code)
+	return code, hash, err
+}
+
 func generateEmailBindingCodes(requireOld bool) (emailBindingCodes, error) {
 	var codes emailBindingCodes
 	count := 1
@@ -155,17 +170,12 @@ func generateEmailBindingCodes(requireOld bool) (emailBindingCodes, error) {
 		count = 2
 	}
 	for index := 0; index < count; {
-		number, err := rand.Int(rand.Reader, big.NewInt(1_000_000))
+		code, hash, err := NewAccountEmailCode()
 		if err != nil {
 			return codes, err
 		}
-		code := fmt.Sprintf("%06d", number.Int64())
 		if code == codes.New {
 			continue
-		}
-		hash, err := common.Password2Hash(code)
-		if err != nil {
-			return codes, err
 		}
 		if index == 0 {
 			codes.New, codes.NewHash = code, hash

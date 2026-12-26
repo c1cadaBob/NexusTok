@@ -10,10 +10,13 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"html"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/textproto"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -844,4 +847,143 @@ func TestSecurityAccountUnbindPreservesUsableLoginMethod(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAccountEmailDelivery(t *testing.T) {
+	user, identity := setupSecurityEnrollmentTest(t)
+	mailbox := newSecurityMailbox(t)
+	register, password, verify, login := common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled, common.PasswordLoginEnabled
+	common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled, common.PasswordLoginEnabled = true, true, true, true
+	t.Cleanup(func() {
+		_ = WaitForAccountEmails(t.Context())
+		common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled, common.PasswordLoginEnabled = register, password, verify, login
+	})
+	const stored = "Legacy+Tag@Example.com"
+	const signup = "signup@example.com"
+	require.NoError(t, model.DB.Model(user).Update("email", stored).Error)
+	r := gin.New()
+	r.GET("/verification", SendEmailVerification)
+	r.GET("/reset", SendPasswordResetEmail)
+	r.POST("/reset", ResetPassword)
+	request := func(path, email string) string {
+		t.Helper()
+		response := httptest.NewRecorder()
+		r.ServeHTTP(response, httptest.NewRequest("GET", path+"?email="+url.QueryEscape(email), nil))
+		require.NoError(t, WaitForAccountEmails(t.Context()))
+		require.Equal(t, 200, response.Code)
+		return response.Body.String()
+	}
+	const accepted = `{"success":true,"message":""}`
+	for _, email := range []string{signup, strings.ToLower(stored)} {
+		assert.JSONEq(t, accepted, request("/verification", email))
+		assert.JSONEq(t, accepted, request("/reset", email))
+	}
+	require.Len(t, mailbox.mail[stored], 1)
+	require.Len(t, mailbox.mail[signup], 1)
+	assert.Len(t, mailbox.mail, 2)
+	link := regexp.MustCompile("href='([^']+)'").FindStringSubmatch(mailbox.mail[stored][0])
+	require.Len(t, link, 2)
+	resetURL, err := url.Parse(html.UnescapeString(link[1]))
+	require.NoError(t, err)
+	assert.Equal(t, strings.ToLower(stored), resetURL.Query().Get("email"))
+	token := resetURL.Query().Get("token")
+	require.NotEmpty(t, token)
+	code := mailbox.code(t, signup)
+	ok, err := model.ConsumeRegistrationCode(signup, token)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	ok, err = model.ConsumeRegistrationCode(signup, code)
+	require.NoError(t, err)
+	assert.True(t, ok)
+	ok, err = model.ConsumeRegistrationCode(signup, code)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	body, err := common.Marshal(PasswordResetRequest{Email: stored, Token: token})
+	require.NoError(t, err)
+	reset := func() *httptest.ResponseRecorder {
+		response := httptest.NewRecorder()
+		r.ServeHTTP(response, httptest.NewRequest("POST", "/reset", strings.NewReader(string(body))))
+		return response
+	}
+	common.PasswordLoginEnabled = false
+	assert.Contains(t, reset().Body.String(), `"success":false`)
+	common.PasswordLoginEnabled = true
+	results := make(chan *httptest.ResponseRecorder, 2)
+	for range 2 {
+		go func() { results <- reset() }()
+	}
+	successes := 0
+	for range 2 {
+		var response securityEnrollmentResponse
+		require.NoError(t, common.Unmarshal((<-results).Body.Bytes(), &response))
+		if response.Success {
+			successes++
+			var password string
+			require.NoError(t, common.Unmarshal(response.Data, &password))
+			owner, err := model.GetUserById(user.Id, true)
+			require.NoError(t, err)
+			assert.True(t, common.ValidatePasswordAndHash(password, owner.Password))
+		}
+	}
+	assert.Equal(t, 1, successes)
+	_, _, err = service.ValidateLoginSession(identity)
+	assert.Error(t, err)
+	require.NoError(t, model.DB.Model(user).Update("email", "tést@example.com").Error)
+	_, err = model.GetUniqueUserByEmail("test@example.com")
+	assert.ErrorIs(t, err, model.ErrEmailNotFound)
+	common.SMTPServer = ""
+	assert.JSONEq(t, accepted, request("/verification", signup))
+	var remaining int64
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", model.AuthFlowPurposeRegistration).Count(&remaining).Error)
+	assert.Zero(t, remaining)
+	common.EmailVerificationEnabled = false
+	assert.Contains(t, request("/verification", signup), `"success":false`)
+}
+
+func TestAccountEmailReplacementAndExpiry(t *testing.T) {
+	user, _ := setupSecurityEnrollmentTest(t)
+	user.Email = "owner@example.com"
+	require.NoError(t, model.DB.Model(user).Update("email", user.Email).Error)
+	older, err := model.IssueAccountEmail(user.Email, user, "older")
+	require.NoError(t, err)
+	newer, err := model.IssueAccountEmail(user.Email, user, "newer")
+	require.NoError(t, err)
+	require.NoError(t, model.CompleteAccountEmailDelivery(newer, true))
+	require.NoError(t, model.CompleteAccountEmailDelivery(older, false))
+	assert.ErrorIs(t, model.ResetPasswordWithToken(user.Email, "older", "test-password"), model.ErrAuthFlowInvalid)
+	require.NoError(t, model.ResetPasswordWithToken(user.Email, "newer", "test-password"))
+	owner, err := model.GetUniqueUserByEmail(user.Email)
+	require.NoError(t, err)
+	flow, err := model.IssueAccountEmail(user.Email, owner, "expire")
+	require.NoError(t, err)
+	require.NoError(t, model.CompleteAccountEmailDelivery(flow, true))
+	require.NoError(t, model.DB.Model(&model.AuthFlow{}).Where("purpose = ?", flow.Purpose).Update("expires_at", time.Now().Add(-time.Minute)).Error)
+	assert.ErrorIs(t, model.ResetPasswordWithToken(user.Email, "expire", "test-password"), model.ErrAuthFlowInvalid)
+	flow, err = model.IssueAccountEmail(user.Email, owner, "reassigned")
+	require.NoError(t, err)
+	require.NoError(t, model.CompleteAccountEmailDelivery(flow, true))
+	require.NoError(t, model.DB.Model(user).Update("email", "new@example.com").Error)
+	require.NoError(t, model.DB.Create(&model.User{Username: "replacement", Email: owner.Email, AffCode: "replacement", Status: common.UserStatusEnabled, AuthVersion: owner.AuthVersion}).Error)
+	assert.ErrorIs(t, model.ResetPasswordWithToken(owner.Email, "reassigned", "test-password"), model.ErrAuthFlowInvalid)
+}
+
+func TestRegistrationCodeAttemptLimit(t *testing.T) {
+	_, _ = setupSecurityEnrollmentTest(t)
+	const email = "signup@example.com"
+	hash, err := common.Password2Hash("123456")
+	require.NoError(t, err)
+	flow, err := model.IssueAccountEmail(email, nil, hash)
+	require.NoError(t, err)
+	ok, err := model.ConsumeRegistrationCode(email, "123456")
+	require.NoError(t, err)
+	assert.False(t, ok)
+	require.NoError(t, model.CompleteAccountEmailDelivery(flow, true))
+	for range model.EmailBindingMaxAttempts {
+		ok, err = model.ConsumeRegistrationCode(email, "654321")
+		require.NoError(t, err)
+		assert.False(t, ok)
+	}
+	ok, err = model.ConsumeRegistrationCode(email, "123456")
+	require.NoError(t, err)
+	assert.False(t, ok)
 }
