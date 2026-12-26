@@ -11,15 +11,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/c1cadaBob/NexusTok/common"
-	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
-	"github.com/c1cadaBob/NexusTok/relaykit/dto"
-	relaytypes "github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream"
 	"github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream/eventstreamapi"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
+	"github.com/c1cadaBob/NexusTok/common"
+	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
+	"github.com/c1cadaBob/NexusTok/relaykit/dto"
+	relaytypes "github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -437,8 +437,11 @@ func TestAwsStreamHandlerStopsAtClientCancellation(t *testing.T) {
 	}
 
 	require.ErrorIs(t, upstreamContext.Err(), context.Canceled)
-	require.Nil(t, result.err)
+	require.NotNil(t, result.err)
+	assert.Equal(t, 499, result.err.StatusCode)
+	assert.True(t, relaytypes.IsSkipRetryError(result.err))
 	require.NotNil(t, result.usage)
+	assert.Positive(t, result.usage.CompletionTokens)
 	assert.Equal(t, bodyLengthBeforeCancel, responseWriter.Body.Len())
 	assert.NotContains(t, responseWriter.Body.String(), "[DONE]")
 

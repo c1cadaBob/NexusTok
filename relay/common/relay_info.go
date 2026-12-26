@@ -187,6 +187,11 @@ type RelayInfo struct {
 	FinalRequestRelayFormat types.RelayFormat
 
 	StreamStatus *StreamStatus
+	// PartialStreamUsage 仅在本次中断前成功写出有效内容时存在。
+	PartialStreamUsage       *dto.Usage
+	StreamOutputDelivered    bool
+	StreamDeliveredTextBytes int
+	StreamTerminal           bool
 
 	// convOptions caches the converter settings snapshot (see ConvOptions).
 	convOptions *convmeta.Options

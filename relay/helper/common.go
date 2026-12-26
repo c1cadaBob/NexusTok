@@ -3,7 +3,10 @@ package helper
 import (
 	"errors"
 	"fmt"
+	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
+	"io"
 	"net/http"
+	"strings"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/logger"
@@ -59,52 +62,110 @@ func SetEventStreamHeaders(c *gin.Context) {
 }
 
 func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
-	if requestContextDone(c) {
-		return nil
-	}
-
-	jsonData, err := common.Marshal(resp)
+	data, err := common.Marshal(resp)
 	if err != nil {
-		common.SysError("error marshalling stream response: " + err.Error())
-	} else {
-		c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-		c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonData)})
+		return err
 	}
-	_ = FlushWriter(c)
+	return writeEvent(c, resp.Type, string(data))
+}
+
+func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error {
+	return writeEvent(c, resp.Type, data)
+}
+func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
+	return writeEvent(c, resp.Type, data)
+}
+func StringData(c *gin.Context, str string) error { return writeEvent(c, "", str) }
+
+// 在一次写入中发送完整事件，不能把渲染调用当作已交付。
+func writeEvent(c *gin.Context, event, data string) error {
+	if c == nil || c.Writer == nil {
+		return errors.New("缺少流式响应写入器")
+	}
+	if requestContextDone(c) {
+		return c.Request.Context().Err()
+	}
+	if strings.ContainsAny(event, "\r\n") {
+		return errors.New("无效的流式事件类型")
+	}
+	frame := "data: " + strings.ReplaceAll(strings.ReplaceAll(data, "\r", "\\r"), "\n", "\ndata: ") + "\n\n"
+	if event != "" {
+		frame = "event: " + event + "\n" + frame
+	}
+	n, err := c.Writer.Write([]byte(frame))
+	if err == nil && n != len(frame) {
+		err = io.ErrShortWrite
+	}
+	if err == nil {
+		err = FlushWriter(c)
+	}
+	if err != nil {
+		c.Set("stream_write_failed", true)
+		return err
+	}
+	c.Set("stream_frames_sent", c.GetInt("stream_frames_sent")+1)
 	return nil
 }
 
-func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
-	if requestContextDone(c) {
+func DownstreamClosed(c *gin.Context) bool {
+	return c != nil && (requestContextDone(c) || c.GetBool("stream_write_failed"))
+}
+
+// StreamFailure 统一处理协议错误、异常断流和客户端断开，不转发上游错误正文。
+func StreamFailure(c *gin.Context, info *relaycommon.RelayInfo, failed bool, usage *dto.Usage) *types.NewAPIError {
+	status := info.StreamStatus
+	if status != nil && (status.EndReason == relaycommon.StreamEndReasonClientGone || status.EndReason == relaycommon.StreamEndReasonPingFail) {
+		c.Set("stream_write_failed", true)
+	}
+	closed := DownstreamClosed(c)
+	if !failed && !closed && (status == nil || status.IsNormalEnd()) {
+		return nil
+	}
+	if status == nil {
+		status = relaycommon.NewStreamStatus()
+		info.StreamStatus = status
+	}
+	cause := errors.New("上游流式响应中断")
+	code := http.StatusBadGateway
+	if closed {
+		cause = errors.New("客户端连接已中断")
+		code = 499
+	}
+	status.RecordError(cause.Error())
+	if info.StreamOutputDelivered && usage != nil {
+		info.PartialStreamUsage = usage
+	}
+	apiErr := types.NewErrorWithStatusCode(cause, types.ErrorCodeBadResponse, code)
+	if closed || c.Writer.Written() {
+		types.ErrOptionWithSkipRetry()(apiErr)
+	}
+	return apiErr
+}
+
+// 已经打开的事件流必须以目标协议的错误事件结束，不能追加普通 HTTP 错误正文。
+func StreamErrorEvent(c *gin.Context, format types.RelayFormat) {
+	if DownstreamClosed(c) {
 		return
 	}
-
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s", data)})
-	_ = FlushWriter(c)
-}
-
-func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
-	if requestContextDone(c) {
-		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
+	detail := gin.H{"type": "server_error", "message": "上游流式响应中断", "code": "upstream_stream_error"}
+	event := ""
+	body := gin.H{"error": detail}
+	switch format {
+	case types.RelayFormatClaude:
+		event = "error"
+		body["type"] = "error"
+		detail["type"] = "api_error"
+	case types.RelayFormatOpenAIResponses:
+		event = "error"
+		body = gin.H{"type": "error", "code": "server_error", "message": "上游流式响应中断"}
+	case types.RelayFormatGemini:
+		detail["code"] = 502
+		detail["status"] = "UNAVAILABLE"
 	}
-
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s", data)})
-	return FlushWriter(c)
-}
-
-func StringData(c *gin.Context, str string) error {
-	if c == nil || c.Writer == nil {
-		return errors.New("context or writer is nil")
+	data, err := common.Marshal(body)
+	if err == nil {
+		_ = writeEvent(c, event, string(data))
 	}
-
-	if requestContextDone(c) {
-		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
-	}
-
-	c.Render(-1, common.CustomEvent{Data: "data: " + str})
-	return FlushWriter(c)
 }
 
 func PingData(c *gin.Context) error {

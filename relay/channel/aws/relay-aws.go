@@ -21,12 +21,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
 
-	"github.com/c1cadaBob/NexusTok/setting/model_setting"
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	bedrockruntimeTypes "github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 	"github.com/aws/smithy-go/auth/bearer"
+	"github.com/c1cadaBob/NexusTok/setting/model_setting"
 )
 
 // getAwsErrorStatusCode extracts HTTP status code from AWS SDK error
@@ -277,6 +277,9 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 		Usage:        &dto.Usage{},
 	}
 
+	helper.SetEventStreamHeaders(c)
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	failed := false
 	events := stream.Events()
 streamLoop:
 	for {
@@ -291,25 +294,24 @@ streamLoop:
 				break streamLoop
 			}
 
-			switch v := event.(type) {
-			case *bedrockruntimeTypes.ResponseStreamMemberChunk:
-				info.SetFirstResponseTime()
-				respErr := claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes))
-				if respErr != nil {
-					return respErr, nil
-				}
-			case *bedrockruntimeTypes.UnknownUnionMember:
-				fmt.Println("unknown tag:", v.Tag)
-				return types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest), nil
-			default:
-				fmt.Println("union is nil or unknown type")
-				return types.NewError(errors.New("nil or unknown response type"), types.ErrorCodeInvalidRequest), nil
+			chunk, ok := event.(*bedrockruntimeTypes.ResponseStreamMemberChunk)
+			if !ok {
+				failed = true
+				break streamLoop
+			}
+			info.SetFirstResponseTime()
+			if err := claude.HandleStreamResponseData(c, info, claudeInfo, string(chunk.Value.Bytes)); err != nil {
+				failed = true
+				break streamLoop
 			}
 		}
 	}
-
-	_ = stream.Close()
-	claude.HandleStreamFinalResponse(c, info, claudeInfo)
+	if !failed && ctx.Err() == nil && stream.Err() == nil {
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
+	}
+	if err := claude.FinishStream(c, info, claudeInfo, failed || ctx.Err() != nil || stream.Err() != nil); err != nil {
+		return err, info.PartialStreamUsage
+	}
 	return nil, claudeInfo.Usage
 }
 

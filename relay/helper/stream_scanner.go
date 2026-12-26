@@ -183,6 +183,7 @@ func StreamScannerWithFirstResponse(c *gin.Context, resp *http.Response, info *r
 					if err != nil {
 						logger.LogError(c, "ping data error: "+err.Error())
 						info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonPingFail, err)
+						stop()
 						return
 					}
 					logger.LogDebug(c, "ping data sent")
@@ -262,7 +263,7 @@ func StreamScannerWithFirstResponse(c *gin.Context, resp *http.Response, info *r
 			if data[:5] != "data:" && data[:6] != "[DONE]" {
 				continue
 			}
-			data = data[5:]
+			data = strings.TrimPrefix(data, "data:")
 			data = strings.TrimSpace(data)
 			if data == "" {
 				continue

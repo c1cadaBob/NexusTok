@@ -110,7 +110,7 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, 
 		failure = map[string]any{"expected_quota": quota, "pre_consumed_quota": reserved, "commit_unknown": errors.Is(err, model.ErrSettlementCommitUnknown)}
 		logger.LogError(ctx, fmt.Sprintf("额度结算异常，用户 %d，预扣 %d，应扣 %d，需对账 %v", info.UserId, reserved, quota, err))
 		quota = reserved
-	} else if billable {
+	} else if billable && info.PartialStreamUsage == nil {
 		TouchSelectedUpstreamKeyLastUsed(ctx, info)
 	}
 	if billable || quota > 0 {

@@ -1,7 +1,9 @@
 package controller
 
 import (
+	"context"
 	"errors"
+	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -121,6 +123,17 @@ func TestChannelErrorHealthDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Model(&model.RoutingKeyHealth{}).Count(&rows).Error)
 			assert.Zero(t, rows)
 
+			cancelled, _ := gin.CreateTestContext(httptest.NewRecorder())
+			cancelled.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			closed, cancel := context.WithCancel(cancelled.Request.Context())
+			cancelled.Request = cancelled.Request.WithContext(closed)
+			common.SetContextKey(cancelled, constant.ContextKeyRoutingKeyId, 17)
+			cancel()
+			disconnected := types.NewErrorWithStatusCode(errors.New("下游断开"), types.ErrorCodeBadResponse, 499)
+			assert.False(t, shouldRetry(cancelled, disconnected, 1))
+			processChannelError(cancelled, channel, disconnected, nil)
+			require.NoError(t, db.Model(&model.RoutingKeyHealth{}).Count(&rows).Error)
+			assert.Zero(t, rows)
 			processChannelError(ctx, channel, types.NewOpenAIError(errors.New("上游故障"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway), nil)
 			var health model.RoutingKeyHealth
 			require.NoError(t, db.First(&health, 17).Error)
@@ -128,4 +141,13 @@ func TestChannelErrorHealthDatabaseMatrix(t *testing.T) {
 			assert.Zero(t, health.SuccessCount)
 		})
 	}
+}
+
+func TestStreamRetryStopsAfterWrite(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+	failure := types.NewErrorWithStatusCode(errors.New("上游断流"), types.ErrorCodeBadResponse, 502)
+	assert.True(t, shouldRetry(ctx, failure, 1))
+	require.NoError(t, helper.StringData(ctx, "{}"))
+	assert.False(t, shouldRetry(ctx, failure, 1))
 }

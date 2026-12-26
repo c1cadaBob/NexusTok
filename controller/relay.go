@@ -95,6 +95,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if newAPIError != nil {
 			logger.LogError(c, fmt.Sprintf("relay error: %s", common.LocalLogPreview(newAPIError.Error())))
 			newAPIError.SetMessage(common.MessageWithRequestId(newAPIError.Error(), requestId))
+			if relayFormat != types.RelayFormatOpenAIRealtime {
+				if helper.DownstreamClosed(c) {
+					return
+				}
+				if c.Writer.Written() {
+					if strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
+						helper.StreamErrorEvent(c, relayFormat)
+					}
+					return
+				}
+				if c.GetBool("event_stream_headers_set") {
+					c.Writer.Header().Del("Content-Type")
+					c.Writer.Header().Del("Transfer-Encoding")
+				}
+			}
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
 				helper.WssError(c, ws, newAPIError.ToOpenAIError())
@@ -175,6 +190,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() {
 		// Only return quota if downstream failed and quota was actually pre-consumed
 		if newAPIError != nil {
+			if relayInfo.PartialStreamUsage != nil {
+				return
+			}
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
 			if relayInfo.Billing != nil {
 				relayInfo.Billing.Refund(c)
@@ -195,6 +213,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
+		relayInfo.StreamOutputDelivered = false
+		relayInfo.StreamDeliveredTextBytes = 0
+		relayInfo.StreamTerminal = false
+		relayInfo.PartialStreamUsage = nil
+		relayInfo.StreamStatus = nil
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
@@ -237,7 +260,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
-
+		if partial := relayInfo.PartialStreamUsage; partial != nil {
+			if partial.CompletionTokenDetails.AudioTokens > 0 || partial.PromptTokensDetails.AudioTokens > 0 {
+				service.PostAudioConsumeQuota(c, relayInfo, partial, "流式响应中断，按已输出用量结算")
+			} else {
+				service.PostTextConsumeQuota(c, relayInfo, partial, []string{"流式响应中断，按已输出用量结算"})
+			}
+		}
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
 
 		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
@@ -363,7 +392,7 @@ func getChannel(c *gin.Context, info *relaycommon.RelayInfo, retryParam *service
 }
 
 func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) bool {
-	if openaiErr == nil {
+	if openaiErr == nil || helper.DownstreamClosed(c) || (c != nil && c.Writer != nil && c.Writer.Written()) {
 		return false
 	}
 	if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
@@ -402,15 +431,18 @@ func processChannelError(c *gin.Context, channelError types.ChannelError, err *t
 	logger.LogError(c, fmt.Sprintf("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.Error())))
 	// 不要使用context获取渠道信息，异步处理时可能会出现渠道信息不一致的情况
 	// do not use context to get channel info, there may be inconsistent channel info when processing asynchronously
-	if service.ShouldDisableChannel(err) && channelError.AutoBan {
+	if !helper.DownstreamClosed(c) && service.ShouldDisableChannel(err) && channelError.AutoBan {
 		gopool.Go(func() {
 			service.DisableChannel(channelError, err.ErrorWithStatusCode())
 		})
 	}
-	if !service.IsLocalRelayError(err) {
+	if !helper.DownstreamClosed(c) && !service.IsLocalRelayError(err) {
 		service.RecordSelectedRoutingKeyFailure(c, relayInfo, err.MaskSensitiveErrorWithStatusCode())
 	}
 
+	if relayInfo != nil && relayInfo.PartialStreamUsage != nil {
+		return
+	}
 	if constant.ErrorLogEnabled && types.IsRecordErrorLog(err) {
 		// 保存错误日志到mysql中
 		userId := c.GetInt("id")

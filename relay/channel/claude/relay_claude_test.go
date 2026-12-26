@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"github.com/c1cadaBob/NexusTok/constant"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -482,4 +484,49 @@ func TestClaudeSSEFrameBoundary(t *testing.T) {
 	const data = `{"type":"message_stop"}`
 	helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_stop"}, data)
 	assert.Equal(t, "event: message_stop\ndata: "+data+"\n\n", w.Body.String())
+}
+
+func TestClaudeStreamInterruption(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const start = `data: {"type":"message_start","message":{"model":"claude-test","usage":{"input_tokens":10,"output_tokens":1}}}`
+	const text = `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}`
+	const failed = `data: {"type":"error","error":{"type":"overloaded_error","message":"private-upstream-detail"}}`
+	for _, tc := range []struct {
+		name             string
+		frames           []string
+		started, partial bool
+	}{
+		{"首帧前失败", []string{failed}, false, false},
+		{"仅起始事件", []string{start, failed}, true, false},
+		{"正文后失败", []string{start, text, failed}, true, true},
+		{"正文后断流", []string{start, text}, true, true},
+		{"工具输出后失败", []string{start, `data: {"type":"content_block_start","content_block":{"type":"tool_use","name":"lookup","id":"t"}}`, failed}, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(rec)
+			ctx.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-test"}, IsStream: true, DisablePing: true}
+			resp := &http.Response{Body: io.NopCloser(strings.NewReader(strings.Join(tc.frames, "\n\n") + "\n\n"))}
+			usage, apiErr := ClaudeStreamHandler(ctx, resp, info)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.started, types.IsSkipRetryError(apiErr))
+			assert.Equal(t, tc.partial, info.PartialStreamUsage != nil)
+			if tc.partial {
+				require.NotNil(t, usage)
+				assert.Equal(t, 10, usage.PromptTokens)
+			} else {
+				assert.Nil(t, usage)
+			}
+			if tc.started {
+				helper.StreamErrorEvent(ctx, info.RelayFormat)
+				assert.Equal(t, 1, strings.Count(rec.Body.String(), "event: error"))
+			}
+			assert.NotContains(t, rec.Body.String(), "private-upstream-detail")
+			assert.NotContains(t, rec.Body.String(), "message_stop")
+			assert.NotContains(t, rec.Body.String(), "[DONE]")
+		})
+	}
 }
