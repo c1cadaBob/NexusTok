@@ -1,12 +1,31 @@
 # New API 在 2026 年 11 月 8 日之后的变更与 NexusTok 适配清单
 
-核查日期为 2026-12-26。上游为 [QuantumNous/new-api](https://github.com/QuantumNous/new-api)，本地比对起点为 NexusTok `6bc290fe`。本页区分上游已做的改动和本站实际纳入的修复。
+核查日期为 2026-12-26。上游为 [QuantumNous/new-api](https://github.com/QuantumNous/new-api)，本地比对起点为 NexusTok [6bc290fe](https://github.com/c1cadaBob/NexusTok/commit/6bc290fe49ca436b0aada7906db1ce0729d64a52)。本页区分上游已做的改动和本站实际纳入的修复。
+
+## 适配结论
+
+截至 2026-12-26，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**27 个代码提交涉及 53 条上游记录**。其中 46 条已修复、2 条按本站接口适配、5 条仅修复部分内容。其余 110 条均列明未移植原因。数字按上游提交去重，同一问题可能涉及多次提交。
+
+| 处理结果 | 数量 | 如何阅读 |
+| --- | ---: | --- |
+| 已修复 | 46 | 本站对应路径已修改并验证，详情见下方本地提交 |
+| 已适配 | 2 | 仅涉及本站已有接口，详见第 96、129 项的差异 |
+| 部分修复 | 5 | 第 7、8、97、105、116 项只覆盖表中注明的部分 |
+| 已具备 | 2 | 第 23、74 项已由原有组件处理，无需重复修改 |
+| 后续优先 | 25 | 涉及资金、授权、流交付等关键路径，验收条件见下文，尚未移植 |
+| 专项迁移 | 28 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
+| 可选功能 | 13 | 需要增加部署选项、模型、渠道或改变产品策略，未开启 |
+| 不适用 | 17 | 缺少前置模块、配置或界面，直接套用补丁没有对应入口 |
+| 维护 | 23 | 上游自有文档、工作流、版本号或依赖组合，未同步 |
+| 已撤回 | 2 | 第 60、61 项相互抵消 |
+
+[查看本站提交](#本站代码提交对照) · [查看后续优先事项](#后续优先事项与验收条件) · [按版本查看全部记录](#逐项清单) · [查看测试和复现命令](#验证记录)
 
 ## 范围与复核方法
 
-- 本机参考快照 `/opt/project/new-api-main` 与 [v1.0.0-rc.49](https://github.com/QuantumNous/new-api/releases/tag/v1.0.0-rc.49) 的 Git 树逐路径比对，2,677 个 blob 内容全部吻合。以该提交为开区间起点，保留 11 月 8 日发版后的同日提交。NexusTok 为独立初始化仓库，无法把日期当作两库共同祖先。
+- 本机参考快照 `/opt/project/new-api-main` 与 [v1.0.0-rc.49](https://github.com/QuantumNous/new-api/releases/tag/v1.0.0-rc.49) （`48a6c87f`）的 Git 树逐路径比对，2,677 个 blob 内容全部吻合。以该提交为开区间起点，保留 11 月 8 日发版后的同日提交。NexusTok 为独立初始化仓库，无法把日期当作两库共同祖先。
 - 截止上游 `main` 于 2026-12-26 09:53:06 UTC 的 [6a39352e](https://github.com/QuantumNous/new-api/commit/6a39352e3877376fc2b833503d34a0217c18b3e4)。[完整对比](https://github.com/QuantumNous/new-api/compare/48a6c87f9e7757fdc58e5be9bcb4f8281ad0dfd0...6a39352e3877376fc2b833503d34a0217c18b3e4) 共 163 次提交，按标题前缀分为 99 次修复、30 次功能、4 次性能优化、2 次重构和 28 次其他变更。提交数包含合入、撤回、测试及维护，不能直接当作缺陷数。
-- 复核时可在上游仓库运行 `git log --reverse --format='%H %cs %s' 48a6c87f..6a39352e`。下表使用 GitHub 提交时间的 UTC 日期，按提交顺序排列。每行均链接到完整提交，发布边界按标签指向的提交划分。
+- 复核时可在上游仓库运行 `TZ=UTC git log --reverse --date=iso-strict-local --format='%H %cd %s' 48a6c87f..6a39352e`。GitHub 比对接口与本地 `git rev-list --count` 的结果均为 163。上游起止版本之间共改动 860 个文件，增加 115,456 行，删除 14,918 行。逐项清单使用 GitHub 提交时间的 UTC 日期，按提交顺序排列。每行均链接到完整提交，发布边界按标签指向的提交划分。
 
 ## 版本摘要
 
@@ -18,7 +37,7 @@
 | [v1.0.0-rc.53](https://github.com/QuantumNous/new-api/releases/tag/v1.0.0-rc.53) | 2026-12-17 | 43 | 流式输出与计费、用户统计、方舟模型获取、任务索引和插件路由 |
 | main 未发版 | 2026-12-26 | 55 | 订阅退款、钱包与令牌、支付、图片与音频计价、停机写回、流式终帧和缓存控制 |
 
-## 本站差异与处理顺序
+## 变更前的本站差异与处理原则
 
 | 优先核对范围 | 本地入口与差异 | 处理原则 |
 | --- | --- | --- |
@@ -29,89 +48,146 @@
 | 前端 | `web/src/features/` 有本站独立的渠道编辑、模型自动同步、价格保护与成本显示 | 对照实际组件定位交互问题，保留本站入口和多语言设置 |
 | 插件与发布 | 本站 `pkg/jsplugin` 采用 Sobek，模块中没有上游新引入的 moego、moejs 和独立 pluginkit | 跳过专属于这些依赖的崩溃修补。切换引擎、清除旧敏感词设置、自动清理历史任务、扩展外部插件授权均需独立设计 |
 
-## 阅读逐项清单
+## 本站代码提交对照
 
-“待核对”表示已整理上游行为，尚未完成本站适用性验证。“独立评估”表示引入新能力、改变计费策略或涉及成套迁移。“不适用”指当前没有对应前置模块。“维护”只涉及上游工程流程、依赖或文档。本次已合入的条目以“已修复”或明确写出的部分范围为准。
+先用 [fc77c479](https://github.com/c1cadaBob/NexusTok/commit/fc77c479c88231fca4b267c002d0ea618d5aea57) 建立初始清单，再按下面的顺序修改本站代码。每一行对应一个本地提交。上游序号与逐项清单一致，完整差异可以在提交链接中查看。
+
+| 本站提交 | 上游序号 | 本站实际变更 |
+| --- | --- | --- |
+| [4de22fd8](https://github.com/c1cadaBob/NexusTok/commit/4de22fd895134ecf943e554570a035109aeda9f3) | 39、50、99 | 按登录账号统计本人使用量并隔离模型广场与管理员看板的分组数据 |
+| [2362c004](https://github.com/c1cadaBob/NexusTok/commit/2362c00478500f6c1a6f32afbe16ad1eff773fe3) | 34、68 | 修复满进度异步任务漏轮询并统一未完成状态查询 |
+| [766105ec](https://github.com/c1cadaBob/NexusTok/commit/766105ec91362b33eccd86d9768858ff5e991bb1) | 24、117 | 修复批量标签回读和渠道缓存重建时的分组偏差 |
+| [89ab72b4](https://github.com/c1cadaBob/NexusTok/commit/89ab72b43224b63c7e8f8220f941a4abe1af3297) | 69、114 | 将订阅退款和幂等标记置于同一事务并修复超额补扣 |
+| [984060a3](https://github.com/c1cadaBob/NexusTok/commit/984060a3d0a3798e4cee84e71f474947538a018e) | 116、122 | 修复音频与实时语音的按次单价结算 |
+| [a58df038](https://github.com/c1cadaBob/NexusTok/commit/a58df0385e403ad6d99f83a23c448c7b1a4da3e7) | 26、45、71、76 | 修复 Gemini 文本拼接、流结束帧与缓存用量转换 |
+| [ff335d8d](https://github.com/c1cadaBob/NexusTok/commit/ff335d8d945a4b1921cb06c26b0b42b9eb90b35f) | 52、54 | 保留 Claude 推理用量并修正流式帧边界 |
+| [12477599](https://github.com/c1cadaBob/NexusTok/commit/12477599c71b2a6eb6312310199eaa1c2cef5f45) | 151、155 | 修复 Responses 推理正文重复与结构化输出层级 |
+| [901ad051](https://github.com/c1cadaBob/NexusTok/commit/901ad05122565792fd2137b5640079d2ac1b0f2b) | 3、27、28、37、42、78、109 | 校准 DeepSeek 角色与端点及 GPT 和 Gemini 的模型参数 |
+| [e37134a8](https://github.com/c1cadaBob/NexusTok/commit/e37134a8178a422115cf2c8f640f334898ff688f) | 81、93 | 同步两项上游压缩库更新并校正依赖清单 |
+| [d0925cb4](https://github.com/c1cadaBob/NexusTok/commit/d0925cb4d2010cdcf3267016b47b0bbc024fa011) | 7 | 隔离透传重试的读取位置并避免提前关闭上传请求体 |
+| [883b0e4f](https://github.com/c1cadaBob/NexusTok/commit/883b0e4f10a3c35e2041992e8b0d0f66b8307c51) | 72 | 区分限流期间客户端主动断开与 Redis 故障 |
+| [906996c0](https://github.com/c1cadaBob/NexusTok/commit/906996c0d0b9d49169b8c85a8a8790cf8c0db04a) | 89、112、133 | 修正 Veo 视频数量参数并统一 Vidu 结果和产物地址 |
+| [2afc062b](https://github.com/c1cadaBob/NexusTok/commit/2afc062b96f325689988a4eaa2d1782dd6b2e003) | 1、12、95 | 补齐协议提示翻译并区分日志的时间和耗时 |
+| [406f920f](https://github.com/c1cadaBob/NexusTok/commit/406f920fa4f29a4fabf87f215871bf2c33f0bb23) | 6、96、97、131 | 修正风险确认框输入、价格同步分页和后台表格显示 |
+| [efd8ba98](https://github.com/c1cadaBob/NexusTok/commit/efd8ba98d6846bb4415316aff29d9b455d634e11) | 66 | 恢复火山方舟渠道的上游模型获取及检查选项 |
+| [cedc7b78](https://github.com/c1cadaBob/NexusTok/commit/cedc7b781fb0575ca1c4291ff4ec4fdb7c4eb1eb) | 70 | 统一游乐场与中继 API 的渠道匹配路径 |
+| [af1eb84a](https://github.com/c1cadaBob/NexusTok/commit/af1eb84aa4633e428d4d67451d351a7268aec4a9) | 21 | 避免本地请求错误触发渠道停用或影响密钥健康状态 |
+| [cb4bae09](https://github.com/c1cadaBob/NexusTok/commit/cb4bae091dba2949272d13303b2d3f83a434fd10) | 67 | 按 OpenAI 有效流式输出记录首响时间 |
+| [aa3bf6f8](https://github.com/c1cadaBob/NexusTok/commit/aa3bf6f819d355f8d6563a36263a3514963ec596) | 147 | 统一 Chat 转 Claude 流式终帧处理并消除重复起始事件 |
+| [aa703d52](https://github.com/c1cadaBob/NexusTok/commit/aa703d524b400356acc56fb7c3e9ae61ce662c0f) | 92、105 | 修复豆包视频草稿依赖与单图首帧丢失 |
+| [d4b43923](https://github.com/c1cadaBob/NexusTok/commit/d4b43923be5ef86e6bf173037e79987a82ef1ce7) | 134 | 允许令牌从指定分组切换回跟随用户分组 |
+| [b1c5ee99](https://github.com/c1cadaBob/NexusTok/commit/b1c5ee9981fd777ca2e5dd2b930dcb310f4763ce) | 8 | 阻止渠道余额刷新间隔无效时连续轮询 |
+| [60598e96](https://github.com/c1cadaBob/NexusTok/commit/60598e96ac6bf0e9df8578bd8a8096fa5f0285e8) | 129 | 校准 Claude Opus 和 Sonnet 5.6 的自适应思考强度 |
+| [ad78bea5](https://github.com/c1cadaBob/NexusTok/commit/ad78bea50b531bd1314dfebccbc965ad346adb57) | 35 | 修复任务插件从 JSON 构造表单及上游请求边界 |
+| [52e0fdbf](https://github.com/c1cadaBob/NexusTok/commit/52e0fdbf8c1c4564274971461a6cfdd1766bd854) | 137 | 为 Compose 应用容器预留三分钟停机时间 |
+| [263ad890](https://github.com/c1cadaBob/NexusTok/commit/263ad890899d76058d67dce3cfb92f73817e3aca) | 44 | 修复价格同步预览的阶梯字段和长度阈值 |
+
+### 对现有使用方式的影响
+
+- **密钥优先级为 0 时仍跨渠道同档调度**。其他密钥的排序和权重、平台映射及可用模型限制保持原样。普通中继的本地转换错误不计入密钥失败窗口。手动测试、自动恢复策略和真实上游错误的处理规则保持原样。详见[密钥调度策略](key-routing-strategy.md)。
+- **火山方舟渠道（类型 45）恢复模型发现入口**，同步开关仍由管理员控制。保留本站已有的模型资料与价格自动同步、人工价格保护和管理员上游成本汇总。个人统计按登录 ID 过滤。全站性能汇总由管理员看板使用专门的接口和缓存键。详见[访问范围和权限](architecture/authentication-and-authorization.md)与[后台任务](architecture/data-cache-and-background-jobs.md)。
+- **已交付请求最多补扣到订阅额度上限**。系统记录未覆盖额度，不追加扣钱包。预留时仍严格校验余额。退款和幂等标记同事务提交。音频与实时语音在按次且有用量时按模型实际单价结算。示例为 0.02 美元 × 500,000 × 0.75，得到 7,500 额度。阶梯预览只显示各档明确列出的价格，保留显式零价。这些变更不改写用户的价格配置，也不追溯调整历史账单。详见[计费与额度](architecture/billing-and-quota.md)。
+- **协议转换与任务执行**继续使用独立 `relaykit`、现有适配器和 Sobek 宿主。调整内置豆包、Google Veo、Vidu 插件，不覆盖用户自定义副本。渠道能力的变化见[能力矩阵](architecture/provider-capability-matrix.md)，具体流处理、轮询和插件行为见[请求转换](architecture/relay-routing-and-conversion.md)和[任务与插件](architecture/tasks-and-plugins.md)。
+- **部署前请核对渠道余额刷新间隔**。`CHANNEL_UPDATE_FREQUENCY` 的单位为分钟。未设置、设为 0 或设为负整数时不启用刷新，非整数或超范围会使启动校验失败。生产和开发 Compose 为应用预留三分钟停机时间。存量部署要同步配置并在更新容器后生效，单独拉取镜像不会更新本地 Compose 文件。部署参数、文案与前端预览不改变供应商能力，不单独增加矩阵条目。
+
+各批变更前后的详细差异见[实现偏差登记](architecture/implementation-deviations.md)中 2026-12-26 的对应记录。
+
+## 后续优先事项与验收条件
+
+下表列出 25 项优先事项。其余需要成组迁移或独立选择是否启用的内容，在逐项清单中说明。这里列出的测试条件用于后续实施，本次未对这些改造给出通过结论。
+
+| 建议顺序 | 上游序号 | 需要确认的结果 |
+| --- | --- | --- |
+| 1. 钱包和退出写回 | 91、125、127、143、146 | 在直写、批量和 Redis 故障三种情况下，核对预扣、令牌差额、最终余额和低额度通知。批次中途失败及退出重试时，已入账部分不能重复，未写回部分可追踪。应与 116 的剩余部分一并验证 |
+| 2. 支付与履约 | 80、123、128、135、136、138、142 | 分别验证 Stripe、Creem、Pancake 等渠道报价、折扣、货币精度和实际入账。对历史订单、重复回调、临时查询失败、付款后重试及人工补单逐笔核对，确保同一订单只履约一次 |
+| 3. 账号和渠道权限 | 11、31、51、102、118、120 | 按匿名、普通用户、操作员、具有敏感写入权限的管理员分别验证。覆盖软删除、缓存、验证码用途与过期、邮件失败，以及渠道列表和详情的可见字段 |
+| 4. 流式交付 | 73、101、150 | 区分首个有效片段之前和之后的错误、客户端断开、上游失败终帧。核对重试次数、已经输出的内容、预扣与退款，联合第 145、149、152、153、157 项验证跨协议结果 |
+| 5. 媒体和诊断 | 36、79、100 | 分开验证公共与私有媒体下载、目标及重定向限制、外部错误、诊断存储和不同角色导出的字段 |
+| 6. 路由状态码 | 62 | 本站 `model/ability.go` 跳过平台站点的普通能力写入，`model/upstream_routing.go` 另有平台映射，`model/channel_cache.go` 还会筛选密钥健康。验证缓存开关、自动分组、模型未配置、渠道禁用、临时无可用密钥和查询失败后，才能可靠区分 404 与 503 |
+
+## 逐项清单
+
+每行给出上游提交链接、UTC 月日、变更内容及本站结论。类别沿用上游变更主题，处理状态以最后一列为准。第 9、63 项按实际差异标注为版本号变更。第 96 项以筛选器代码的实际变化为准。
 
 ### v1.0.0-rc.50（9 项）
 
 | 序号 | 日期 | 上游提交 | 类别 | 上游变更 | 本站处理 |
 | ---: | --- | --- | --- | --- | --- |
 | 1 | 11-08 | [8faf1d45](https://github.com/QuantumNous/new-api/commit/8faf1d45e8c101974dc7483324d3d91c8a462ffe) | 界面 | 登录注册协议同意文本使用翻译 | 已修复 |
-| 2 | 11-09 | [bd6bb530](https://github.com/QuantumNous/new-api/commit/bd6bb53019fb7e21804b31ab7365c9b2097f4b6c) | 选配 | 用 HOST 指定服务监听地址 | 独立评估 |
+| 2 | 11-09 | [bd6bb530](https://github.com/QuantumNous/new-api/commit/bd6bb53019fb7e21804b31ab7365c9b2097f4b6c) | 选配 | 用 HOST 指定服务监听地址 | 可选功能（会同时改变 HTTP 和诊断服务的绑定地址，保留现有端口和容器监听方式） |
 | 3 | 11-10 | [0409decc](https://github.com/QuantumNous/new-api/commit/0409deccfff2b0e8babc28ca552af44d526375bf) | 转发 | DeepSeek Chat 将 developer 角色转换为 system | 已修复 |
-| 4 | 11-11 | [579573ac](https://github.com/QuantumNous/new-api/commit/579573ac74513736e83842b6ed243c261de16dd4) | 支付 | 易支付新增 RSA 签名方式 | 独立评估 |
+| 4 | 11-11 | [579573ac](https://github.com/QuantumNous/new-api/commit/579573ac74513736e83842b6ed243c261de16dd4) | 支付 | 易支付新增 RSA 签名方式 | 可选功能（支付签名模式扩展，需与第 41 项共同覆盖创建订单、商户识别与回调） |
 | 5 | 11-11 | [be5e3153](https://github.com/QuantumNous/new-api/commit/be5e3153d9734ac0a24220d0694fc3fad2f208d3) | 界面 | 切换渠道时清空模型重定向的同步状态 | 不适用（本站无该批量重定向面板和同步引用） |
 | 6 | 11-12 | [a9932d1f](https://github.com/QuantumNous/new-api/commit/a9932d1f98276d93ff4f61e04cddfbd04de01467) | 界面 | 风险确认框在输入法组合结束和失焦时同步文字 | 已修复 |
-| 7 | 11-12 | [f3d8b737](https://github.com/QuantumNous/new-api/commit/f3d8b737b64842df0365c2a6696c276fbc409193) | 部分 | 按需读取请求体、独立透传重试读游标，切换 JSON 和正则运行库 | 部分修复（独立发送及重试读游标，保留原解析器） |
-| 8 | 11-12 | [7b857f5a](https://github.com/QuantumNous/new-api/commit/7b857f5a1e91a1109189d06f1fc1abca50d53f96) | 部分 | 引入提供商及请求插件、市场、跨节点刷新、任务清理、余额后台更新和图像计费改造 | 部分修复（仅渠道余额刷新间隔，未替换任务架构、增加自动清理或迁移插件市场） |
-| 9 | 11-12 | [f2aa9123](https://github.com/QuantumNous/new-api/commit/f2aa91232ed3e5878a614762ace6736a2b74257f) | 插件 | Vertex AI 插件升级至 1.3.1 并使用部署地区 | 独立评估 |
+| 7 | 11-12 | [f3d8b737](https://github.com/QuantumNous/new-api/commit/f3d8b737b64842df0365c2a6696c276fbc409193) | 部分 | 按需读取请求体、独立透传重试读游标，切换 JSON 和正则运行库 | 部分修复（独立发送和重试读游标，保留现有请求体存储、JSON 和正则库） |
+| 8 | 11-12 | [7b857f5a](https://github.com/QuantumNous/new-api/commit/7b857f5a1e91a1109189d06f1fc1abca50d53f96) | 部分 | 引入提供商及请求插件、市场、跨节点刷新、任务清理、余额后台更新和图像计费改造 | 部分修复（校准渠道余额刷新间隔。未引入跨节点刷新、插件市场、自动任务清理或图片计费改造） |
+| 9 | 11-12 | [f2aa9123](https://github.com/QuantumNous/new-api/commit/f2aa91232ed3e5878a614762ace6736a2b74257f) | 插件 | Vertex AI 插件仅将版本号从 1.3.0 改为 1.3.1 | 维护（仅上游版本号变化。本站 Vertex AI 1.0.2 已用 region 读取地区，未重标版本） |
 
 ### v1.0.0-rc.51（6 项）
 
 | 序号 | 日期 | 上游提交 | 类别 | 上游变更 | 本站处理 |
 | ---: | --- | --- | --- | --- | --- |
-| 10 | 11-12 | [0bda086f](https://github.com/QuantumNous/new-api/commit/0bda086fb4c2f83ac0397e4a60d90686578d67ad) | 依赖 | 前端依赖整体升级 | 维护 |
-| 11 | 11-13 | [6ef123cd](https://github.com/QuantumNous/new-api/commit/6ef123cd5bad027b1aa7627e473b9910c05be346) | 账号 | 优化密码校验与提示 | 独立评估 |
+| 10 | 11-12 | [0bda086f](https://github.com/QuantumNous/new-api/commit/0bda086fb4c2f83ac0397e4a60d90686578d67ad) | 依赖 | 前端依赖整体升级 | 维护（本站使用独立的 Bun 锁文件及前端版本组合，未整体换版） |
+| 11 | 11-13 | [6ef123cd](https://github.com/QuantumNous/new-api/commit/6ef123cd5bad027b1aa7627e473b9910c05be346) | 账号 | 优化密码校验与提示 | 后续优先（校验和强度提示覆盖注册、改密与管理端，需先对齐本站各入口的服务端规则） |
 | 12 | 11-13 | [87c8848f](https://github.com/QuantumNous/new-api/commit/87c8848f3c441c72553eefa3fa0f4963c6c8d632) | 界面 | 合规锁定提示指明超级管理员 | 已修复 |
-| 13 | 11-13 | [b20e0566](https://github.com/QuantumNous/new-api/commit/b20e0566b235716383da42450c6c536689de9b43) | 依赖 | 对齐 TanStack 路由开发工具与核心版本 | 维护 |
-| 14 | 11-13 | [1122e0f7](https://github.com/QuantumNous/new-api/commit/1122e0f78371ed6b98752ea0ed92cf80eaf75d23) | 插件 | 渠道插件设置限制在抽屉内 | 独立评估 |
-| 15 | 11-13 | [c9c6da27](https://github.com/QuantumNous/new-api/commit/c9c6da2786b6a0912215127e78e28fbc6650c85f) | 异构 | moego 修复无 AVX 处理器的 SIGILL | 不适用 |
+| 13 | 11-13 | [b20e0566](https://github.com/QuantumNous/new-api/commit/b20e0566b235716383da42450c6c536689de9b43) | 依赖 | 对齐 TanStack 路由开发工具与核心版本 | 维护（需配套核对本站路由生成和开发工具依赖，生产页面无对应改动） |
+| 14 | 11-13 | [1122e0f7](https://github.com/QuantumNous/new-api/commit/1122e0f78371ed6b98752ea0ed92cf80eaf75d23) | 插件 | 渠道插件设置限制在抽屉内 | 不适用（本站没有第 8 项的渠道提供商插件设置抽屉） |
+| 15 | 11-13 | [c9c6da27](https://github.com/QuantumNous/new-api/commit/c9c6da2786b6a0912215127e78e28fbc6650c85f) | 异构 | moego 修复无 AVX 处理器的 SIGILL | 不适用（本站未引入发生该指令集问题的 moego） |
 
 ### v1.0.0-rc.52（50 项）
 
 | 序号 | 日期 | 上游提交 | 类别 | 上游变更 | 本站处理 |
 | ---: | --- | --- | --- | --- | --- |
-| 16 | 11-13 | [e00ec881](https://github.com/QuantumNous/new-api/commit/e00ec88194a83c0efa85185cb86242fa69fafd17) | 选配 | 新增豆包 Seedream 5.5 模型 | 独立评估 |
-| 17 | 11-13 | [b388140a](https://github.com/QuantumNous/new-api/commit/b388140acfd80369ec6243b16869daff1b4051f4) | 维护 | 插件市场摘要长度建议 | 维护 |
-| 18 | 11-15 | [57345547](https://github.com/QuantumNous/new-api/commit/57345547be11b8cc0d58252622d7319545fc6fdd) | 插件 | 请求插件声明范围并由管理员统一确认 | 独立评估 |
-| 19 | 11-15 | [09ac035a](https://github.com/QuantumNous/new-api/commit/09ac035a2ab28371421943e33898b595501e5988) | 插件 | 修复多个请求插件作用域匹配 | 独立评估 |
-| 20 | 11-15 | [288dea54](https://github.com/QuantumNous/new-api/commit/288dea5499571c40aceee6c8b47b726fb6d21bc8) | 维护 | 精简项目议题与合并请求模板 | 维护 |
+| 16 | 11-13 | [e00ec881](https://github.com/QuantumNous/new-api/commit/e00ec88194a83c0efa85185cb86242fa69fafd17) | 选配 | 新增豆包 Seedream 5.5 模型 | 可选功能（需核准图片模型、尺寸、价格和任务参数，未新增默认价格） |
+| 17 | 11-13 | [b388140a](https://github.com/QuantumNous/new-api/commit/b388140acfd80369ec6243b16869daff1b4051f4) | 维护 | 插件市场摘要长度建议 | 维护（仅上游插件市场的提交指引） |
+| 18 | 11-15 | [57345547](https://github.com/QuantumNous/new-api/commit/57345547be11b8cc0d58252622d7319545fc6fdd) | 插件 | 请求插件声明范围并由管理员统一确认 | 不适用（本站没有该请求插件的声明与授权机制） |
+| 19 | 11-15 | [09ac035a](https://github.com/QuantumNous/new-api/commit/09ac035a2ab28371421943e33898b595501e5988) | 插件 | 修复多个请求插件作用域匹配 | 不适用（本站没有上游请求插件的作用域匹配器） |
+| 20 | 11-15 | [288dea54](https://github.com/QuantumNous/new-api/commit/288dea5499571c40aceee6c8b47b726fb6d21bc8) | 维护 | 精简项目议题与合并请求模板 | 维护（保留本站议题与合并请求模板） |
 | 21 | 11-15 | [1c63cc8c](https://github.com/QuantumNous/new-api/commit/1c63cc8c903630cf16611515d81b9785134daf19) | 转发 | 请求自身导致的错误不应停用渠道 | 已修复 |
-| 22 | 11-16 | [f36c460f](https://github.com/QuantumNous/new-api/commit/f36c460f0e86bb814c88642daf3e4764a3886a8a) | 维护 | 维护者模板豁免规则 | 维护 |
-| 23 | 11-16 | [ab85ae75](https://github.com/QuantumNous/new-api/commit/ab85ae75d9e8b720daa85b2768c058361ae1459c) | 界面 | 特殊分组倍率规则默认折叠 | 待核对 |
+| 22 | 11-16 | [f36c460f](https://github.com/QuantumNous/new-api/commit/f36c460f0e86bb814c88642daf3e4764a3886a8a) | 维护 | 维护者模板豁免规则 | 维护（使用本站维护者规则） |
+| 23 | 11-16 | [ab85ae75](https://github.com/QuantumNous/new-api/commit/ab85ae75d9e8b720daa85b2768c058361ae1459c) | 界面 | 特殊分组倍率规则默认折叠 | 已具备（分组倍率编辑器已使用默认折叠的 Collapsible） |
 | 24 | 11-16 | [ce8fc49e](https://github.com/QuantumNous/new-api/commit/ce8fc49e4b1a874aa917dce4f1a8416c52ec8ec0) | 渠道 | 批量打标签在同一事务读取新渠道数据 | 已修复 |
-| 25 | 11-17 | [bb30732b](https://github.com/QuantumNous/new-api/commit/bb30732b839781aac57c4b084226d134c9d2d04b) | 界面 | 统一缓存计费类别和时长文案 | 待核对 |
+| 25 | 11-17 | [bb30732b](https://github.com/QuantumNous/new-api/commit/bb30732b839781aac57c4b084226d134c9d2d04b) | 界面 | 统一缓存计费类别和时长文案 | 专项迁移（本站使用 cc 与 cc1h，需一并核对编辑器、日志和已有缓存时长标签） |
 | 26 | 11-17 | [e8c6a5d9](https://github.com/QuantumNous/new-api/commit/e8c6a5d953afe874345f7b6031f6b3cf1f4d7ed3) | 转发 | Gemini 文本块按原文拼接 | 已修复 |
 | 27 | 11-17 | [669d7749](https://github.com/QuantumNous/new-api/commit/669d774976369e986f03b6e24fff1042f6f94832) | 转发 | Gemini 4 按模型映射思考等级 | 已修复 |
 | 28 | 11-18 | [3546e938](https://github.com/QuantumNous/new-api/commit/3546e93827a3ea3e97e9f5c1a90a8567830edd78) | 转发 | GPT-6.2 Astra 和 Sol 沿用 GPT-6 参数规则 | 已修复 |
-| 29 | 11-18 | [58f786fb](https://github.com/QuantumNous/new-api/commit/58f786fbfed6fe616a8eafb1d9d4cb51bbe268ec) | 维护 | 说明 Midjourney 图片的访问范围 | 维护 |
-| 30 | 11-18 | [a1d1fb0c](https://github.com/QuantumNous/new-api/commit/a1d1fb0cca76d3a1a7f3a1995d09abd1e9804c73) | 维护 | 说明超级管理员发布的站点内容范围 | 维护 |
-| 31 | 11-18 | [3a407cc9](https://github.com/QuantumNous/new-api/commit/3a407cc9b064fe79a4ffac4146b2690c465dc929) | 账号 | 被删除账号的 API 请求统一返回 401 | 独立评估 |
-| 32 | 11-20 | [b2d12187](https://github.com/QuantumNous/new-api/commit/b2d12187a07b884eec601589992aa4a93714f30c) | 异构 | 用 moego WebP 并行压缩图片 | 不适用 |
-| 33 | 11-20 | [329e899e](https://github.com/QuantumNous/new-api/commit/329e899ebeee564907ddd9298eb0e5182197ac9e) | 任务 | 修复图片任务插件的参数覆盖，补百炼用例 | 待核对 |
+| 29 | 11-18 | [58f786fb](https://github.com/QuantumNous/new-api/commit/58f786fbfed6fe616a8eafb1d9d4cb51bbe268ec) | 维护 | 说明 Midjourney 图片的访问范围 | 维护（上游说明文档，本站媒体访问仍按自身路由和配置执行） |
+| 30 | 11-18 | [a1d1fb0c](https://github.com/QuantumNous/new-api/commit/a1d1fb0cca76d3a1a7f3a1995d09abd1e9804c73) | 维护 | 说明超级管理员发布的站点内容范围 | 维护（保留本站的站点内容发布和净化说明） |
+| 31 | 11-18 | [3a407cc9](https://github.com/QuantumNous/new-api/commit/3a407cc9b064fe79a4ffac4146b2690c465dc929) | 账号 | 被删除账号的 API 请求统一返回 401 | 后续优先（需一起验证账号软删除、Redis 缓存、普通与只读请求及真实数据库故障的不同响应） |
+| 32 | 11-20 | [b2d12187](https://github.com/QuantumNous/new-api/commit/b2d12187a07b884eec601589992aa4a93714f30c) | 异构 | 用 moego WebP 并行压缩图片 | 不适用（本站未使用 moego 的 WebP 编码器） |
+| 33 | 11-20 | [329e899e](https://github.com/QuantumNous/new-api/commit/329e899ebeee564907ddd9298eb0e5182197ac9e) | 任务 | 修复图片任务插件的参数覆盖，补百炼用例 | 不适用（缺少对应图片协议的任务宿主，本站百炼任务插件仅提供视频） |
 | 34 | 11-20 | [4407b847](https://github.com/QuantumNous/new-api/commit/4407b8470f4a7e286247da2b59e674639d158dec) | 任务 | 进度 100% 但未结束时继续轮询 | 已修复 |
 | 35 | 11-20 | [5cc15921](https://github.com/QuantumNous/new-api/commit/5cc159213b0df1243acebfdb18cecb6f7879ddc4) | 任务 | JSON 输入也能构造纯文本 multipart | 已修复 |
-| 36 | 11-20 | [48f9df96](https://github.com/QuantumNous/new-api/commit/48f9df96ea7c68eae04a0f3687869f232f48929f) | 任务 | 修复私有渠道任务媒体下载 | 待核对 |
+| 36 | 11-20 | [48f9df96](https://github.com/QuantumNous/new-api/commit/48f9df96ea7c68eae04a0f3687869f232f48929f) | 任务 | 修复私有渠道任务媒体下载 | 后续优先（需在现有目标地址和重定向限制下验证私有媒体与公共媒体下载） |
 | 37 | 11-20 | [a85f7e84](https://github.com/QuantumNous/new-api/commit/a85f7e844d79e705d63d8a3ae38e05624861995e) | 转发 | Gemini 4 按模型家族前缀匹配 | 已修复 |
-| 38 | 11-20 | [ac1330c5](https://github.com/QuantumNous/new-api/commit/ac1330c5c86c3dccd560068706321050de15ea16) | 选配 | 可灵 4.0 增加横竖 4 比 3 尺寸 | 独立评估 |
+| 38 | 11-20 | [ac1330c5](https://github.com/QuantumNous/new-api/commit/ac1330c5c86c3dccd560068706321050de15ea16) | 选配 | 可灵 4.0 增加横竖 4 比 3 尺寸 | 可选功能（本站可灵插件不含 4.0，独立增加尺寸会误报能力） |
 | 39 | 11-20 | [8542c9d6](https://github.com/QuantumNous/new-api/commit/8542c9d6490b4330fe18160930f81ae7428bc777) | 渠道 | 模型广场只显示当前可用分组 | 已修复 |
-| 40 | 11-22 | [185e1e51](https://github.com/QuantumNous/new-api/commit/185e1e51a0110b09098f466cebbdf4633cea2855) | 异构 | 升级 moego 并统一正则引擎 | 不适用 |
-| 41 | 11-22 | [1a395c76](https://github.com/QuantumNous/new-api/commit/1a395c76a9c4111fe83080297b9fd0dfe6600025) | 支付 | 易支付 RSA 回调校验商户编号 | 独立评估 |
+| 40 | 11-22 | [185e1e51](https://github.com/QuantumNous/new-api/commit/185e1e51a0110b09098f466cebbdf4633cea2855) | 异构 | 升级 moego 并统一正则引擎 | 不适用（本站未采用 moego 解析器及其正则实现） |
+| 41 | 11-22 | [1a395c76](https://github.com/QuantumNous/new-api/commit/1a395c76a9c4111fe83080297b9fd0dfe6600025) | 支付 | 易支付 RSA 回调校验商户编号 | 专项迁移（依赖第 4 项，需同时验证商户匹配、原有订单与重复回调） |
 | 42 | 11-22 | [51a1ceea](https://github.com/QuantumNous/new-api/commit/51a1ceeaec14ede2130ade924dcc46a6316a49a5) | 转发 | 补全 DeepSeek 支持的端点元数据 | 已修复 |
-| 43 | 11-23 | [ede88eb1](https://github.com/QuantumNous/new-api/commit/ede88eb1cc8383131d28b60dc86cdbe9194a84a9) | 插件 | 支持批量更新市场插件 | 独立评估 |
-| 44 | 11-23 | [cb074d31](https://github.com/QuantumNous/new-api/commit/cb074d31e296b53ce252d402a7063079cbf7f990) | 界面 | 同步价格时按阶梯展示上游表达式 | 已修复 |
+| 43 | 11-23 | [ede88eb1](https://github.com/QuantumNous/new-api/commit/ede88eb1cc8383131d28b60dc86cdbe9194a84a9) | 插件 | 支持批量更新市场插件 | 不适用（本站没有上游插件市场的批量更新协议） |
+| 44 | 11-23 | [cb074d31](https://github.com/QuantumNous/new-api/commit/cb074d31e296b53ce252d402a7063079cbf7f990) | 界面 | 同步价格时按阶梯展示上游表达式 | 已修复（采用本站现有计费变量。第 25 项涉及的 cc12h 尚未引入） |
 | 45 | 11-24 | [c53dcf33](https://github.com/QuantumNous/new-api/commit/c53dcf3356744bbb50fc61cb72af05053caed2f6) | 转发 | Chat 转 Gemini 时保留缓存用量 | 已修复 |
-| 46 | 11-24 | [6627f0e3](https://github.com/QuantumNous/new-api/commit/6627f0e3f37c002564b630a73e5afb0d28a92d3b) | 依赖 | 更新 OpenTelemetry trace | 维护 |
-| 47 | 11-25 | [def76a60](https://github.com/QuantumNous/new-api/commit/def76a60d6453525c11cbb03cae3d279a826e6f0) | 插件 | 放宽插件响应与 JSON 克隆大小限制 | 独立评估 |
-| 48 | 11-25 | [c27abf36](https://github.com/QuantumNous/new-api/commit/c27abf36268001ebfcf4f478ba0f7bae1c19de22) | 选配 | 模型广场增加推荐与用量排序 | 独立评估 |
-| 49 | 11-26 | [81c1fd20](https://github.com/QuantumNous/new-api/commit/81c1fd20efade39a5d5692c8018dfef4cfb30e1d) | 异构 | 打开模型排序对话框时才读取选项 | 不适用 |
+| 46 | 11-24 | [6627f0e3](https://github.com/QuantumNous/new-api/commit/6627f0e3f37c002564b630a73e5afb0d28a92d3b) | 依赖 | 更新 OpenTelemetry trace | 维护（跟随本站 Go 可观测性依赖组合维护） |
+| 47 | 11-25 | [def76a60](https://github.com/QuantumNous/new-api/commit/def76a60d6453525c11cbb03cae3d279a826e6f0) | 插件 | 放宽插件响应与 JSON 克隆大小限制 | 专项迁移（提高上限会改变 Sobek 实例的内存预算，需同时测并发、超限与回收） |
+| 48 | 11-25 | [c27abf36](https://github.com/QuantumNous/new-api/commit/c27abf36268001ebfcf4f478ba0f7bae1c19de22) | 选配 | 模型广场增加推荐与用量排序 | 可选功能（推荐及用量排序需要新增排序配置和统计范围，保留当前广场顺序） |
+| 49 | 11-26 | [81c1fd20](https://github.com/QuantumNous/new-api/commit/81c1fd20efade39a5d5692c8018dfef4cfb30e1d) | 异构 | 打开模型排序对话框时才读取选项 | 不适用（依赖第 48 项的模型排序对话框） |
 | 50 | 11-27 | [fde819b0](https://github.com/QuantumNous/new-api/commit/fde819b05adfb057059f5efddf24b74fbdf97160) | 渠道 | 匿名访问分组接口跳过用户查询 | 已修复 |
-| 51 | 11-27 | [00056f5d](https://github.com/QuantumNous/new-api/commit/00056f5db7cc672155eec76d22623c78a16ce6ef) | 账号 | 密码重置按存储地址精确匹配并一次性消费验证码 | 独立评估 |
+| 51 | 11-27 | [00056f5d](https://github.com/QuantumNous/new-api/commit/00056f5db7cc672155eec76d22623c78a16ce6ef) | 账号 | 密码重置按存储地址精确匹配并一次性消费验证码 | 后续优先（需验证存储地址匹配、过期与并发消费，覆盖不同验证码存储方式） |
 | 52 | 11-27 | [5f8525d8](https://github.com/QuantumNous/new-api/commit/5f8525d83ce2d0bd5ca339be9f22d792bf20160f) | 转发 | Claude 思考用量映射为推理令牌 | 已修复 |
-| 53 | 11-27 | [3333fc67](https://github.com/QuantumNous/new-api/commit/3333fc67661f35eed392e3e8cb2bc9fe7277c638) | 计费 | Gemini 缺少用量时内联音频按时长估算 | 待核对 |
+| 53 | 11-27 | [3333fc67](https://github.com/QuantumNous/new-api/commit/3333fc67661f35eed392e3e8cb2bc9fe7277c638) | 计费 | Gemini 缺少用量时内联音频按时长估算 | 专项迁移（仅在缺失用量时估算，需核对时长上界、混合内容及实际用量优先级） |
 | 54 | 11-27 | [caa32a30](https://github.com/QuantumNous/new-api/commit/caa32a3012fad325b51c737f3d4c897671742a27) | 转发 | Claude SSE 数据帧去掉多余换行 | 已修复 |
-| 55 | 11-27 | [0c1be7b1](https://github.com/QuantumNous/new-api/commit/0c1be7b1a97f07a36ef50072381abb2b6aac9432) | 异构 | 插件契约单独拆分 pluginkit | 不适用 |
-| 56 | 11-27 | [5ff8157d](https://github.com/QuantumNous/new-api/commit/5ff8157dd22cf37764cb963bd455bbf6687d3ec3) | 转发 | Claude 工具输入顶层组合 schema 兼容 | 待核对 |
-| 57 | 11-27 | [dc2750cd](https://github.com/QuantumNous/new-api/commit/dc2750cd5d233efc4ad0f855c91431c39f992ff1) | 异构 | 独立构建 pluginkit 使用仓库中的 relaykit | 不适用 |
-| 58 | 11-27 | [d6ab606b](https://github.com/QuantumNous/new-api/commit/d6ab606bd361fb96f14b1eabd7707103a800e667) | 选配 | 海螺支持 MiniMax-H3-Max | 独立评估 |
-| 59 | 11-27 | [bea36164](https://github.com/QuantumNous/new-api/commit/bea3616473070fc1c6060e4b029fd66429c1d5f8) | 选配 | 高级自定义渠道支持 Responses 转 Messages | 独立评估 |
-| 60 | 11-27 | [92866e5e](https://github.com/QuantumNous/new-api/commit/92866e5eac0c20b534d487c0d48ae49620297da9) | 撤回 | 提供商插件按渠道开关路由的第一版 | 已撤回 |
-| 61 | 11-27 | [5456425f](https://github.com/QuantumNous/new-api/commit/5456425f98d8c64a5caedfd6e1398339c7edbc46) | 撤回 | 撤回前一版，最终方案见第 64 项 | 已撤回 |
-| 62 | 11-27 | [50a97670](https://github.com/QuantumNous/new-api/commit/50a9767024d11560558c1958ba6491e2c138eabd) | 转发 | 所有适用分组均未配置模型时返回 404 | 待核对 |
-| 63 | 11-27 | [d35242c5](https://github.com/QuantumNous/new-api/commit/d35242c55f2519664394ba253af6b0b6eff18ace) | 插件 | 可灵插件发布 1.2.1 | 独立评估 |
-| 64 | 11-27 | [94446442](https://github.com/QuantumNous/new-api/commit/944464420b831fb04ed407bab0203b57e2a0b438) | 插件 | 提供商插件路由开关按渠道配置 | 独立评估 |
-| 65 | 11-27 | [04dfcbb7](https://github.com/QuantumNous/new-api/commit/04dfcbb7128982d78b63a2ecb15f6d20c7305f44) | 维护 | 校准上游开发指引 | 维护 |
+| 55 | 11-27 | [0c1be7b1](https://github.com/QuantumNous/new-api/commit/0c1be7b1a97f07a36ef50072381abb2b6aac9432) | 异构 | 插件契约单独拆分 pluginkit | 不适用（本站任务插件契约保留在 pkg/jsplugin，未拆分 pluginkit） |
+| 56 | 11-27 | [5ff8157d](https://github.com/QuantumNous/new-api/commit/5ff8157dd22cf37764cb963bd455bbf6687d3ec3) | 转发 | Claude 工具输入顶层组合 schema 兼容 | 专项迁移（本站入参使用映射，展开顶层组合会损失约束，需校验必填字段及转换告警） |
+| 57 | 11-27 | [dc2750cd](https://github.com/QuantumNous/new-api/commit/dc2750cd5d233efc4ad0f855c91431c39f992ff1) | 异构 | 独立构建 pluginkit 使用仓库中的 relaykit | 不适用（本站无 pluginkit 模块，已独立编译现有 relaykit） |
+| 58 | 11-27 | [d6ab606b](https://github.com/QuantumNous/new-api/commit/d6ab606bd361fb96f14b1eabd7707103a800e667) | 选配 | 海螺支持 MiniMax-H3-Max | 可选功能（需校验模型可用端点、参数限制和定价来源） |
+| 59 | 11-27 | [bea36164](https://github.com/QuantumNous/new-api/commit/bea3616473070fc1c6060e4b029fd66429c1d5f8) | 选配 | 高级自定义渠道支持 Responses 转 Messages | 可选功能（需明确自定义路由何时启用新转换并覆盖流式与非流式请求） |
+| 60 | 11-27 | [92866e5e](https://github.com/QuantumNous/new-api/commit/92866e5eac0c20b534d487c0d48ae49620297da9) | 撤回 | 提供商插件按渠道开关路由的第一版 | 已撤回（上游第 61 项取消了此版本） |
+| 61 | 11-27 | [5456425f](https://github.com/QuantumNous/new-api/commit/5456425f98d8c64a5caedfd6e1398339c7edbc46) | 撤回 | 撤回前一版，最终方案见第 64 项 | 已撤回（撤销第 60 项，替代方案见第 64 项） |
+| 62 | 11-27 | [50a97670](https://github.com/QuantumNous/new-api/commit/50a9767024d11560558c1958ba6491e2c138eabd) | 转发 | 所有适用分组均未配置模型时返回 404 | 后续优先（平台映射不完全依赖 abilities，无候选时暂保留 503，避免将临时不可用误报为模型不存在） |
+| 63 | 11-27 | [d35242c5](https://github.com/QuantumNous/new-api/commit/d35242c55f2519664394ba253af6b0b6eff18ace) | 插件 | 可灵插件仅将版本号从 1.2.0 改为 1.2.1 | 维护（上游仅改版本号，本站可灵 1.0.2 与该插件支持的模型不同） |
+| 64 | 11-27 | [94446442](https://github.com/QuantumNous/new-api/commit/944464420b831fb04ed407bab0203b57e2a0b438) | 插件 | 提供商插件路由开关按渠道配置 | 不适用（本站没有该提供商插件路由机制，不改变现有渠道匹配） |
+| 65 | 11-27 | [04dfcbb7](https://github.com/QuantumNous/new-api/commit/04dfcbb7128982d78b63a2ecb15f6d20c7305f44) | 维护 | 校准上游开发指引 | 维护（依旧执行 NexusTok 仓库的开发约定） |
 
 ### v1.0.0-rc.53（43 项）
 
@@ -124,105 +200,188 @@
 | 70 | 12-02 | [16369071](https://github.com/QuantumNous/new-api/commit/16369071a17e9a34615d5fb6068a215ef25bd6c6) | 转发 | 统一游乐场路径后再匹配渠道路由 | 已修复 |
 | 71 | 12-02 | [5f56c685](https://github.com/QuantumNous/new-api/commit/5f56c685d471ae49a6917b8930688aec27b5f3c3) | 转发 | Gemini 流结束原因只在终止块发送 | 已修复 |
 | 72 | 12-02 | [5911c8cc](https://github.com/QuantumNous/new-api/commit/5911c8cca84a5efc3b39d63499aaf0116cd061df) | 转发 | 客户端取消 Redis 限流检查时返回 499 | 已修复 |
-| 73 | 12-03 | [080997bf](https://github.com/QuantumNous/new-api/commit/080997bf237508908ceac2f95b4721daa5c06b4e) | 转发 | Claude 输出后停止切换渠道并转发错误 | 待核对 |
+| 73 | 12-03 | [080997bf](https://github.com/QuantumNous/new-api/commit/080997bf237508908ceac2f95b4721daa5c06b4e) | 转发 | Claude 输出后停止切换渠道并转发错误 | 后续优先（与第 101 项联测首帧前失败、已发内容、下游断开与结算，避免重复输出） |
 | 74 | 12-05 | [6e40d9a6](https://github.com/QuantumNous/new-api/commit/6e40d9a639ff048ac4e0ac6634b724a8c16215cb) | 界面 | 自定义 HTML 页脚使用统一净化组件 | 已具备（页脚已由 HtmlContent 和 DOMPurify 严格净化，保留原样式约束） |
-| 75 | 12-09 | [7572c759](https://github.com/QuantumNous/new-api/commit/7572c75985e9b30d17d2a162e7acf17b256bbb16) | 维护 | 记录订阅管理权限和议题分类规则 | 维护 |
+| 75 | 12-09 | [7572c759](https://github.com/QuantumNous/new-api/commit/7572c75985e9b30d17d2a162e7acf17b256bbb16) | 维护 | 记录订阅管理权限和议题分类规则 | 维护（本站沿用现有订阅管理权限与议题约定） |
 | 76 | 12-10 | [bdad0460](https://github.com/QuantumNous/new-api/commit/bdad0460966bd8f20c3931d6d2b04f7f602b450a) | 转发 | 高级自定义渠道改写 Gemini 原生流地址 | 已修复 |
-| 77 | 12-12 | [bc4b67ac](https://github.com/QuantumNous/new-api/commit/bc4b67acf39f49ddda6133d65a90c52cb93043f6) | 插件 | 插件声明只读 GET 资源路由 | 独立评估 |
+| 77 | 12-12 | [bc4b67ac](https://github.com/QuantumNous/new-api/commit/bc4b67acf39f49ddda6133d65a90c52cb93043f6) | 插件 | 插件声明只读 GET 资源路由 | 不适用（未引入上游插件声明的资源路由，保留既有宿主权限检查） |
 | 78 | 12-13 | [20649adf](https://github.com/QuantumNous/new-api/commit/20649adf131345d2eb4bca20bda5eea50f06c535) | 转发 | GPT-6.3 Astra 使用 GPT-6 采样参数规则 | 已修复 |
-| 79 | 12-13 | [fc1800b3](https://github.com/QuantumNous/new-api/commit/fc1800b3977887350a0bb7940238b9b21bafd9e0) | 运维 | 规范对外错误、诊断和日志导出的字段 | 待核对 |
-| 80 | 12-13 | [e9f1bef0](https://github.com/QuantumNous/new-api/commit/e9f1bef02d1dcf285127ce1dd41a324365537556) | 支付 | Stripe 订单关联服务端创建的结账会话 | 独立评估 |
+| 79 | 12-13 | [fc1800b3](https://github.com/QuantumNous/new-api/commit/fc1800b3977887350a0bb7940238b9b21bafd9e0) | 运维 | 规范对外错误、诊断和日志导出的字段 | 后续优先（本站区分管理员诊断与个人日志，需联测请求报错、导出和日志持久化） |
+| 80 | 12-13 | [e9f1bef0](https://github.com/QuantumNous/new-api/commit/e9f1bef02d1dcf285127ce1dd41a324365537556) | 支付 | Stripe 订单关联服务端创建的结账会话 | 后续优先（Stripe 充值及订阅需共同核对服务端会话与历史订单的对应关系） |
 | 81 | 12-13 | [3e216325](https://github.com/QuantumNous/new-api/commit/3e21632584a8a8c6e193f2549922fa87df232b77) | 依赖 | 升级 Go 压缩库 klauspost/compress | 已修复 |
-| 82 | 12-13 | [74e8edc8](https://github.com/QuantumNous/new-api/commit/74e8edc8dbeb991ee7f18a6c852df96311c80e7c) | 依赖 | 更新 Electron 的 cross-spawn | 维护 |
-| 83 | 12-13 | [fc58d962](https://github.com/QuantumNous/new-api/commit/fc58d962e93f5510b589873e7bd515519f0aa24d) | 依赖 | 更新 Rsbuild React 插件 | 维护 |
-| 84 | 12-13 | [9ae91353](https://github.com/QuantumNous/new-api/commit/9ae913537dd1b739702cc148ef27e3855d2042bd) | 依赖 | 更新 oxlint | 维护 |
-| 85 | 12-13 | [782f63f6](https://github.com/QuantumNous/new-api/commit/782f63f6aeb0a8921c72d8e2dceabf268402cd13) | 依赖 | 更新 Node 类型 | 维护 |
-| 86 | 12-13 | [4a07196d](https://github.com/QuantumNous/new-api/commit/4a07196d74e838d910bad3de4e323300ac0955b5) | 依赖 | 更新表单解析器依赖 | 维护 |
-| 87 | 12-13 | [657fcd76](https://github.com/QuantumNous/new-api/commit/657fcd7636d48f1adb80905f6f750c20909ac267) | 依赖 | 更新图标包 | 维护 |
-| 88 | 12-13 | [1a28c9d0](https://github.com/QuantumNous/new-api/commit/1a28c9d07708a05d111640ee8ff3513cb00e2993) | 选配 | 百炼视频增加 happywan | 独立评估 |
+| 82 | 12-13 | [74e8edc8](https://github.com/QuantumNous/new-api/commit/74e8edc8dbeb991ee7f18a6c852df96311c80e7c) | 依赖 | 更新 Electron 的 cross-spawn | 维护（需按本站 Electron 锁文件独立验证桌面打包） |
+| 83 | 12-13 | [fc58d962](https://github.com/QuantumNous/new-api/commit/fc58d962e93f5510b589873e7bd515519f0aa24d) | 依赖 | 更新 Rsbuild React 插件 | 维护（需与本站 Rsbuild 版本共同升级验证） |
+| 84 | 12-13 | [9ae91353](https://github.com/QuantumNous/new-api/commit/9ae913537dd1b739702cc148ef27e3855d2042bd) | 依赖 | 更新 oxlint | 维护（保留仓库当前检查工具及规则） |
+| 85 | 12-13 | [782f63f6](https://github.com/QuantumNous/new-api/commit/782f63f6aeb0a8921c72d8e2dceabf268402cd13) | 依赖 | 更新 Node 类型 | 维护（跟随本站 Node 类型与 TypeScript 版本组合） |
+| 86 | 12-13 | [4a07196d](https://github.com/QuantumNous/new-api/commit/4a07196d74e838d910bad3de4e323300ac0955b5) | 依赖 | 更新表单解析器依赖 | 维护（需配合本站表单与校验库版本验证） |
+| 87 | 12-13 | [657fcd76](https://github.com/QuantumNous/new-api/commit/657fcd7636d48f1adb80905f6f750c20909ac267) | 依赖 | 更新图标包 | 维护（未更换本站图标依赖） |
+| 88 | 12-13 | [1a28c9d0](https://github.com/QuantumNous/new-api/commit/1a28c9d07708a05d111640ee8ff3513cb00e2993) | 选配 | 百炼视频增加 happywan | 可选功能（新增百炼视频模型需核对时长、计费和轮询能力） |
 | 89 | 12-13 | [8cbf6f6f](https://github.com/QuantumNous/new-api/commit/8cbf6f6f64348129c7e4f2de4f31af01ae8a9fbd) | 任务 | Vidu 结果与制品优先使用水印视频 | 已修复 |
-| 90 | 12-13 | [f165fba6](https://github.com/QuantumNous/new-api/commit/f165fba68efae4ba8e9dfcb0f904c5dd0e418eea) | 转发 | Chat 和 Responses 支持自定义工具双向转换 | 待核对 |
-| 91 | 12-13 | [464c5899](https://github.com/QuantumNous/new-api/commit/464c589982263194e1cd1a80d375861707abbc5c) | 计费 | 低额度通知按实际结算后的余额判断 | 待核对 |
+| 90 | 12-13 | [f165fba6](https://github.com/QuantumNous/new-api/commit/f165fba68efae4ba8e9dfcb0f904c5dd0e418eea) | 转发 | Chat 和 Responses 支持自定义工具双向转换 | 专项迁移（需保持自定义工具类型、参数、选择与历史调用的双向一致性） |
+| 91 | 12-13 | [464c5899](https://github.com/QuantumNous/new-api/commit/464c589982263194e1cd1a80d375861707abbc5c) | 计费 | 低额度通知按实际结算后的余额判断 | 后续优先（依赖结算后余额、并发去重、充值恢复与 Redis 故障处理） |
 | 92 | 12-13 | [abb94811](https://github.com/QuantumNous/new-api/commit/abb94811a6128699c556f08e9614557f77820f32) | 任务 | 声明豆包草稿对视频协议的依赖 | 已修复 |
 | 93 | 12-13 | [8a84f11a](https://github.com/QuantumNous/new-api/commit/8a84f11a2906e57c0412347c8b6ff3072ef23d1a) | 依赖 | 更新 Brotli 至 1.2.7 | 已修复 |
-| 94 | 12-13 | [4efdd213](https://github.com/QuantumNous/new-api/commit/4efdd213f195f871e15b2754c4efd0c6c812ab1e) | 依赖 | 更新 Go、Web 和 Electron 依赖并稳定 SQLite 测试 | 维护 |
+| 94 | 12-13 | [4efdd213](https://github.com/QuantumNous/new-api/commit/4efdd213f195f871e15b2754c4efd0c6c812ab1e) | 依赖 | 更新 Go、Web 和 Electron 依赖并稳定 SQLite 测试 | 维护（未整体升级三个项目的依赖，本次单独验证现有 SQLite 环境） |
 | 95 | 12-13 | [233c4de4](https://github.com/QuantumNous/new-api/commit/233c4de4ac0ebba83b2092c1558fd6270f5cc824) | 界面 | 俄语和越南语区分时间与耗时 | 已修复 |
-| 96 | 12-13 | [a99e6f9d](https://github.com/QuantumNous/new-api/commit/a99e6f9df903aeb56102285daf7f6843028a1c9f) | 界面 | 修复渠道、用户分组和供应商筛选名误译，标题提到 image，实际调整筛选展示 | 已适配（渠道分组已有保护，供应商沿用相同选项，用户页无此筛选器） |
+| 96 | 12-13 | [a99e6f9d](https://github.com/QuantumNous/new-api/commit/a99e6f9df903aeb56102285daf7f6843028a1c9f) | 界面 | 保留渠道、用户分组与供应商筛选的原始名称，避免误译 | 已适配（渠道分组已有保护，供应商名称保留原文，本站用户页无此筛选器） |
 | 97 | 12-13 | [eb34206a](https://github.com/QuantumNous/new-api/commit/eb34206a16231ab7ba2ad86c1f9390fd446b0ead) | 界面 | 保留价格同步分页并说明控制台选项 | 部分修复（价格同步保留页码和每页行数，未更改计费编辑器与控制台布局） |
-| 98 | 12-13 | [d05ada25](https://github.com/QuantumNous/new-api/commit/d05ada256055c95403791fd32c3916fba6cfd6e8) | 选配 | 渠道可选择无输出失败免扣费 | 独立评估 |
+| 98 | 12-13 | [d05ada25](https://github.com/QuantumNous/new-api/commit/d05ada256055c95403791fd32c3916fba6cfd6e8) | 选配 | 渠道可选择无输出失败免扣费 | 可选功能（涉及失败收费规则，须与第 101、145 项统一交付判定，保持现有收费配置） |
 | 99 | 12-13 | [db1ea6e9](https://github.com/QuantumNous/new-api/commit/db1ea6e9681286687f7ae7956c616fdb4ccbb9d7) | 日志 | 本人用量、RPM 和 TPM 按用户 ID 统计 | 已修复 |
-| 100 | 12-13 | [2802c7a9](https://github.com/QuantumNous/new-api/commit/2802c7a9e924d09c6fe3d2551d6ec6f6f8b45ba1) | 运维 | 对外错误与存储诊断隐藏网络细节 | 待核对 |
-| 101 | 12-13 | [f895c2e7](https://github.com/QuantumNous/new-api/commit/f895c2e77b98c7f59f2016d9a478a37183cdd03c) | 转发 | Claude 和 Bedrock 按实际送达输出判断重试与结算 | 待核对 |
-| 102 | 12-13 | [1e7d0932](https://github.com/QuantumNous/new-api/commit/1e7d0932f4406ec169a805eb2d8ca2f8201eb4ff) | 账号 | 统一账户邮件的发送条件和外部响应 | 独立评估 |
-| 103 | 12-13 | [75bc8dcf](https://github.com/QuantumNous/new-api/commit/75bc8dcf80e506f6b10667a4729bac5037f32a70) | 选配 | AstrLink 导入供应商入口 | 独立评估 |
-| 104 | 12-14 | [65e80c79](https://github.com/QuantumNous/new-api/commit/65e80c796ab47c42e0e37a27fddf6bf21c6f6b11) | 异构 | 更新渠道免扣费开关的界面测试 | 不适用 |
+| 100 | 12-13 | [2802c7a9](https://github.com/QuantumNous/new-api/commit/2802c7a9e924d09c6fe3d2551d6ec6f6f8b45ba1) | 运维 | 对外错误与存储诊断隐藏网络细节 | 后续优先（与第 79 项一起核对网络错误的外部响应和内部存储范围） |
+| 101 | 12-13 | [f895c2e7](https://github.com/QuantumNous/new-api/commit/f895c2e77b98c7f59f2016d9a478a37183cdd03c) | 转发 | Claude 和 Bedrock 按实际送达输出判断重试与结算 | 后续优先（Claude 和 Bedrock 必须按真实交付结果同步判断重试、预扣、退款与最终日志） |
+| 102 | 12-13 | [1e7d0932](https://github.com/QuantumNous/new-api/commit/1e7d0932f4406ec169a805eb2d8ca2f8201eb4ff) | 账号 | 统一账户邮件的发送条件和外部响应 | 后续优先（需覆盖注册、绑定、找回、邮件投递失败及一致的外部响应） |
+| 103 | 12-13 | [75bc8dcf](https://github.com/QuantumNous/new-api/commit/75bc8dcf80e506f6b10667a4729bac5037f32a70) | 选配 | AstrLink 导入供应商入口 | 可选功能（外部工具配置导出需要单独定义数据范围与用户确认） |
+| 104 | 12-14 | [65e80c79](https://github.com/QuantumNous/new-api/commit/65e80c796ab47c42e0e37a27fddf6bf21c6f6b11) | 异构 | 更新渠道免扣费开关的界面测试 | 不适用（未新增第 98 项对应的渠道开关） |
 | 105 | 12-17 | [1ed50703](https://github.com/QuantumNous/new-api/commit/1ed5070315b912e9902e66b4725cefac08ec6dbc) | 任务 | 修复豆包单张参考图和百炼图片模型映射 | 部分修复（豆包单图。本站百炼插件仅提供视频，没有上游图片任务映射入口） |
-| 106 | 12-17 | [f45ab1c2](https://github.com/QuantumNous/new-api/commit/f45ab1c2d5ffbf3f7a8ef732a5287767eabef2c2) | 插件 | 任务插件批量查询收集未命中项并支持自定义错误 | 独立评估 |
-| 107 | 12-17 | [dcd91be6](https://github.com/QuantumNous/new-api/commit/dcd91be658dfee3f6c933155c9cd56b668698b58) | 转发 | Chat 转 Responses 接受扁平自定义工具和工具选择 | 待核对 |
-| 108 | 12-17 | [01432535](https://github.com/QuantumNous/new-api/commit/0143253591179419b6a1a374ee8e350018dd6c66) | 插件 | 插件并发、挂起和空闲池上限可配置 | 独立评估 |
+| 106 | 12-17 | [f45ab1c2](https://github.com/QuantumNous/new-api/commit/f45ab1c2d5ffbf3f7a8ef732a5287767eabef2c2) | 插件 | 任务插件批量查询收集未命中项并支持自定义错误 | 专项迁移（需对照本站任务租约、未命中项和重试条件定义批量查询契约） |
+| 107 | 12-17 | [dcd91be6](https://github.com/QuantumNous/new-api/commit/dcd91be658dfee3f6c933155c9cd56b668698b58) | 转发 | Chat 转 Responses 接受扁平自定义工具和工具选择 | 专项迁移（依赖第 90 项的工具编解码规则，需覆盖扁平与嵌套输入） |
+| 108 | 12-17 | [01432535](https://github.com/QuantumNous/new-api/commit/0143253591179419b6a1a374ee8e350018dd6c66) | 插件 | 插件并发、挂起和空闲池上限可配置 | 专项迁移（本站使用 Sobek，需先验证实例池、取消和排队总量，再决定是否开放配置） |
 
 ### main 未发版（55 项）
 
 | 序号 | 日期 | 上游提交 | 类别 | 上游变更 | 本站处理 |
 | ---: | --- | --- | --- | --- | --- |
 | 109 | 12-19 | [bd900c86](https://github.com/QuantumNous/new-api/commit/bd900c868ca578dbb1316288233fa86cacea929d) | 选配 | Gemini Helium 思考等级 | 已修复 |
-| 110 | 12-21 | [712452ff](https://github.com/QuantumNous/new-api/commit/712452ffe007248016bf678228210b73af3f1204) | 转发 | 兼容常用 Base64 变体并将无效媒体输入返回 400 | 待核对 |
-| 111 | 12-22 | [a301bc17](https://github.com/QuantumNous/new-api/commit/a301bc17decaecce6a2277b7c9a2f793849d5ee0) | 插件 | 百炼语音转写与字段时长限制 | 独立评估 |
+| 110 | 12-21 | [712452ff](https://github.com/QuantumNous/new-api/commit/712452ffe007248016bf678228210b73af3f1204) | 转发 | 兼容常用 Base64 变体并将无效媒体输入返回 400 | 专项迁移（涉及本地媒体读取、错误归因、大小限制及第 124、126 项，保留已验证的本地错误排除规则） |
+| 111 | 12-22 | [a301bc17](https://github.com/QuantumNous/new-api/commit/a301bc17decaecce6a2277b7c9a2f793849d5ee0) | 插件 | 百炼语音转写与字段时长限制 | 可选功能（须核对语音转写的文件与时长上限、预扣和实际用量） |
 | 112 | 12-22 | [74c0c729](https://github.com/QuantumNous/new-api/commit/74c0c729fb9bd1998ea554d4f953ade3fac6b363) | 任务 | 更新 Vidu 并补水印用例 | 已修复 |
-| 113 | 12-22 | [820c4e6b](https://github.com/QuantumNous/new-api/commit/820c4e6bca6cf0418627a114f1bf3b268f71d1b0) | 维护 | 发布前核对插件市场同步 | 维护 |
+| 113 | 12-22 | [820c4e6b](https://github.com/QuantumNous/new-api/commit/820c4e6bca6cf0418627a114f1bf3b268f71d1b0) | 维护 | 发布前核对插件市场同步 | 维护（本站无对应市场同步发布流程） |
 | 114 | 12-22 | [caedc72f](https://github.com/QuantumNous/new-api/commit/caedc72f93b9e2f1fd711b211d8c9215d8ad519d) | 计费 | 订阅额度退款与预扣记录同事务提交 | 已修复 |
-| 115 | 12-22 | [0fb8bc03](https://github.com/QuantumNous/new-api/commit/0fb8bc0336a1b4cf98d40c590344d311e7daffd1) | 异构 | Linux amd64 无 AVX 构建兼容性修复 | 不适用 |
-| 116 | 12-22 | [ecb04dee](https://github.com/QuantumNous/new-api/commit/ecb04deef2f03522ab460b5032e616d54710f916) | 计费 | 直接写库时资金与令牌差额共同结算 | 部分修复（实时语音按次价格） |
+| 115 | 12-22 | [0fb8bc03](https://github.com/QuantumNous/new-api/commit/0fb8bc0336a1b4cf98d40c590344d311e7daffd1) | 维护 | Linux amd64 发布构建关闭 CGO 并在无 AVX 环境验证启动 | 维护（本站 Linux amd64 已关闭 CGO，本次未变更发布流水线，也未用无 AVX 环境实测） |
+| 116 | 12-22 | [ecb04dee](https://github.com/QuantumNous/new-api/commit/ecb04deef2f03522ab460b5032e616d54710f916) | 计费 | 直接写库时资金与令牌差额共同结算 | 部分修复（已传入实时语音按次单价。钱包、订阅与令牌的联合提交仍需覆盖直写、批量模式和缓存失败） |
 | 117 | 12-22 | [e1f6cc41](https://github.com/QuantumNous/new-api/commit/e1f6cc414f2c70d138d646f9028116e491ada1d9) | 渠道 | 重建渠道缓存时补齐缺失分组映射 | 已修复 |
-| 118 | 12-22 | [7ff301fb](https://github.com/QuantumNous/new-api/commit/7ff301fbe98042020ad0b8b62dee51c45b5eed38) | 账号 | 绑定与登录共用一次性验证码逻辑 | 独立评估 |
-| 119 | 12-22 | [81ccb574](https://github.com/QuantumNous/new-api/commit/81ccb574d0a4b2f2402e8a901564a855d1328d0d) | 计费 | Gemini 原生按最终生成的图像数量结算 | 待核对 |
-| 120 | 12-22 | [69b6fd00](https://github.com/QuantumNous/new-api/commit/69b6fd004ef6e0c797f743c9f1bd46fd31763fa1) | 渠道 | 按管理权限返回渠道配置并隐藏短密钥 | 待核对 |
-| 121 | 12-23 | [fe1d2e19](https://github.com/QuantumNous/new-api/commit/fe1d2e19c1148e2d03d8e1f8855935895a770b56) | 计费 | Gemini 断流时保留已预留图片费用 | 待核对 |
+| 118 | 12-22 | [7ff301fb](https://github.com/QuantumNous/new-api/commit/7ff301fbe98042020ad0b8b62dee51c45b5eed38) | 账号 | 绑定与登录共用一次性验证码逻辑 | 后续优先（需统一验证绑定与登录场景隔离、有效期和并发消费） |
+| 119 | 12-22 | [81ccb574](https://github.com/QuantumNous/new-api/commit/81ccb574d0a4b2f2402e8a901564a855d1328d0d) | 计费 | Gemini 原生按最终生成的图像数量结算 | 专项迁移（需与第 121、140 项一起核对生成数量、交付结果、上限和预留差额） |
+| 120 | 12-22 | [69b6fd00](https://github.com/QuantumNous/new-api/commit/69b6fd004ef6e0c797f743c9f1bd46fd31763fa1) | 渠道 | 按管理权限返回渠道配置并隐藏短密钥 | 后续优先（本站区分管理、操作与敏感写入权限，需覆盖列表、详情、多密钥以及保存回填） |
+| 121 | 12-23 | [fe1d2e19](https://github.com/QuantumNous/new-api/commit/fe1d2e19c1148e2d03d8e1f8855935895a770b56) | 计费 | Gemini 断流时保留已预留图片费用 | 专项迁移（断流保留预扣会改变实际收费，需区分已交付、无输出与用量缺失） |
 | 122 | 12-23 | [eacc5ef5](https://github.com/QuantumNous/new-api/commit/eacc5ef508b531382dd467b252e5d58c45b81007) | 计费 | 音频按次计价传入实际模型价格 | 已修复 |
-| 123 | 12-23 | [cfa2d8fc](https://github.com/QuantumNous/new-api/commit/cfa2d8fc33430fc14babd5072d5d2e871ace283c) | 支付 | 各渠道充值入账统一计算，修复 Creem 金额换算 | 独立评估 |
-| 124 | 12-23 | [48b80d5d](https://github.com/QuantumNous/new-api/commit/48b80d5d8f5b2e35078aeed47ab73275863b48d0) | 转发 | 非透传 Gemini 规范化内联 Base64 | 待核对 |
-| 125 | 12-23 | [850ada42](https://github.com/QuantumNous/new-api/commit/850ada42c0aca2285a00153a76ee152a87c2affc) | 计费 | 钱包直接预扣按数据库余额判断并处理缓存竞态 | 待核对 |
-| 126 | 12-23 | [8ee27c64](https://github.com/QuantumNous/new-api/commit/8ee27c64a8dcabe08f591b20249bdb7ad4874130) | 插件 | 插件内联媒体规范化及实例级读取限制 | 独立评估 |
-| 127 | 12-23 | [8f7a9d3f](https://github.com/QuantumNous/new-api/commit/8f7a9d3f3ad32af906f6359849ffb1b58926e509) | 运维 | 退出前写回待处理批量账务变更 | 待核对 |
-| 128 | 12-23 | [ad1988f7](https://github.com/QuantumNous/new-api/commit/ad1988f70283bc7893d3d69147a789177ac8a55a) | 支付 | Stripe 已支付订单可重试履约并防重复入账 | 独立评估 |
+| 123 | 12-23 | [cfa2d8fc](https://github.com/QuantumNous/new-api/commit/cfa2d8fc33430fc14babd5072d5d2e871ace283c) | 支付 | 各渠道充值入账统一计算，修复 Creem 金额换算 | 后续优先（需同时核对 Creem 订单金额、币种精度、回调与实际入账，避免历史订单被重复换算） |
+| 124 | 12-23 | [48b80d5d](https://github.com/QuantumNous/new-api/commit/48b80d5d8f5b2e35078aeed47ab73275863b48d0) | 转发 | 非透传 Gemini 规范化内联 Base64 | 专项迁移（需与第 110 项共用解码规则，保证透传请求的原始字节保持不变） |
+| 125 | 12-23 | [850ada42](https://github.com/QuantumNous/new-api/commit/850ada42c0aca2285a00153a76ee152a87c2affc) | 计费 | 钱包直接预扣按数据库余额判断并处理缓存竞态 | 后续优先（需在直写和批量模式下分别验证并发预扣、缓存过期及数据库拒绝后的余额） |
+| 126 | 12-23 | [8ee27c64](https://github.com/QuantumNous/new-api/commit/8ee27c64a8dcabe08f591b20249bdb7ad4874130) | 插件 | 插件内联媒体规范化及实例级读取限制 | 专项迁移（媒体规范化需与 Sobek 的实例读限额、任务输入和回收机制一起验证） |
+| 127 | 12-23 | [8f7a9d3f](https://github.com/QuantumNous/new-api/commit/8f7a9d3f3ad32af906f6359849ffb1b58926e509) | 运维 | 退出前写回待处理批量账务变更 | 后续优先（需与第 143、146 项共同验证写回顺序和超时，延长容器停机时间不能保证账务已写回） |
+| 128 | 12-23 | [ad1988f7](https://github.com/QuantumNous/new-api/commit/ad1988f70283bc7893d3d69147a789177ac8a55a) | 支付 | Stripe 已支付订单可重试履约并防重复入账 | 后续优先（Stripe 需联测已付款未履约、重复回调、人工补单与订阅开通） |
 | 129 | 12-23 | [9e6e9e77](https://github.com/QuantumNous/new-api/commit/9e6e9e77ea40a2e61a12aab0e96ebd460d3a73cc) | 选配 | Claude Opus 和 Sonnet 5.6 思考能力 | 已适配（Opus 与 Sonnet 5.6 默认强度、禁用回退及跨协议转换。本站 DTO 无 block_binding） |
-| 130 | 12-23 | [96fbc6bb](https://github.com/QuantumNous/new-api/commit/96fbc6bb1aac76bfc5677e59088afd33668bdbf8) | 插件 | 请求插件共享模型匹配并支持正则 | 独立评估 |
+| 130 | 12-23 | [96fbc6bb](https://github.com/QuantumNous/new-api/commit/96fbc6bb1aac76bfc5677e59088afd33668bdbf8) | 插件 | 请求插件共享模型匹配并支持正则 | 不适用（本站没有上游请求插件匹配器，现有渠道正则逻辑保留） |
 | 131 | 12-23 | [7a6baa0c](https://github.com/QuantumNous/new-api/commit/7a6baa0cba5becf8c76ab0352ee3ade0086570d0) | 界面 | 用户抽屉的订阅表格保持宽度 | 已修复 |
-| 132 | 12-23 | [1e4ca0b2](https://github.com/QuantumNous/new-api/commit/1e4ca0b24e2972a2c53047923d12b58dcc2c0563) | 维护 | 登录流程过期测试使用保留期常量 | 维护 |
+| 132 | 12-23 | [1e4ca0b2](https://github.com/QuantumNous/new-api/commit/1e4ca0b24e2972a2c53047923d12b58dcc2c0563) | 维护 | 登录流程过期测试使用保留期常量 | 维护（仅调整上游登录流程的测试样本时间） |
 | 133 | 12-23 | [159636f1](https://github.com/QuantumNous/new-api/commit/159636f1da5191f1ee8e2fea1f051d1557097555) | 任务 | Google Veo 使用 sampleCount 传视频数量 | 已修复 |
 | 134 | 12-23 | [e45011db](https://github.com/QuantumNous/new-api/commit/e45011db171a61ca6e83926cb47c88f86016d36f) | 选配 | 令牌分组允许恢复为跟随用户分组 | 已修复 |
-| 135 | 12-23 | [73d610e3](https://github.com/QuantumNous/new-api/commit/73d610e319117529c33c7f3c751cb878591183b3) | 支付 | 保留结账与手工履约的精确充值数量 | 独立评估 |
-| 136 | 12-23 | [ba83a025](https://github.com/QuantumNous/new-api/commit/ba83a025c253a3d213ff355591094857a140983d) | 支付 | Stripe 结账使用实际折扣与数量 | 独立评估 |
+| 135 | 12-23 | [73d610e3](https://github.com/QuantumNous/new-api/commit/73d610e319117529c33c7f3c751cb878591183b3) | 支付 | 保留结账与手工履约的精确充值数量 | 后续优先（需验证旧订单数量、折扣后金额和人工履约与自动入账一致） |
+| 136 | 12-23 | [ba83a025](https://github.com/QuantumNous/new-api/commit/ba83a025c253a3d213ff355591094857a140983d) | 支付 | Stripe 结账使用实际折扣与数量 | 后续优先（与第 135 项联测 Stripe 报价、创建会话和入账使用的金额） |
 | 137 | 12-23 | [eeed74f5](https://github.com/QuantumNous/new-api/commit/eeed74f5f06ab150c11d6b69f034a904b857b692) | 运维 | Compose 增加三分钟优雅停机期 | 已修复 |
-| 138 | 12-23 | [e608ed09](https://github.com/QuantumNous/new-api/commit/e608ed091293e2a3871a91fafc05de06fe127527) | 支付 | Pancake 查询订单暂时失败时触发回调重试 | 独立评估 |
-| 139 | 12-23 | [97eef98d](https://github.com/QuantumNous/new-api/commit/97eef98d8faba96203a11c0f8ac6be4bb1ac5c51) | 计费 | Responses 按工具用量统计搜索次数 | 待核对 |
-| 140 | 12-23 | [b373c5fe](https://github.com/QuantumNous/new-api/commit/b373c5feed4867f920b82c325d2a5cbe8bea603e) | 计费 | Imagen 和即梦按交付图片数结算 | 待核对 |
-| 141 | 12-24 | [bce0802e](https://github.com/QuantumNous/new-api/commit/bce0802e6b02de1c062065ae7a0284d184977898) | 计费 | 统一 Responses JSON 和 SSE 搜索计数 | 待核对 |
-| 142 | 12-24 | [11976406](https://github.com/QuantumNous/new-api/commit/11976406b1851d6738819a501d01deb458555499) | 支付 | 统一多种支付提供方的报价和下单金额 | 独立评估 |
-| 143 | 12-24 | [3ed5604e](https://github.com/QuantumNous/new-api/commit/3ed5604e31c6f1275f904b11a0fb4f4cf76a9024) | 运维 | 隔离批量写入失败并在关闭前写回 | 待核对 |
-| 144 | 12-24 | [bd43861a](https://github.com/QuantumNous/new-api/commit/bd43861af9771240c5a09d288f9306a276a152d5) | 选配 | 新增 OpenCode 渠道 | 独立评估 |
-| 145 | 12-24 | [d59561fd](https://github.com/QuantumNous/new-api/commit/d59561fd6c62ca09f014fd2ac44639be5fe28762) | 计费 | 结合上游用量与输出结果结算失败请求 | 待核对 |
-| 146 | 12-25 | [cf85b18b](https://github.com/QuantumNous/new-api/commit/cf85b18b46a8a1316c51649bc331fa8ec76d8700) | 运维 | 限制看板关闭等待时间并取消未完成写入 | 待核对 |
+| 138 | 12-23 | [e608ed09](https://github.com/QuantumNous/new-api/commit/e608ed091293e2a3871a91fafc05de06fe127527) | 支付 | Pancake 查询订单暂时失败时触发回调重试 | 后续优先（需用 Pancake 回调样本区分临时查询失败、永久失败与已完成订单） |
+| 139 | 12-23 | [97eef98d](https://github.com/QuantumNous/new-api/commit/97eef98d8faba96203a11c0f8ac6be4bb1ac5c51) | 计费 | Responses 按工具用量统计搜索次数 | 专项迁移（本站无上游的供应商用量覆盖接口，需同时实现有效零值、计数上界和动作筛选） |
+| 140 | 12-23 | [b373c5fe](https://github.com/QuantumNous/new-api/commit/b373c5feed4867f920b82c325d2a5cbe8bea603e) | 计费 | Imagen 和即梦按交付图片数结算 | 专项迁移（需核对 Imagen、即梦部分成功与重复图片的判定，避免仅改变结算一侧） |
+| 141 | 12-24 | [bce0802e](https://github.com/QuantumNous/new-api/commit/bce0802e6b02de1c062065ae7a0284d184977898) | 计费 | 统一 Responses JSON 和 SSE 搜索计数 | 专项迁移（依赖第 139 项，需验证 JSON 和 SSE 终帧相同，区分 Azure 与其他提供商） |
+| 142 | 12-24 | [11976406](https://github.com/QuantumNous/new-api/commit/11976406b1851d6738819a501d01deb458555499) | 支付 | 统一多种支付提供方的报价和下单金额 | 后续优先（需分支付提供方验证报价、折扣、最低金额、支付币种、回调和对账） |
+| 143 | 12-24 | [3ed5604e](https://github.com/QuantumNous/new-api/commit/3ed5604e31c6f1275f904b11a0fb4f4cf76a9024) | 运维 | 隔离批量写入失败并在关闭前写回 | 后续优先（批次部分失败时要区分已提交与未提交的增量，覆盖重试与退出并发） |
+| 144 | 12-24 | [bd43861a](https://github.com/QuantumNous/new-api/commit/bd43861af9771240c5a09d288f9306a276a152d5) | 选配 | 新增 OpenCode 渠道 | 可选功能（新渠道需独立接入端点、请求转换、模型发现和计价规则） |
+| 145 | 12-24 | [d59561fd](https://github.com/QuantumNous/new-api/commit/d59561fd6c62ca09f014fd2ac44639be5fe28762) | 计费 | 结合上游用量与输出结果结算失败请求 | 专项迁移（需先明确失败但有用量或已交付时如何结算，保持本站当前退款策略） |
+| 146 | 12-25 | [cf85b18b](https://github.com/QuantumNous/new-api/commit/cf85b18b46a8a1316c51649bc331fa8ec76d8700) | 运维 | 限制看板关闭等待时间并取消未完成写入 | 后续优先（看板写入与账务共用退出阶段，需验证超时后取消和数据库关闭先后顺序） |
 | 147 | 12-25 | [370cdc90](https://github.com/QuantumNous/new-api/commit/370cdc90939cbd6b2e4d30fd525c33a4abb0cba5) | 转发 | OpenAI 转 Claude 流只发一次 message_start | 已修复 |
-| 148 | 12-25 | [26f9a1c8](https://github.com/QuantumNous/new-api/commit/26f9a1c801bee66defd49d7085f7bb24003088f1) | 异构 | 升级 moejs 和 moego 到新预览版 | 不适用 |
-| 149 | 12-25 | [4ad62ad8](https://github.com/QuantumNous/new-api/commit/4ad62ad84f00b8cefd7634b31d5367b698616291) | 转发 | 修复 Chat 转 Messages 流事件和历史工具调用 | 待核对 |
-| 150 | 12-25 | [faad5a13](https://github.com/QuantumNous/new-api/commit/faad5a136a8d7a7dbc425486b8252326f62d52d2) | 转发 | Responses 流正确传播上游错误 | 待核对 |
+| 148 | 12-25 | [26f9a1c8](https://github.com/QuantumNous/new-api/commit/26f9a1c801bee66defd49d7085f7bb24003088f1) | 异构 | 升级 moejs 和 moego 到新预览版 | 不适用（本站未依赖 moejs 和 moego） |
+| 149 | 12-25 | [4ad62ad8](https://github.com/QuantumNous/new-api/commit/4ad62ad84f00b8cefd7634b31d5367b698616291) | 转发 | 修复 Chat 转 Messages 流事件和历史工具调用 | 专项迁移（第 147 项已解决起始事件，历史工具调用、多内容块和多跳转换需另测） |
+| 150 | 12-25 | [faad5a13](https://github.com/QuantumNous/new-api/commit/faad5a136a8d7a7dbc425486b8252326f62d52d2) | 转发 | Responses 流正确传播上游错误 | 后续优先（错误终帧需同步处理客户端已见内容、重试和结算，避免把部分输出当作成功） |
 | 151 | 12-25 | [dea1ad31](https://github.com/QuantumNous/new-api/commit/dea1ad3149ca7293d65166fe16627d4d20762059) | 转发 | Responses 推理内容避免重复写入 Chat 正文 | 已修复 |
-| 152 | 12-25 | [9cf7a50d](https://github.com/QuantumNous/new-api/commit/9cf7a50d0db5fb53acb5bd87df279ebe0ba239b5) | 转发 | 补齐 Responses 缓冲终帧的正文与工具调用 | 待核对 |
-| 153 | 12-25 | [2f085577](https://github.com/QuantumNous/new-api/commit/2f085577c1ce238fc66c837964a69154418e0e8f) | 转发 | 保留 Claude 多段思考并在明确结束时补停止原因 | 待核对 |
-| 154 | 12-25 | [6190ceaf](https://github.com/QuantumNous/new-api/commit/6190ceaf7a416f2cec75080843810af9d0e629f8) | 转发 | 限制 OpenRouter 上的 Claude 缓存标记 | 待核对 |
+| 152 | 12-25 | [9cf7a50d](https://github.com/QuantumNous/new-api/commit/9cf7a50d0db5fb53acb5bd87df279ebe0ba239b5) | 转发 | 补齐 Responses 缓冲终帧的正文与工具调用 | 专项迁移（需要区分增量、缓存尾帧与完整输出，补发正文和工具时必须去重） |
+| 153 | 12-25 | [2f085577](https://github.com/QuantumNous/new-api/commit/2f085577c1ce238fc66c837964a69154418e0e8f) | 转发 | 保留 Claude 多段思考并在明确结束时补停止原因 | 专项迁移（需保留多段思考的顺序，在明确结束时补齐停止原因，断流不能伪造成功） |
+| 154 | 12-25 | [6190ceaf](https://github.com/QuantumNous/new-api/commit/6190ceaf7a416f2cec75080843810af9d0e629f8) | 转发 | 限制 OpenRouter 上的 Claude 缓存标记 | 专项迁移（需按 OpenRouter 实际目标模型过滤缓存标记，配合第 158 项） |
 | 155 | 12-25 | [7c2758ea](https://github.com/QuantumNous/new-api/commit/7c2758eadae0e335c3aa88d21e9cdff81a80393e) | 转发 | 修正 Responses 转 Chat 的 JSON Schema 层级 | 已修复 |
-| 156 | 12-25 | [9f90e336](https://github.com/QuantumNous/new-api/commit/9f90e336892c37fa7b7db89b0f1fdad48eb3a207) | 维护 | 跳过不相关前端检查并行分片测试 | 维护 |
-| 157 | 12-26 | [39be81d5](https://github.com/QuantumNous/new-api/commit/39be81d536131002a69e21e3aba77058f9eaa34a) | 转发 | 校验 Claude 工具结束并保留 Responses 流结果 | 待核对 |
-| 158 | 12-26 | [d95323c2](https://github.com/QuantumNous/new-api/commit/d95323c269f022b0a9c054d28b8560ac601783b4) | 转发 | OpenRouter Chat 保留 Messages 缓存提示 | 待核对 |
-| 159 | 12-26 | [6dc37c48](https://github.com/QuantumNous/new-api/commit/6dc37c4824eac38c146e287104517a61d866a8a5) | 转发 | OpenAI Chat 转换保留 Claude 缓存控制 | 待核对 |
-| 160 | 12-26 | [d95c0565](https://github.com/QuantumNous/new-api/commit/d95c05659af6cd1e4d568bc73cccc5dbe80a85f3) | 转发 | 跨 OpenAI 协议保留缓存控制 | 待核对 |
-| 161 | 12-26 | [78a63db1](https://github.com/QuantumNous/new-api/commit/78a63db1d35e0cbd31213652ad813648042a7f81) | 转发 | Responses 显式缓存边界映射到原生 Claude | 待核对 |
-| 162 | 12-26 | [b0bd33ed](https://github.com/QuantumNous/new-api/commit/b0bd33edb82056855be8c22e3ff70795498cbc51) | 转发 | Messages 缓存边界映射到支持的 OpenAI 端点 | 待核对 |
-| 163 | 12-26 | [6a39352e](https://github.com/QuantumNous/new-api/commit/6a39352e3877376fc2b833503d34a0217c18b3e4) | 选配 | 从 Claude 会话派生 OpenAI 提示缓存键，可选启用 | 独立评估 |
+| 156 | 12-25 | [9f90e336](https://github.com/QuantumNous/new-api/commit/9f90e336892c37fa7b7db89b0f1fdad48eb3a207) | 维护 | 跳过不相关前端检查并行分片测试 | 维护（未改变本站 CI 的触发条件和分片策略） |
+| 157 | 12-26 | [39be81d5](https://github.com/QuantumNous/new-api/commit/39be81d536131002a69e21e3aba77058f9eaa34a) | 转发 | 校验 Claude 工具结束并保留 Responses 流结果 | 专项迁移（需对齐 Claude 工具结束、Responses 结果、WebSocket 和 HTTP 终态） |
+| 158 | 12-26 | [d95323c2](https://github.com/QuantumNous/new-api/commit/d95323c269f022b0a9c054d28b8560ac601783b4) | 转发 | OpenRouter Chat 保留 Messages 缓存提示 | 专项迁移（需与第 154 项一起区分 OpenRouter 的模型能力与显式缓存提示） |
+| 159 | 12-26 | [6dc37c48](https://github.com/QuantumNous/new-api/commit/6dc37c4824eac38c146e287104517a61d866a8a5) | 转发 | OpenAI Chat 转换保留 Claude 缓存控制 | 专项迁移（需先明确本站 DTO 的缓存字段与供应商允许的位置） |
+| 160 | 12-26 | [d95c0565](https://github.com/QuantumNous/new-api/commit/d95c05659af6cd1e4d568bc73cccc5dbe80a85f3) | 转发 | 跨 OpenAI 协议保留缓存控制 | 专项迁移（依赖第 159 项，需验证多次协议转换后缓存边界数量与顺序） |
+| 161 | 12-26 | [78a63db1](https://github.com/QuantumNous/new-api/commit/78a63db1d35e0cbd31213652ad813648042a7f81) | 转发 | Responses 显式缓存边界映射到原生 Claude | 专项迁移（映射到原生 Claude 时需校验允许的位置、数量、时长与降级处理） |
+| 162 | 12-26 | [b0bd33ed](https://github.com/QuantumNous/new-api/commit/b0bd33edb82056855be8c22e3ff70795498cbc51) | 转发 | Messages 缓存边界映射到支持的 OpenAI 端点 | 专项迁移（需按 OpenAI 端点能力决定映射并保留不支持时的原请求语义） |
+| 163 | 12-26 | [6a39352e](https://github.com/QuantumNous/new-api/commit/6a39352e3877376fc2b833503d34a0217c18b3e4) | 选配 | 从 Claude 会话派生 OpenAI 提示缓存键，可选启用 | 可选功能（从会话派生提示缓存键会改变跨请求关联，未启用，需独立验证用户与渠道隔离） |
+
+## 验证记录
+
+2026-12-26 使用 Go 1.26.6、Bun 1.3.14，核对至本站 `263ad890`。验证使用本地 HTTP 测试服务和隔离数据库，未发起商业上游付费请求、真实支付、发布或线上部署。没有新增数据库表、字段、索引或迁移。
+
+### 数据库验证
+
+| 数据库与版本 | 实测范围 | 结果 |
+| --- | --- | --- |
+| SQLite 3.50.4 | 模型可见范围、未完成任务、渠道标签和分组缓存、错误归因与密钥健康、按次计价、订阅退款和补扣、统计同库与分库 | 通过 |
+| MySQL 8.2.0 | 与 SQLite 相同的定向用例，使用独立 MySQL 实例 | 通过 |
+| PostgreSQL 15.19 | 与 SQLite 相同的定向用例，使用独立 PostgreSQL 实例 | 通过 |
+| ClickHouse 24.8.14.39 | SQLite 主库配独立 ClickHouse 日志库，核对管理员成本汇总与本人统计 | 通过 |
+
+控制器四组用例各跑三种主库。计费套件在三库验证音频、实时语音、订阅上限、重复退款与失败回滚。统计测试包含三种同库、三种同引擎分库及一种独立 ClickHouse 日志库，共七种组合。统计用例验证筛选条件、零成本和未知成本、账号改名及外部身份参数不能改变本人统计范围。未对未移植项目进行数据库兼容性承诺。
+
+在仓库根目录使用独立测试实例串行执行以下命令。通过环境变量提供专用空库的连接参数，隔离测试需能创建和清理测试库。不要使用生产库。缺少外部数据库变量会导致部分用例跳过或回退，因此先检查变量。
+
+```bash
+set -e
+: "${TEST_MYSQL_DSN:?}" "${TEST_POSTGRES_DSN:?}" "${TEST_CLICKHOUSE_DSN:?}"
+go test ./controller -run 'Test(ModelSquareGroupVisibility|UnfinishedTaskQueriesDatabaseMatrix|ChannelTagAndCacheDatabaseMatrix|ChannelErrorHealthDatabaseMatrix)' -count=1 -v
+
+export TEST_FIXED_MYSQL_DSN="$TEST_MYSQL_DSN"
+export TEST_FIXED_POSTGRES_DSN="$TEST_POSTGRES_DSN"
+go test ./service -run 'TestFixedPriceBillingDatabaseMatrix|TestRecalculate_.*Subscription|TestRefundTaskQuota_Subscription' -count=1 -timeout=120s -v
+
+work=$(mktemp -d)
+trap 'rm -f "$work/testcontroller" && rmdir "$work"' EXIT
+go test -c -o "$work/testcontroller" ./controller
+(
+  cd controller
+  for dialect in sqlite mysql postgres
+  do
+    for mode in 0 1
+    do
+      TEST_MANAGE_USER_DIALECT="$dialect" TEST_MANAGE_USER_SEPARATE_LOG_DB="$mode" TEST_MANAGE_USER_CLICKHOUSE=0 \
+        "$work/testcontroller" -test.run '^TestAdminUpstreamCostStats$' -test.v
+    done
+  done
+  TEST_MANAGE_USER_DIALECT=sqlite TEST_MANAGE_USER_SEPARATE_LOG_DB=0 TEST_MANAGE_USER_CLICKHOUSE=1 \
+    "$work/testcontroller" -test.run '^TestAdminUpstreamCostStats$' -test.v
+)
+```
+
+### 构建与回归
+
+在不带上述数据库变量的独立终端中执行全量测试。前端需要已安装依赖，主程序编译会嵌入前端构建产物。
+
+```bash
+set -e
+(
+  cd web
+  files=$(git diff --name-only --relative 6bc290fe..263ad890 -- src | grep -E '\.tsx?$')
+  bunx oxlint $files
+  bunx oxfmt --check $files
+  bun run typecheck
+  bun run test --maxWorkers=3
+  bun run build
+)
+go mod verify
+go test -p 1 ./... -count=1
+work=$(mktemp -d)
+trap 'rm -f "$work/gateway" && rmdir "$work"' EXIT
+go build -o "$work/gateway" .
+(
+  cd relaykit
+  GOWORK=off go test ./... -count=1
+  GOWORK=off go build ./...
+)
+bash -n scripts/deploy.sh
+for file in docker-compose.yml docker-compose.dev.yml
+do
+  POSTGRES_PASSWORD=compose-check REDIS_PASSWORD=compose-check \
+    docker compose --env-file /dev/null -f "$file" config --quiet
+done
+```
+
+- 主模块有测试的 43 个包和独立 `relaykit` 有测试的 10 个包均通过，依赖校验、主程序构建和独立模块构建通过。
+- 前端 132 个测试文件、1,289 个用例在三个并发进程下全部通过。四个并发进程与构建同时运行时，`usage-logs/audit/__tests__/viewer.test.tsx` 有一次未等到审计表格单元格。复测未修改该用例或延长超时。仍有测试环境的页面跳转、滚动和计时器警告。
+- 阶梯预览新增用例在修复前有两项失败，修复后价格同步测试文件的 15 项均通过。17 个本次改动的 TypeScript 文件格式及静态检查通过，整体类型检查与生产构建通过。
+- 部署脚本语法与两份 Compose 配置解析通过。另用 `config --format json` 核对仅应用服务 `nexustok` 有 `stop_grace_period=3m0s`。没有执行停机或部署。
+- 本次对模型可见范围、本人统计和管理员汇总的检查参考 OWASP ASVS 5.0.0 V8.2.1、V8.2.2、V8.2.3、V8.3.1，以及认证与会话管理指南。匿名访问全站汇总返回 401，响应禁止缓存。范围和参考链接见[权限核查记录](architecture/authentication-and-authorization.md)。未覆盖后续账号与支付迁移，也未进行全站安全审计。
 
 ## 2026-12-26 核查记录
 
-**变更前** 仓库没有按指定基线追踪上游发版及未发版改动的清单。
+**变更前** 本站没有从指定基线追踪上游发版和未发版提交的完整清单。初次比对后仍有部分条目只标注了初步判断。
 
-**变更后** 记录固定版本范围、逐项原始链接、本站差异与处理状态。后续复核从上文截止提交继续，已撤回的实现不重复移植。
+**变更后** 每项均可查阅上游原始提交和本站处理结论。已纳入项目可按序号反查本地提交，未纳入项目列出原因，优先事项列出建议验收条件。已核对 163 个序号、日期、提交哈希及 53 条映射，后续增量核查从上游 `6a39352e` 之后开始。
