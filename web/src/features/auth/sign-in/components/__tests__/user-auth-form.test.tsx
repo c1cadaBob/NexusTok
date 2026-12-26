@@ -34,16 +34,6 @@ vi.mock('@/hooks/use-status', () => ({
   useStatus: () => ({ status: null }),
 }))
 
-vi.mock('@/features/auth/hooks/use-turnstile', () => ({
-  useTurnstile: () => ({
-    isTurnstileEnabled: false,
-    turnstileSiteKey: '',
-    turnstileToken: '',
-    setTurnstileToken: vi.fn(),
-    validateTurnstile: () => true,
-  }),
-}))
-
 vi.mock('@/features/auth/hooks/use-auth-redirect', () => ({
   useAuthRedirect: () => ({ handleLoginResult }),
 }))
