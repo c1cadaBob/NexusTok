@@ -237,6 +237,24 @@ describe('API keys mutate drawer Auto group integration', () => {
     }
   })
 
+  test('选择具体分组后可恢复跟随用户分组并提交空分组', async () => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+
+    const groupTrigger = getControlByLabel('Group')
+    selectComboboxOption(groupTrigger, 'Priority access')
+    selectComboboxOption(groupTrigger, 'Follow user group')
+    expect(groupTrigger.textContent?.includes('Follow user group')).toBe(true)
+
+    changeInput(getControlByLabel('Name'), 'inherit')
+    fireEvent.click(findButton('Save changes', true))
+    await waitFor(() => expect(createdPayloads).toHaveLength(1))
+    expect(createdPayloads[0]?.group).toBe('')
+    expect(createdPayloads[0]?.cross_group_retry).toBe(false)
+    expect(createdPayloads[0]?.auto_groups).toEqual([])
+  })
+
   test('preserves an unsaved custom order and mode after Auto to ordinary to Auto changes', async () => {
     const createdPayloads: Array<Record<string, unknown>> = []
     installApiFixtures(createdPayloads)
