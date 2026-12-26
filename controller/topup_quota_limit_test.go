@@ -247,11 +247,12 @@ func TestPaymentQuoteAndSettlement(t *testing.T) {
 		provider string
 		amount   int64
 		expected string
+		currency string
 		handler  gin.HandlerFunc
 	}{
-		{model.PaymentProviderEpay, 750001, "2.40", RequestAmount},
-		{model.PaymentProviderWaffo, 127500, "26", RequestWaffoAmount},
-		{model.PaymentProviderWaffoPancake, 502500, "1.01", RequestWaffoPancakeAmount},
+		{model.PaymentProviderEpay, 750001, "2.40", "", RequestAmount},
+		{model.PaymentProviderWaffo, 127500, "26", "JPY", RequestWaffoAmount},
+		{model.PaymentProviderWaffoPancake, 502500, "1.01", "USD", RequestWaffoPancakeAmount},
 	} {
 		t.Run(tc.provider, func(t *testing.T) {
 			common.QuotaPerUnit = 500000
@@ -260,7 +261,17 @@ func TestPaymentQuoteAndSettlement(t *testing.T) {
 			c.Set("id", user.Id)
 			c.Request = httptest.NewRequest(http.MethodPost, "/", strings.NewReader(fmt.Sprintf(`{"amount":%d}`, tc.amount)))
 			tc.handler(c)
-			assert.JSONEq(t, fmt.Sprintf(`{"message":"success","data":%q}`, tc.expected), recorder.Body.String())
+			var preview struct {
+				Message     string `json:"message"`
+				Data        string `json:"data"`
+				CreditQuota int64  `json:"credit_quota"`
+				Currency    string `json:"checkout_currency"`
+			}
+			require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &preview))
+			assert.Equal(t, "success", preview.Message)
+			assert.Equal(t, tc.expected, preview.Data)
+			assert.Equal(t, tc.amount, preview.CreditQuota)
+			assert.Equal(t, tc.currency, preview.Currency)
 			q, err := quoteTopUp(tc.provider, tc.amount, user.Group)
 			require.NoError(t, err)
 			o := q.pendingOrder(user.Id, tc.provider, tc.provider, tc.provider)
@@ -390,7 +401,11 @@ func TestStripeCheckoutQuote(t *testing.T) {
 				t.Cleanup(func() { setting.StripeUnitPrice, setting.StripePriceId = 1, "price_local" })
 			}
 			require.NoError(t, db.Model(&user).Update("group", tc.group).Error)
-			require.JSONEq(t, fmt.Sprintf(`{"message":"success","data":%q}`, tc.quote), request(RequestStripeAmount, tc.amount))
+			expected := gin.H{"message": "success", "data": tc.quote, "credit_quota": tc.credit}
+			if tc.inlineCents != "" {
+				expected["checkout_currency"] = "USD"
+			}
+			require.JSONEq(t, common.GetJsonString(expected), request(RequestStripeAmount, tc.amount))
 			require.Contains(t, request(RequestStripePay, tc.amount), "https://example.invalid/pay")
 			require.Len(t, forms, 1)
 			form := <-forms
@@ -455,7 +470,7 @@ func TestStripeCheckoutQuote(t *testing.T) {
 	assert.Equal(t, stripe.Int64(1500), item.PriceData.UnitAmount)
 
 	setting.StripeUnitPrice, setting.StripePriceId = 1.50, "price_restricted"
-	require.JSONEq(t, `{"message":"success","data":"1.50"}`, request(RequestStripeAmount, 500000))
+	require.JSONEq(t, `{"message":"success","data":"1.50","credit_quota":500000}`, request(RequestStripeAmount, 500000))
 	assert.Contains(t, request(RequestStripeAmount, 750000), "无法读取 Stripe 价格")
 	setting.StripeUnitPrice = 2
 	assert.Contains(t, request(RequestStripeAmount, 750000), "无法读取 Stripe 价格")
@@ -466,9 +481,9 @@ func TestStripeCheckoutQuote(t *testing.T) {
 	}
 	assert.Equal(t, int64(1), yenReads.Load())
 	assert.Contains(t, request(RequestStripePay, 750000), "拉起支付失败")
-	require.JSONEq(t, `{"message":"success","data":"85.00"}`, request(RequestStripeAmount, 500000))
+	require.JSONEq(t, `{"message":"success","data":"85.00","credit_quota":500000}`, request(RequestStripeAmount, 500000))
 	setting.StripeUnitPrice, setting.StripePriceId = 1, "price_local"
-	require.JSONEq(t, `{"message":"success","data":"1.50"}`, request(RequestStripeAmount, 750000))
+	require.JSONEq(t, `{"message":"success","data":"1.50","credit_quota":750000,"checkout_currency":"USD"}`, request(RequestStripeAmount, 750000))
 
 	setting.StripeUnitPrice = 2
 	assert.Contains(t, request(RequestStripePay, 750000), "拉起支付失败")

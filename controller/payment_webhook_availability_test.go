@@ -471,3 +471,38 @@ func TestWaffoOrderNotifications(t *testing.T) {
 	require.NoError(t, db.First(&user, user.Id).Error)
 	assert.Equal(t, 504, user.Quota)
 }
+
+func TestPaymentInfoOnlyOffersAvailableMethods(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	methods, address := operation_setting.PayMethods, operation_setting.PayAddress
+	key, products, webhookSecret := setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret
+	stripeKey, stripeSecret, price := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	display, minimum := operation_setting.GetGeneralSetting().QuotaDisplayType, setting.StripeMinTopUp
+	t.Cleanup(func() {
+		operation_setting.PayMethods, operation_setting.PayAddress = methods, address
+		setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret = key, products, webhookSecret
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = stripeKey, stripeSecret, price
+		operation_setting.GetGeneralSetting().QuotaDisplayType, setting.StripeMinTopUp = display, minimum
+	})
+	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}, {"type": "stripe", "min_topup": "9"}}
+	operation_setting.PayAddress = ""
+	setting.CreemApiKey, setting.CreemProducts, setting.CreemWebhookSecret = "local", `[{"productId":"prod"}]`, ""
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "local", "fixture", "price"
+	operation_setting.GetGeneralSetting().QuotaDisplayType, setting.StripeMinTopUp = operation_setting.QuotaDisplayTypeUSD, 5
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/user/topup/info", nil)
+	GetTopUpInfo(c)
+	var result struct {
+		Data struct {
+			Methods []map[string]string `json:"pay_methods"`
+			Creem   bool                `json:"enable_creem_topup"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &result))
+	assert.False(t, result.Data.Creem)
+	require.NotEmpty(t, result.Data.Methods)
+	assert.Equal(t, "stripe", result.Data.Methods[0]["type"])
+	assert.Equal(t, "9", result.Data.Methods[0]["min_topup"])
+	assert.Equal(t, "alipay", operation_setting.PayMethods[0]["type"])
+}

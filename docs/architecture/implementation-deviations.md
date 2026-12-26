@@ -753,3 +753,10 @@ NewAPI 使用 `/dashboard`，已存在管理路径时不重复拼接。前端仅
 **变更后** 易支付的 `/api/user/epay/notify`、`/api/subscription/epay/notify` 和 `/api/subscription/epay/return` 在交易成功时按订单两位小数金额核对，异常返回 fail 或跳转失败页。Creem 在回调可用时才创建订单，`POST /api/creem/webhook` 收到已付款的 checkout.completed 后，先查订阅，再查一次性充值。查询故障返回 503，履约错误返回 500。新套餐按下单商品 ID 核对，新充值还核对商品标价（分）和币种，优惠及税费不修改到账额度。旧订单没有商品快照时保留原规则。
 
 `POST /api/waffo/webhook` 的 PAY_SUCCESS 要求付款金额符合网关精度，新订单另核对币种。旧单按通知币种确定精度。仅 ORDER_CLOSE 将待支付订单改为失败，授权中和支付中均不改状态。查单故障、金额不符、履约或写入关闭状态失败返回 SDK 的 failed 应答。三者仍依赖上游重投，未增加主动轮询或自动追补。
+
+
+## 2026-12-26 钱包可选网关与报价字段
+
+**变更前** `GET /api/user/topup/info` 可能将未配置的易支付列在可用网关之前，Creem 已有商品但无法接收回调时仍显示购买入口。报价接口只返回金额，页面无法区分购买量与预计到账额度。
+
+**变更后** 钱包按实际开关筛选支付方式，Creem 同时要求回调可用。易支付、Stripe、Waffo 和 Pancake 的金额接口保留原 `message` 和字符串 `data`，另返回整数 `credit_quota`。币种已知时返回 `checkout_currency`。易支付和未读取价格的 Stripe 直接结账预览不推测币种。报价不冻结配置，下单时重新核算，履约按已创建订单执行。

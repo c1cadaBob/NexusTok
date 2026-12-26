@@ -32,9 +32,19 @@ func GetTopUpInfo(c *gin.Context) {
 	// 获取支付方式
 	payMethods := slices.Clone(operation_setting.PayMethods)
 	stripeMin := minimumTopUp(setting.StripeMinTopUp)
-	if !complianceConfirmed {
-		payMethods = []map[string]string{}
-	}
+	// 仅列出当前允许下单的方式，避免未配置的渠道成为默认报价来源。
+	payMethods = slices.DeleteFunc(payMethods, func(method map[string]string) bool {
+		switch method["type"] {
+		case model.PaymentMethodStripe:
+			return !isStripeTopUpEnabled()
+		case model.PaymentMethodWaffo:
+			return !isWaffoTopUpEnabled()
+		case model.PaymentMethodWaffoPancake:
+			return !isWaffoPancakeTopUpEnabled()
+		default:
+			return !isEpayTopUpEnabled()
+		}
+	})
 
 	// 如果启用了 Stripe 支付，添加到支付方法列表
 	if isStripeTopUpEnabled() {
@@ -108,7 +118,7 @@ func GetTopUpInfo(c *gin.Context) {
 	data := gin.H{
 		"enable_online_topup":              isEpayTopUpEnabled(),
 		"enable_stripe_topup":              isStripeTopUpEnabled(),
-		"enable_creem_topup":               isCreemTopUpEnabled(),
+		"enable_creem_topup":               isCreemWebhookEnabled(),
 		"enable_waffo_topup":               enableWaffo,
 		"enable_waffo_pancake_topup":       enableWaffoPancake,
 		"enable_redemption":                complianceConfirmed,
@@ -304,7 +314,16 @@ func previewTopUp(c *gin.Context, provider string) {
 	if user == nil {
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": q.total.StringFixed(q.precision)})
+	q.writePreview(c)
+}
+
+// 保留原有字符串金额，附带预计到账的整数额度和已知的结账币种。
+func (q topUpQuote) writePreview(c *gin.Context) {
+	result := gin.H{"message": "success", "data": q.total.StringFixed(q.precision), "credit_quota": q.quota}
+	if q.currency != "" {
+		result["checkout_currency"] = q.currency
+	}
+	c.JSON(http.StatusOK, result)
 }
 
 func validateCreditedQuota(quota decimal.Decimal) (int, error) {

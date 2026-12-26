@@ -86,13 +86,14 @@ func (a *StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
 			return
 		}
 		if currency != "" {
+			q.currency = strings.ToUpper(string(currency))
 			if _, err := stripeMinorAmount(q.total, currency); err != nil {
 				c.JSON(http.StatusOK, gin.H{"message": "error", "data": "充值金额不符合币种精度"})
 				return
 			}
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": q.total.StringFixed(2)})
+	q.writePreview(c)
 }
 
 func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
