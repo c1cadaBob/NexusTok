@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -160,43 +161,36 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 	if err != nil {
 		return fmt.Errorf("failed to marshal stream response: %w", err)
 	}
-	openai.HandleFinalResponse(c, info, string(streamData), resp.Id, resp.Created, resp.Model, resp.GetSystemFingerprint(), resp.Usage, false)
-	return nil
+	return openai.HandleFinalResponse(c, info, string(streamData), resp.Id, resp.Created, resp.Model, resp.GetSystemFingerprint(), resp.Usage, false)
 }
 
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
 	var usage = &dto.Usage{}
 	var imageCount int
 	var hasBillableUsageMetadata bool
-	var streamErr error
+	var failed, received bool
 	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
 	responseText := strings.Builder{}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		// GeminiChatResponse 的自定义解码不会保留顶层错误。
+		var envelope struct {
+			Error *json.RawMessage `json:"error"`
+		}
 		var geminiResponse dto.GeminiChatResponse
-		if err := common.UnmarshalJsonStr(data, &geminiResponse); err != nil {
-			streamErr = fmt.Errorf("unmarshal Gemini stream response: %w", err)
-			sr.Stop(streamErr)
+		if err := common.UnmarshalJsonStr(data, &envelope); err != nil {
+			failed = true
+			sr.Stop(errors.New("Gemini 返回错误事件或无效数据"))
 			return
 		}
-
+		if err := common.UnmarshalJsonStr(data, &geminiResponse); err != nil {
+			failed = true
+			sr.Stop(errors.New("Gemini 流式响应解析失败"))
+			return
+		}
+		received = true
 		if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
 			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *geminiResponse.PromptFeedback.BlockReason))
-		}
-
-		markGeminiGoogleSearchCall(c, &geminiResponse)
-		countGeminiBillableFunctionCalls(info, &geminiResponse)
-
-		// 统计图片数量
-		for _, candidate := range geminiResponse.Candidates {
-			for _, part := range candidate.Content.Parts {
-				if part.InlineData != nil && part.InlineData.MimeType != "" {
-					imageCount++
-				}
-				if part.Text != "" {
-					responseText.WriteString(part.Text)
-				}
-			}
 		}
 
 		// 更新使用量统计
@@ -207,18 +201,40 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			hasBillableUsageMetadata = true
 		}
 
+		if envelope.Error != nil {
+			failed = true
+			sr.Stop(errors.New("Gemini 返回错误事件"))
+			return
+		}
+		before := c.GetInt("stream_frames_sent")
 		if !callback(data, &geminiResponse) {
-			if isGeminiDownstreamStop(c, info) {
-				sr.Stop(nil)
-				return
+			failed = true
+			sr.Stop(errors.New("Gemini 流式响应转发失败"))
+			return
+		}
+
+		sent := c.GetInt("stream_frames_sent") > before
+		markGeminiGoogleSearchCall(c, &geminiResponse)
+		countGeminiBillableFunctionCalls(info, &geminiResponse)
+
+		// 写入成功才可触发部分结算，纯用量帧不计入输出。
+		for _, candidate := range geminiResponse.Candidates {
+			for _, part := range candidate.Content.Parts {
+				if sent && (part.Text != "" || part.FunctionCall != nil || (part.InlineData != nil && part.InlineData.Data != "")) {
+					info.StreamOutputDelivered = true
+				}
+				if part.InlineData != nil && part.InlineData.MimeType != "" {
+					imageCount++
+				}
+				if part.Text != "" {
+					responseText.WriteString(part.Text)
+				}
 			}
-			streamErr = errors.New("Gemini stream callback stopped")
-			sr.Stop(streamErr)
 		}
 	})
 
 	if !hasBillableUsageMetadata {
-		if info.ReceivedResponseCount > 0 {
+		if received {
 			usage = service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 		} else {
 			usage = &dto.Usage{}
@@ -233,22 +249,11 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		patchGeminiZeroCompletionUsage(c, info, usage, responseText.String(), imageCount)
 	}
 
-	if streamErr != nil {
-		return usage, types.NewOpenAIError(streamErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	// Gemini 原生协议允许最后一帧后自然 EOF。空流、读取异常和写入失败均不能补成功尾帧。
+	if failure := helper.StreamFailure(c, info, failed || !received, usage); failure != nil {
+		return info.PartialStreamUsage, failure
 	}
-	if info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() {
-		logger.LogWarn(c, fmt.Sprintf("Gemini stream ended unexpectedly: %s", info.StreamStatus.Summary()))
-	}
-
 	return usage, nil
-}
-
-func isGeminiDownstreamStop(c *gin.Context, info *relaycommon.RelayInfo) bool {
-	if c != nil && c.Request != nil && c.Request.Context().Err() != nil {
-		return true
-	}
-	return info != nil && info.StreamStatus != nil &&
-		info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone
 }
 
 func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -335,13 +340,13 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 				}
 				err := handleStream(c, info, emptyResponse)
 				if err != nil {
-					logger.LogError(c, err.Error())
+					return false
 				}
 				response.ClearToolCalls()
 			} else {
 				err := handleStream(c, info, emptyResponse)
 				if err != nil {
-					logger.LogError(c, err.Error())
+					return false
 				}
 			}
 		}
@@ -349,12 +354,14 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		if hasDelta && !finishEmitted {
 			err := handleStream(c, info, response)
 			if err != nil {
-				logger.LogError(c, err.Error())
+				return false
 			}
 		}
 		if hasUpstreamFinish && !finishEmitted {
 			if info.RelayFormat != types.RelayFormatClaude {
-				_ = handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason))
+				if err := handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)); err != nil {
+					return false
+				}
 				finishEmitted = true
 			}
 		}
@@ -365,8 +372,10 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return usage, err
 	}
 
-	if info.RelayFormat != types.RelayFormatClaude && info.SendResponseCount > 0 && !finishEmitted && !isGeminiDownstreamStop(c, info) {
-		_ = handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason))
+	if info.RelayFormat != types.RelayFormatClaude && info.SendResponseCount > 0 && !finishEmitted {
+		if err := handleStream(c, info, helper.GenerateStopResponse(id, createAt, info.UpstreamModelName, finishReason)); err != nil {
+			return usage, helper.StreamFailure(c, info, true, usage)
+		}
 	}
 
 	response := helper.GenerateFinalUsageResponse(id, createAt, info.UpstreamModelName, *usage)
@@ -375,10 +384,7 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		response.Usage = usage
 	}
 	handleErr := handleFinalStream(c, info, response)
-	if handleErr != nil {
-		common.SysLog("send final response failed: " + handleErr.Error())
-	}
-	return usage, nil
+	return usage, helper.StreamFailure(c, info, handleErr != nil, usage)
 }
 
 func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {

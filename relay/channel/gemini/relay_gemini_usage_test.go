@@ -14,6 +14,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -674,4 +675,53 @@ data: [DONE]
 		}
 	}
 	require.Equal(t, []string{"甲", "乙", "length"}, events)
+}
+
+func TestGeminiInterruptedStream(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const text = `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"已交付"}]}}],"usageMetadata":{"promptTokenCount":5,"candidatesTokenCount":3,"totalTokenCount":8}}` + "\n\n"
+	const failure = `data: {"error":{"code":503,"message":"private-upstream-detail"}}` + "\n\n"
+	const metadata = `data: {"usageMetadata":{"promptTokenCount":5,"totalTokenCount":5}}` + "\n\n"
+	for _, tc := range []struct {
+		name             string
+		handle           func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		format           types.RelayFormat
+		body             string
+		written, partial bool
+	}{
+		{"原生首帧错误", GeminiTextGenerationStreamHandler, types.RelayFormatGemini, failure, false, false},
+		{"仅用量后错误", GeminiTextGenerationStreamHandler, types.RelayFormatGemini, metadata + failure, true, false},
+		{"原生部分返回", GeminiTextGenerationStreamHandler, types.RelayFormatGemini, text + failure, true, true},
+		{"空流", GeminiChatStreamHandler, types.RelayFormatOpenAI, "", false, false},
+		{"聊天部分返回", GeminiChatStreamHandler, types.RelayFormatOpenAI, text + failure, true, true},
+		{"响应部分返回", GeminiResponsesStreamHandler, types.RelayFormatOpenAIResponses, text + failure, true, true},
+		{"响应损坏尾帧", GeminiResponsesStreamHandler, types.RelayFormatOpenAIResponses, text + "data: {\n\n", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			info := newGeminiResponsesRelayInfo(true)
+			info.RelayFormat = tc.format
+			usage, err := tc.handle(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(tc.body))})
+			require.NotNil(t, err)
+			assert.Equal(t, http.StatusBadGateway, err.StatusCode)
+			assert.Equal(t, tc.written, types.IsSkipRetryError(err))
+			assert.Equal(t, tc.written, c.Writer.Written())
+			if tc.partial {
+				require.NotNil(t, usage)
+				require.NotNil(t, info.PartialStreamUsage)
+				assert.Equal(t, 5, info.PartialStreamUsage.PromptTokens)
+				assert.Equal(t, 3, info.PartialStreamUsage.CompletionTokens)
+				assert.Contains(t, w.Body.String(), "已交付")
+			} else {
+				assert.Nil(t, info.PartialStreamUsage)
+			}
+			assert.NotContains(t, w.Body.String(), "[DONE]")
+			assert.NotContains(t, w.Body.String(), "response.completed")
+			assert.NotContains(t, w.Body.String(), "private-upstream-detail")
+		})
+	}
 }
