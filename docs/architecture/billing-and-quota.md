@@ -194,3 +194,9 @@ AUTH_SESSION_ISSUANCE_LIMIT` 不触发管理员路由回退或绕过认证，需
 | 2026-12-24 | 恢复测试的本地计价检查 | 本地价格错误也写入密钥失败窗口 | 平台站点选模优先考虑已有计价或允许未定价模型，正式计价失败时跳过恢复样本。计费计算与结算规则保持不变 | 密钥恢复任务 | `controller/system_task_handlers.go`、`relay/helper/price.go` |
 | 2026-09-25 | 初次建立 | 仓库中没有统一功能原理基线 | 建立价格来源、BillingSession、资金来源、任务结算和额度安全不变量说明 | `service/`、`relay/`、`common/quota_math.go`、`pkg/billingexpr/` | 计费会话、quota helper、日志和表达式文档静态核对 |
 | 2026-10-14 | 管理员钱包平台余额 | 钱包只显示 NexusTok 用户自身额度和使用量 | 管理员从 `/api/user/self` 读取按平台账号去重的 NewAPI/Sub2API 本地余额快照总额；禁用账号仍计入，不触发上游同步，普通用户不可见 | `model/platform_site_balance.go`、`controller/user.go`、`web/src/features/wallet/` | SQLite 汇总/管理员权限定向测试、钱包组件测试、TypeScript、lint 和 i18n 同步 |
+
+## 2026-12-26 管理员使用日志成本汇总
+
+**变更前** 用量统计没有区分本地费用与上游成本。
+
+**变更后** 管理员统计新增独立的 upstream_cost（内部额度）。全量筛选命中的消费和错误日志按请求与渠道去重，累加已有真实或估算成本。无匹配或汇总失败返回 null，已记录的 0 仍返回 0。不改用户扣费或结算。

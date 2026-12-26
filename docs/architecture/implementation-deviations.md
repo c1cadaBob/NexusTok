@@ -458,3 +458,9 @@ NewAPI 使用 `/dashboard`，已存在管理路径时不重复拼接。前端仅
 | 2026-10-03 | Sub2API Relay 地址与登录请求兼容 | 重定向页面的相对 Relay 地址、独立 Relay 域名和严格登录 DTO 的失败边界未集中登记 | 使用最终 HTML URL 解析相对地址；页面明确声明且与最终页面或原始管理地址同协议/主机/有效端口的 Relay 才接受；邮箱首请求严格 `email/password`，400 不回退，只有 404/405 回退路由、401 凭据错误回退主体；资源失败保留最近成功快照 | Sub2API 管理/Relay 地址、认证、Key 能力、资源同步和路由候选 | `service/upstream_site_adapters.go`、`service/upstream_site_test.go`、Sub2API 参考源 `auth_handler.go`、all-api-hub 真实站点辅助实现和脱敏 fixture |
 | 2026-10-04 | Sub2API 单 Key 模型探测受上游资源条件影响 | 管理面认证、Key 列表和额度读取成功，但所有单 Key `/v1/models` 因 `INSUFFICIENT_BALANCE`、`GROUP_DISABLED` 等条件失败时，父渠道会被整体判定为资源失败；历史模型快照无法通过刷新继续使用 | 已有历史成功快照时，允许管理资源更新并把 Key/模型资源分别记录为 `partial`/`stale`，保留旧 Key 能力和路由候选；没有历史快照时仍不允许未确认模型进入路由；不把模型广场或分组目录冒充单 Key 能力，也不标记凭据失效 | Sub2API 渠道刷新、资源快照、Key 能力和路由回退 | `service/upstream_site.go`、`service/upstream_site_test.go`、本地脱敏上游诊断；真实上游响应正文和凭据未写入仓库 |
 | 2026-10-05 | 旧版浏览器自动采集路径迁移 | Capture Helper 的 NewAPI Dashboard Refresh、Sub2API Refresh/Session Restore 仍有固定 API 路径，反向代理子路径和同源脚本路由发现未覆盖全部采集分支；旧版账号池同步边界与当前 Capture 架构容易混淆 | 使用 `expandedAPIPaths` 统一合并固定候选、页面/配置 API 前缀、同源 JavaScript 和性能资源发现；NewAPI 保留 Origin、Cookie、数字 `New-Api-User` 与仅 Bearer 兼容，Sub2API 保留 `auth/me` 验证、IndexedDB Client ID、Session Restore 和 Refresh Token 轮换；只更新浏览器登录态采集，不恢复旧版账号池、Preview、`ChannelAccount` 或密码同步 Cleanup，继续保留加密凭据、一次性 claim、严格 Host 关系和最近成功快照 | Capture Helper、Capture Bridge、NewAPI/Sub2API 浏览器登录态、反向代理部署 | `service/platform_site_capture.go`、`service/upstream_site_test.go`、旧版 `service/upstreamaccount/capture.go`、本机 New API/Sub2API/all-api-hub 参考源 |
+
+## 2026-12-26 管理员使用日志成本汇总
+
+**变更前** DEV-029 只覆盖单行成本，统计也没有使用列表的请求 ID 筛选条件。
+
+**变更后** 管理员 /api/log/stat 对全部筛选结果汇总请求级成本。列表与统计共用请求 ID、上游请求 ID 等过滤条件。仅本人 /api/log/self/stat 继续只返回用量、RPM、TPM。

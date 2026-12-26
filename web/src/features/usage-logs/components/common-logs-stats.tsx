@@ -78,13 +78,17 @@ export function CommonLogsStats() {
 
   if (isLoading) {
     return (
-      <div className='flex items-center gap-2'>
+      <div className='flex flex-wrap items-center gap-2'>
         <Skeleton className='h-7 w-[150px] rounded-md' />
+        {isAdmin && <Skeleton className='h-7 w-[150px] rounded-md' />}
         <Skeleton className='h-7 w-[100px] rounded-md' />
         <Skeleton className='h-7 w-[120px] rounded-md' />
       </div>
     )
   }
+
+  const upstreamCost =
+    stats?.upstream_cost == null ? '—' : formatLogQuota(stats.upstream_cost)
 
   return (
     <div className='flex flex-wrap items-center gap-2'>
@@ -93,6 +97,13 @@ export function CommonLogsStats() {
         value={sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••'}
         accent='bg-sky-500/70'
       />
+      {isAdmin && (
+        <StatBadge
+          label={t('Upstream Cost')}
+          value={sensitiveVisible ? upstreamCost : '••••'}
+          accent='bg-emerald-500/70'
+        />
+      )}
       <StatBadge
         label={t('RPM')}
         value={stats?.rpm || 0}

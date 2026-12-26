@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"errors"
+	"math"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"gorm.io/gorm"
@@ -121,6 +122,63 @@ func GetPlatformSiteUsageCostAccount(channelID int) (*PlatformSiteAccount, error
 		return nil, nil
 	}
 	return &account, err
+}
+
+// SumUpstreamCost 与管理员日志逐行展示使用相同的请求和渠道匹配规则。
+// 没有成本记录时返回 nil，保留上游明确返回的零成本。
+func (f LogFilter) SumUpstreamCost() (*int64, error) {
+	logs, err := f.query()
+	if err != nil {
+		return nil, err
+	}
+	requests := logs.Where("type IN ? AND request_id <> '' AND channel_id > 0", []int{LogTypeConsume, LogTypeError}).
+		Distinct("request_id", "channel_id")
+	costs := DB.Model(&PlatformSiteUsageCost{}).Select("SUM(cost) AS total")
+	var result struct{ Total *int64 }
+	if LOG_DB == DB {
+		err := costs.Where("(request_id, channel_id) IN (?)", requests).Scan(&result).Error
+		return result.Total, err
+	}
+
+	// 独立日志库（含 ClickHouse）不能跨库关联，流式读取去重后的请求并分批汇总。
+	rows, err := requests.Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	const batchSize = 400
+	pairs := make([][]any, 0, batchSize)
+	var total *int64
+	for {
+		pairs = pairs[:0]
+		for len(pairs) < batchSize && rows.Next() {
+			var requestID string
+			var channelID int
+			if err := rows.Scan(&requestID, &channelID); err != nil {
+				return nil, err
+			}
+			pairs = append(pairs, []any{requestID, channelID})
+		}
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if len(pairs) == 0 {
+			return total, nil
+		}
+		result.Total = nil
+		if err := costs.Session(&gorm.Session{}).Where("(request_id, channel_id) IN ?", pairs).Scan(&result).Error; err != nil {
+			return nil, err
+		}
+		if result.Total != nil {
+			if total == nil {
+				total = new(int64)
+			}
+			if *result.Total < 0 || *total > math.MaxInt64-*result.Total {
+				return nil, errors.New("上游成本汇总超出范围")
+			}
+			*total += *result.Total
+		}
+	}
 }
 
 func AttachPlatformSiteUsageCosts(logs []*Log) error {

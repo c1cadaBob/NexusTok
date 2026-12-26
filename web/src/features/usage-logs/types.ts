@@ -283,6 +283,7 @@ export interface LogOtherData {
  * Log statistics data
  */
 export interface LogStatistics {
+  upstream_cost?: number | null
   quota: number
   rpm: number
   tpm: number

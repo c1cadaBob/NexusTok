@@ -36,6 +36,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { formatLogQuota } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CommonLogsFilterBar } from '../common-logs-filter-bar'
@@ -76,7 +77,12 @@ async function renderFilter(
         },
       }
     }
-    return { data: { success: true, data: { quota: 0, rpm: 0, tpm: 0 } } }
+    return {
+      data: {
+        success: true,
+        data: { quota: 0, upstream_cost: 12500, rpm: 0, tpm: 0 },
+      },
+    }
   })
   const root = createRootRoute()
   const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
@@ -143,6 +149,18 @@ it('loads personal groups and filters choices without submitting until Search', 
   )
   expect(api.get).toHaveBeenCalledWith('/api/user/self/groups')
   expect(api.get).not.toHaveBeenCalledWith('/api/group/')
+})
+
+it('仅在管理员视图的用量后汇总上游成本，并跟随金额脱敏', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 10 })
+  await renderFilter()
+  const cost = await screen.findByText('Upstream Cost')
+  expect(cost.parentElement?.previousElementSibling).toHaveTextContent('Usage')
+  expect(cost.parentElement).toHaveTextContent(formatLogQuota(12500))
+  await userEvent.click(screen.getByRole('button', { name: 'Hide' }))
+  expect(cost.parentElement).toHaveTextContent('••••')
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'user', role: 1 })
+  await waitFor(() => expect(screen.queryByText('Upstream Cost')).toBeNull())
 })
 
 it('loads all groups in the administrator view', async () => {

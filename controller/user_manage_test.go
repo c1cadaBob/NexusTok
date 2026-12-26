@@ -332,6 +332,65 @@ func TestPlatformSiteUsageCostIsOnlyAddedToAdminLogs(t *testing.T) {
 	assert.NotContains(t, tokenRecorder.Body.String(), "upstream_cost")
 }
 
+func TestAdminUpstreamCostStats(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.PlatformSiteUsageCost{}))
+	if dsn := os.Getenv("TEST_CLICKHOUSE_DSN"); dsn != "" && os.Getenv("TEST_MANAGE_USER_CLICKHOUSE") == "1" {
+		_, isolated := newAuditTestDatabase(t, "clickhouse", dsn)
+		previousMaster := common.IsMasterNode
+		common.IsMasterNode = true
+		t.Cleanup(func() { common.IsMasterNode = previousMaster })
+		t.Setenv("LOG_SQL_DSN", isolated)
+		require.NoError(t, model.InitLogDB())
+		conn, err := model.LOG_DB.DB()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+	}
+	now := time.Now().Unix()
+	log := model.Log{Type: model.LogTypeConsume, CreatedAt: now, RequestId: "one", ChannelId: 9, Username: "tester", ModelName: "model-1", Quota: 90}
+	for _, entry := range []model.Log{
+		log,
+		{Type: model.LogTypeError, CreatedAt: now, RequestId: "one", ChannelId: 9, Username: "tester", ModelName: "model-1"},
+		{Type: model.LogTypeConsume, CreatedAt: now, RequestId: "two", ChannelId: 9, Username: "tester", ModelName: "model-2", UpstreamRequestId: "remote", Quota: 10},
+		{Type: model.LogTypeConsume, CreatedAt: now, RequestId: "wrong-channel", ChannelId: 7, Username: "tester"},
+		{Type: model.LogTypeConsume, CreatedAt: now, RequestId: "zero", ChannelId: 9, Username: "tester"},
+		{Type: model.LogTypeTopup, CreatedAt: now, RequestId: "topup", ChannelId: 9, Username: "tester"},
+	} {
+		require.NoError(t, model.LOG_DB.Create(&entry).Error)
+	}
+	for _, cost := range []model.PlatformSiteUsageCost{
+		{RequestID: "one", ChannelID: 9, Cost: 70, Source: model.PlatformSiteUsageCostSourceUpstream},
+		{RequestID: "two", ChannelID: 9, Cost: 15, Source: model.PlatformSiteUsageCostSourceEstimated},
+		{RequestID: "zero", ChannelID: 9, Cost: 0, Source: model.PlatformSiteUsageCostSourceUpstream},
+		{RequestID: "wrong-channel", ChannelID: 9, Cost: 50, Source: model.PlatformSiteUsageCostSourceUpstream},
+		{RequestID: "topup", ChannelID: 9, Cost: 50, Source: model.PlatformSiteUsageCostSourceUpstream},
+	} {
+		require.NoError(t, model.UpsertPlatformSiteUsageCost(cost))
+	}
+	for _, tc := range []struct{ query, cost string }{
+		{"p=1&page_size=1", "85"},
+		{"type=5", "70"},
+		{"model_name=model-1&username=tester&channel=9", "70"},
+		{"upstream_request_id=remote", "15"},
+		{"request_id=zero", "0"},
+		{"request_id=wrong-channel", "null"},
+		{fmt.Sprintf("end_timestamp=%d", now-1), "null"},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/log/stat?"+tc.query, nil)
+		GetLogsStat(c)
+		assert.Contains(t, rec.Body.String(), `"upstream_cost":`+tc.cost, tc.query)
+	}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Set("username", "tester")
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/log/self/stat?username=other", nil)
+	GetLogsSelfStat(c)
+	assert.Contains(t, rec.Body.String(), `"quota":100`)
+	assert.NotContains(t, rec.Body.String(), "upstream_cost")
+}
+
 func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode, action, content string
@@ -357,7 +416,7 @@ func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {
 			require.NoError(t, db.First(&user, user.Id).Error)
 			assert.Equal(t, tc.wantQuota, user.Quota)
 
-			logs, total, err := model.GetAllLogs(model.LogTypeTopup, 0, 0, "", "", "", 0, 20, 0, "", "", "")
+			logs, total, err := (model.LogFilter{Type: model.LogTypeTopup}).GetAllLogs(0, 20)
 			require.NoError(t, err)
 			assert.EqualValues(t, 1, total)
 			require.Len(t, logs, 1)

@@ -624,3 +624,9 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 以页面声明的 `https://api-image.shour.bond` Relay 探测模型。管理/Relay 会话材料隔离，
 浏览器采集不参加后台密码同步 Cleanup，资源或分页失败不删除最近成功 Key、模型和
 可路由快照。
+
+## 2026-12-26 管理员使用日志成本汇总
+
+**变更前** 主库成本仅在分页读取时附加到日志。
+
+**变更后** 管理员日志统计同库用请求 ID 和渠道 ID 的子查询聚合。分库时从日志库（含 ClickHouse）流式读取去重后的匹配对，每 400 对在主库汇总。失败不影响用量、RPM 和 TPM。

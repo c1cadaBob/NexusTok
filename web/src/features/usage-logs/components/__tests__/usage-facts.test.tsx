@@ -21,6 +21,8 @@ import { render, screen } from '@testing-library/react'
 import i18next from 'i18next'
 import { afterEach, beforeAll, describe, expect, test } from 'vitest'
 
+import { formatLogQuota } from '@/lib/format'
+
 import type { UsageLog } from '../../data/schema'
 import type { LogOtherData } from '../../types'
 import { DetailsDialog } from '../dialogs/details-dialog'
@@ -181,7 +183,11 @@ describe('usage facts billing details', () => {
     queryClients.push(renderDetails(other, true))
 
     expect(screen.getByText('Upstream Cost')).toBeVisible()
-    expect(screen.getByText('Estimated')).toBeVisible()
+    expect(
+      screen.getByText(formatLogQuota(12500), {
+        selector: '[data-cost-source="estimated"] span',
+      })
+    ).toBeVisible()
   })
 
   test('hides upstream cost in the self detail view', () => {

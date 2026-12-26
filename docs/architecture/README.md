@@ -250,3 +250,9 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 | 2026-10-03 | Sub2API Relay 发现与登录兼容修复 | 页面重定向后的相对 Relay 地址解析和跨域来源边界未在架构索引中明确；严格 Sub2API 部署可能因无条件条款字段或混合登录主体返回 `400 INVALID_REQUEST`；Relay 探测可能携带管理态 | Relay 地址按最终 HTML 页面解析，允许最终页面/原始管理地址同协议、主机、有效端口的明确声明以及严格 `api.` 父子域；可信最终页面来源可作为本轮管理请求根地址但不覆盖持久化管理地址；Relay 探测隔离管理 Header/Cookie Jar；邮箱首请求严格使用 `email/password`，仅 404/405 回退路由、401 凭据错误回退主体；未确认单 Key 模型不进入路由，资源失败保留最近成功快照 | Sub2API 管理/Relay 地址、密码登录、Key 模型能力、资源同步和路由候选 | `service/upstream_site_adapters.go`、`service/upstream_site_test.go`、`docs/upstream-channel-platform-sites.md`、`docs/platform-site-resource-acquisition-comparison.md`、Sub2API/all-api-hub 本机参考源 |
 | 2026-10-04 | Sub2API 历史模型快照与余额/分组失败兼容 | 管理面和 Key 列表成功但所有单 Key `/v1/models` 因余额不足或分组停用时，父渠道仍可能整体失败，无法通过剩余额度刷新更新管理资源 | 已有 `last_sync_at` 的渠道允许更新身份、余额、用量、分组和 Key 状态；`keys` 标记 `partial`、`models` 标记 `stale`，保留最近成功 Key 能力和路由候选；无历史快照时仍要求真实单 Key 模型能力，禁止用模型广场或分组目录冒充 | Sub2API 资源同步、渠道刷新、快照回退、Key 能力和路由 | `service/upstream_site.go`、`service/upstream_site_test.go`、本地脱敏诊断；未把上游完整响应或凭据写入仓库 |
 | 2026-10-05 | 旧版浏览器采集路径迁移 | Capture Helper 的 Dashboard Refresh、Refresh Token 和代理子路径仍部分依赖固定 API 路径，架构索引未记录旧版同源脚本发现迁移边界 | NewAPI/Sub2API 刷新分支纳入同源 JS 路径发现和 `expandedAPIPaths`；API 根从 handoff、页面配置和存储状态推导并剥离 `/api`/`/api/v1` 后缀；保留 Capture Session、加密凭据、一次性 claim、严格 Host 关系、后台 Cleanup 和最近成功快照语义 | 平台站点 Capture、认证候选、反向代理子路径、资源快照和路由候选 | `service/platform_site_capture.go`、`service/upstream_site_test.go`、旧版 `service/upstreamaccount/capture.go`、本机 New API/Sub2API/all-api-hub 参考源、定向 Go/React 测试 |
+
+## 2026-12-26 管理员使用日志成本汇总
+
+**变更前** 管理员日志成本只在行内展示。
+
+**变更后** 管理员用量后显示整个筛选范围的请求级上游成本，详见 [计费与额度](./billing-and-quota.md) 和 [数据与缓存](./data-cache-and-background-jobs.md)。

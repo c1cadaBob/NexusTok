@@ -26,6 +26,8 @@ import { render, screen, within, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
+import { formatLogQuota } from '@/lib/format'
+
 import { usageLogSchema, type UsageLog } from '../../data/schema'
 import { useCommonLogsColumns } from '../columns/common-logs-columns'
 import { UsageLogsMobileList } from '../usage-logs-mobile-card'
@@ -184,7 +186,11 @@ it('shows the upstream cost beside the fee on mobile for administrators', () => 
 
   expect(screen.getByText('Fee')).toBeVisible()
   expect(screen.getByText('Upstream Cost')).toBeVisible()
-  expect(screen.getByText('Upstream')).toBeVisible()
+  expect(
+    screen.getByText(formatLogQuota(12345), {
+      selector: '[data-cost-source="upstream"] span',
+    })
+  ).toBeVisible()
 })
 
 it('hides upstream cost on mobile in the self view', () => {
