@@ -21,7 +21,7 @@ import {
   QueryClientProvider,
   useQuery,
 } from '@tanstack/react-query'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import * as React from 'react'
 import { beforeEach, expect, test, vi } from 'vitest'
@@ -563,7 +563,7 @@ test('平台站点子密钥仍保留单行启用停用操作', async () => {
   })
 })
 
-test('未开启倍率覆盖时保存子密钥会清除覆盖而不是写入有效倍率', async () => {
+test('子密钥优先级可改为零，未开启倍率覆盖时保存会清除覆盖', async () => {
   const user = userEvent.setup()
   vi.mocked(channelsApi.patchUpstreamKey).mockResolvedValue({
     success: true,
@@ -573,6 +573,14 @@ test('未开启倍率覆盖时保存子密钥会清除覆盖而不是写入有�
   renderWithProviders(<UpstreamKeysSubTable channel={platformChannel()} />)
 
   await user.click(screen.getByRole('button', { name: 'Edit' }))
+  const priority = await screen.findByRole('group', { name: 'Key priority' })
+  expect(priority).toHaveAccessibleDescription(
+    /priority 0.*ignore channel priority.*by weight/i
+  )
+  await user.click(within(priority).getByRole('button', { name: '9' }))
+  const input = within(priority).getByRole('textbox')
+  await user.clear(input)
+  await user.type(input, '0{Enter}')
   await user.click(await screen.findByRole('button', { name: 'Save' }))
 
   await waitFor(() => {
@@ -580,7 +588,7 @@ test('未开启倍率覆盖时保存子密钥会清除覆盖而不是写入有�
       101,
       7,
       expect.objectContaining({
-        key_priority: 9,
+        key_priority: 0,
         clear_conversion_ratio: true,
         clear_allowed_models: true,
       })

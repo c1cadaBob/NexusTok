@@ -1,7 +1,7 @@
 # 实现偏差登记
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-24
+> 事实基线日期：2026-12-26
 > 主要代码来源：`router/relay-router.go`、`common/api_type.go`、`relay/relay_adaptor.go`、`relay/channel/*/adaptor.go`、`router/task-plugin-protocol-router.go`、`docs/architecture/*.md`
 > 关联详细文档：[`README.md`](./README.md)、[`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md)、[`provider-capability-matrix.md`](./provider-capability-matrix.md)、[`../plugin-api/README.md`](../plugin-api/README.md)
 
@@ -420,6 +420,15 @@ NewAPI 使用 `/dashboard`，已存在管理路径时不重复拼接。前端仅
 平台站点按子密钥有效模型选模并复核原密钥。无匹配模型和本地计价失败计入跳过。
 手动测试结束后刷新该站点的子密钥查询。此项已通过三库验证、模拟上游请求和组件交互测试。
 
+### 3.23 2026-12-26 已修复零优先级密钥随渠道优先级分档
+
+**变更前** 普通密钥与平台子密钥在优先级为 `0` 时仍参与渠道优先级计算。
+例如，渠道优先级为 `9` 和 `-1` 时，零优先级密钥分属 `900` 和 `-100` 两档。
+
+**变更后** `model/upstream_routing.go` 的两类候选共用 `effectiveRoutingKeyPriority`。
+零优先级密钥统一进入 `0` 档，原有权重规则在该档内生效。三库回归验证了混合候选按
+`903 → 0 → -1` 选档，缓存回归也验证了平台子密钥的有效优先级。
+
 ## 4. 维护规则
 
 新发现偏差必须先确认“预期来源”与“代码实际行为”都能引用，再新增编号。代码修复时在同一功能提交中：
@@ -433,6 +442,7 @@ NewAPI 使用 `/dashboard`，已存在管理路径时不重复拼接。前端仅
 
 | 日期 | 变更类型 | 变更前 | 变更后 | 影响范围 | 验证依据 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-26 | 关闭 3.23 | 提升渠道优先级会同时提升零优先级密钥 | 仅优先级为 1～99 的密钥计入渠道优先级 | 自动调度和重试 | `model/upstream_channel_test.go` 三库与缓存回归 |
 | 2026-12-24 | 关闭 3.22 | 恢复提示滞留，父渠道选模造成误报 | 正常即退出，恢复模型按子密钥筛选 | 恢复测试与管理端状态 | 三库回归、模拟上游及前端渠道测试 |
 | 2026-09-25 | 初次建立 | 仓库中没有统一功能原理基线 | 登记路由显式未实现、Adaptor 局部未实现、AIProxyLibrary 工厂缺口和 Responses 入口差异，并区分待核查项 | Relay 路由、Adaptor 工厂、插件协议和后续维护流程 | `router/relay-router.go`、`common/api_type.go`、`relay/relay_adaptor.go`、`relay/channel/` 静态核对 |
 | 2026-09-26 | 平台站点认证与资源偏差登记 | 平台站点 2FA、现代 Session Bundle、Refresh Token 轮换和安全验证失败回退没有单独记录 | 新增 New API 2FA/Bundle、Sub2API 轮换、管理员 step-up 和资源级失败偏差记录 | 平台站点认证、同步、资源面板 | 参考项目路由和本项目适配器静态核对 |

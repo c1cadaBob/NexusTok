@@ -4060,9 +4060,7 @@ export function ChannelMutateDrawer({
                                           />
                                         </FormControl>
                                         <FormDescription>
-                                          {t(
-                                            'Higher key priority is selected first within the same channel priority.'
-                                          )}
+                                          {t(FIELD_DESCRIPTIONS.KEY_PRIORITY)}
                                         </FormDescription>
                                         <FormMessage />
                                       </FormItem>

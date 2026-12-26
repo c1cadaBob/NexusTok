@@ -131,6 +131,9 @@ test('多密钥管理表展示全局 key_id 并用 key_id 保存编辑', async (
 
   await user.click(screen.getByRole('button', { name: 'Edit' }))
   const priorityInput = await screen.findByLabelText('Key priority')
+  expect(priorityInput).toHaveAccessibleDescription(
+    /priority 0.*ignore channel priority.*by weight/i
+  )
   const weightInput = screen.getByLabelText('Weight override')
   await user.clear(priorityInput)
   await user.type(priorityInput, '12')

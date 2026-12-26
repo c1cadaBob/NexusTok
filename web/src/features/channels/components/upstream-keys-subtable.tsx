@@ -49,6 +49,7 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { FieldDescription } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -68,6 +69,7 @@ import { batchUpdateUpstreamKeyStatus, patchUpstreamKey } from '../api'
 import {
   CHANNEL_ACTIONS_COLUMN_CLASS_NAME,
   CHANNEL_STATUS_CONFIG,
+  FIELD_DESCRIPTIONS,
 } from '../constants'
 import {
   channelsQueryKeys,
@@ -862,14 +864,25 @@ function UpstreamKeyEditDialog(props: UpstreamKeyEditDialogProps) {
             </div>
           </div>
         </div>
-        <div className='grid gap-2'>
-          <Label>{t('Key priority')}</Label>
+        <div
+          role='group'
+          aria-labelledby='upstream-key-priority-label'
+          aria-describedby='upstream-key-priority-description'
+          className='grid gap-2'
+        >
+          <Label id='upstream-key-priority-label'>{t('Key priority')}</Label>
           <NumericSpinnerInput
             value={keyPriority}
             min={0}
             max={99}
             onChange={setKeyPriority}
           />
+          <FieldDescription
+            id='upstream-key-priority-description'
+            className='text-xs'
+          >
+            {t(FIELD_DESCRIPTIONS.KEY_PRIORITY)}
+          </FieldDescription>
         </div>
         <div className='flex items-center justify-between gap-3 rounded-md border p-3'>
           <Label htmlFor='upstream-key-ratio-override' className='text-sm'>

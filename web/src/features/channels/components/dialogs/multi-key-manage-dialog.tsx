@@ -27,6 +27,7 @@ import { StaticDataTable } from '@/components/data-table'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { FieldDescription } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -57,7 +58,7 @@ import {
   deleteDisabledMultiKeys,
   updateMultiKeySettings,
 } from '../../api'
-import { MULTI_KEY_FILTER_OPTIONS } from '../../constants'
+import { FIELD_DESCRIPTIONS, MULTI_KEY_FILTER_OPTIONS } from '../../constants'
 import {
   channelsQueryKeys,
   formatTimestamp,
@@ -299,6 +300,7 @@ function MultiKeySettingsDialog(props: MultiKeySettingsDialogProps) {
           <Label htmlFor='multi-key-priority'>{t('Key priority')}</Label>
           <Input
             id='multi-key-priority'
+            aria-describedby='multi-key-priority-description'
             type='number'
             min={0}
             max={99}
@@ -306,6 +308,12 @@ function MultiKeySettingsDialog(props: MultiKeySettingsDialogProps) {
             value={keyPriority}
             onChange={(event) => setKeyPriority(Number(event.target.value))}
           />
+          <FieldDescription
+            id='multi-key-priority-description'
+            className='text-xs'
+          >
+            {t(FIELD_DESCRIPTIONS.KEY_PRIORITY)}
+          </FieldDescription>
         </div>
         <div className='grid gap-2'>
           <Label htmlFor='multi-key-weight-override'>

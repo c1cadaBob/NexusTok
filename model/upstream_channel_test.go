@@ -1526,6 +1526,50 @@ func TestUpstreamChannelDatabaseCompatibility(t *testing.T) {
 			assert.Empty(t, candidates)
 			assert.Empty(t, GetRoutingKeyRecoveryState(platformRoutingKeyID))
 
+			t.Run("跨渠道零优先级密钥按权重共用一个重试档位", func(t *testing.T) {
+				migratedLegacy.Models = "gpt-4o-mini"
+				migratedLegacy.Priority = common.GetPointer(int64(-1))
+				require.NoError(t, db.Model(&migratedLegacy).Updates(map[string]any{
+					"models": migratedLegacy.Models, "priority": migratedLegacy.Priority,
+				}).Error)
+				require.NoError(t, migratedLegacy.AddAbilities(db))
+				migratedLegacy.KeyPriority = 99
+				negative, err := createChannelKey(db, &migratedLegacy, "second-legacy-key", 1, common.ChannelStatusEnabled, "", 0)
+				require.NoError(t, err)
+				require.NotNil(t, negative)
+
+				// 高优先级渠道里的零优先级密钥权重为零，应与普通渠道的零优先级密钥同档。
+				zero := &UpstreamKey{
+					ChannelID:        channel.Id,
+					ExternalID:       "zero-priority",
+					SecretCiphertext: secret,
+					Status:           UpstreamKeyStatusEnabled,
+					Models:           migratedLegacy.Models,
+					ModelsSynced:     true,
+					KeyPriority:      0,
+					ConversionRatio:  2,
+				}
+				require.NoError(t, db.Create(zero).Error)
+				for retry, want := range []struct {
+					keyID    uint
+					priority int64
+				}{
+					{platformRoutingKeyID, 903},
+					{legacyChannelKeys[0].RoutingKeyID, 0},
+					{negative.RoutingKeyID, -1},
+				} {
+					selected, err := GetChannel("default", migratedLegacy.Models, retry, nil)
+					require.NoError(t, err)
+					require.NotNil(t, selected)
+					require.NotNil(t, selected.SelectedRoutingKey)
+					assert.Equal(t, want.keyID, selected.SelectedRoutingKey.KeyID)
+					assert.Equal(t, want.priority, selected.SelectedRoutingKey.EffectivePriority)
+				}
+				exhausted, err := GetChannel("default", migratedLegacy.Models, 3, nil)
+				require.NoError(t, err)
+				assert.Nil(t, exhausted)
+			})
+
 			require.NoError(t, DeleteUpstreamData(db, []int{channel.Id}))
 			var accountCount int64
 			require.NoError(t, db.Model(&PlatformSiteAccount{}).Where("channel_id = ?", channel.Id).Count(&accountCount).Error)
@@ -1732,6 +1776,30 @@ func TestGetActivePlatformSiteChannelsReusesLastSuccessfulSnapshot(t *testing.T)
 	assert.ElementsMatch(t, []int{801, 802, 803}, ids)
 }
 
+func TestRoutingKeyPriority(t *testing.T) {
+	for _, tt := range []struct {
+		channel, key, effective int64
+	}{
+		{100, 0, 0},
+		{0, 0, 0},
+		{-1, 0, 0},
+		{10, 1, 1001},
+		{0, 99, 99},
+		{-1, 99, -1},
+	} {
+		t.Run(fmt.Sprintf("渠道%d_密钥%d", tt.channel, tt.key), func(t *testing.T) {
+			channel := &Channel{Priority: &tt.channel}
+			for _, selected := range []*RoutingKeySelection{
+				channelKeySelection(channel, &ChannelKey{KeyPriority: tt.key}),
+				upstreamKeySelection(channel, &UpstreamKey{KeyPriority: tt.key}),
+			} {
+				assert.Equal(t, tt.key, selected.KeyPriority, selected.Source)
+				assert.Equal(t, tt.effective, selected.EffectivePriority, selected.Source)
+			}
+		})
+	}
+}
+
 func TestSelectChannelByUpstreamKeyMergesParentsAndFiltersChildren(t *testing.T) {
 	previousDB := DB
 	previousSecret := common.CryptoSecret
@@ -1931,6 +1999,7 @@ func TestPlatformSiteRoutingUsesModelMappingWithChildAbilities(t *testing.T) {
 	assert.True(t, IsChannelEnabledForGroupModel("default", "alias-model", channel.Id))
 	assert.False(t, IsChannelEnabledForGroupModel("default", "blocked-model", channel.Id))
 
+	require.NoError(t, db.Model(key).Update("key_priority", 0).Error)
 	common.MemoryCacheEnabled = true
 	InitChannelCache()
 	cached, err := GetRandomSatisfiedChannel("default", "alias-model", 0, nil)
@@ -1939,6 +2008,8 @@ func TestPlatformSiteRoutingUsesModelMappingWithChildAbilities(t *testing.T) {
 	require.NotNil(t, cached.SelectedUpstreamKey)
 	assert.Equal(t, channel.Id, cached.Id)
 	assert.Equal(t, key.ID, cached.SelectedUpstreamKey.ID)
+	require.NotNil(t, cached.SelectedRoutingKey)
+	assert.Zero(t, cached.SelectedRoutingKey.EffectivePriority)
 
 	assert.Contains(t, GetGroupEnabledModels("default"), "alias-model")
 }

@@ -384,7 +384,10 @@ export const FIELD_DESCRIPTIONS = {
   GROUP: 'User groups that can access this channel. ',
   MODEL_MAPPING:
     'Map request model names to actual provider model names (JSON format)',
-  PRIORITY: 'Higher priority channels are selected first',
+  PRIORITY:
+    'Channel priority applies only to keys with priority 1–99. Higher values take precedence.',
+  KEY_PRIORITY:
+    'Keys with priority 0 ignore channel priority and are selected by weight across channels. For 1–99, channel priority comes first, then key priority.',
   WEIGHT: 'Used for load balancing. Higher weight = more requests',
   TEST_MODEL: 'Model to use when testing channel connectivity',
   AUTO_BAN: 'Automatically disable channel on repeated failures',

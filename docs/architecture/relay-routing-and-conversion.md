@@ -1,7 +1,7 @@
 # Relay 路由、渠道选择与协议转换
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-24
+> 事实基线日期：2026-12-26
 > 主要代码来源：`router/relay-router.go`、`router/video-router.go`、`router/task-router.go`、`router/task-plugin-protocol-router.go`、`middleware/distributor.go`、`service/channel_select.go`、`model/channel_cache.go`、`model/upstream_routing.go`、`relay/relay_adaptor.go`、`relay/common/relay_info.go`、`relaykit/`
 > 关联详细文档：[`../key-routing-strategy.md`](../key-routing-strategy.md)、[`../upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md)、[`provider-capability-matrix.md`](./provider-capability-matrix.md)
 
@@ -73,17 +73,21 @@ Auto Group 的跨分组重试在 `service/channel_select.go`；渠道排序、�
 
 ## 4. 渠道和密钥选择
 
-渠道路由必须同时考虑父渠道和密钥层：
+数据库路径 `GetChannel` 与缓存路径 `GetRandomSatisfiedChannel` 都通过
+`selectChannelByRoutingKey` 选择密钥。
 
 ```text
 请求模型/用户组/约束
-  -> 父渠道 enabled、模型能力、过期和平台状态
-  -> 父渠道 priority
-  -> Routing Key / Channel Key / Platform Site 子密钥过滤
-  -> key_priority
-  -> weight 加权选择
-  -> 上游密钥解密和 Header/参数准备
+  -> 筛选可用渠道，展开普通密钥和平台子密钥
+  -> 按来源校验模型、状态、健康、额度、有效期和凭据可用性
+  -> 计算各密钥的 effective_priority，去重后降序排列
+  -> 按当前分组的重试索引选档，档内按密钥权重随机选择
+  -> 使用选中密钥准备上游 Header 和参数
 ```
+
+密钥优先级为 `0` 时，有效优先级固定为 `0`，各渠道符合条件的零优先级密钥只占一个档位。
+密钥优先级为 `1..99` 时，沿用 `渠道优先级 × 100 + 密钥优先级`。指定渠道和亲和命中
+仍限定候选渠道，显式指定密钥的测试仍使用对应的 `key_id`。
 
 统一 `routing_keys.id` 是稳定的 `key_id`；普通密钥和平台站点子密钥的详细规则、迁移兼容和管理员可见字段以[`key-routing-strategy.md`](../key-routing-strategy.md)和[`upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md)为准。没有证据时不能把渠道名称推断为可用模型集合。
 
@@ -150,6 +154,7 @@ NewAPI 与 Sub2API 的管理地址和 Relay 地址分开保存：
 
 | 日期 | 变更类型 | 变更前 | 变更后 | 影响范围 | 验证依据 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-26 | 按有效优先级选档 | 渠道优先级影响全部密钥 | 零优先级密钥跨渠道同档，其他密钥沿用原公式 | 缓存与数据库路由、按档重试 | `TestPlatformSiteRoutingUsesModelMappingWithChildAbilities`、`TestUpstreamChannelDatabaseCompatibility` |
 | 2026-12-24 | 恢复测试选模 | 选定密钥后仍沿用父渠道默认模型 | 按子密钥能力选模型再推断测试端点，保留原密钥复核 | 平台站点恢复 | `TestRoutingKeyRecoveryUsesSelectedKeyModels` |
 | 2026-09-25 | 初次建立 | 仓库中没有统一功能原理基线 | 建立入口、分发、密钥选择、转换、流式和 Usage 的实现说明 | `router/`、`middleware/distributor.go`、`model/*routing*`、`relay/`、`relaykit/` | 路由、Adaptor 注册、流式列表和路由选择代码静态核对 |
 | 2026-09-30 | 平台站点 NewAPI 路由与地址校准 | 平台站点 `key_id`、错误 RoutingKey 关系、管理/Relay 地址和别名模型判断边界不统一，存在错误 Key 或重复 `/v1` 的风险 | 以 `RoutingKey.ID` 为规范身份并按渠道/来源/来源记录修复关系；兼容同渠道历史 `UpstreamKey.ID`；管理/Relay 地址分离并规范化 Relay 根地址；模型映射后统一判断真实上游能力；使用完整子密钥 Bearer 认证 | `model/routing_key.go`、`model/upstream_channel.go`、`model/channel.go`、`service/upstream_site.go`、NewAPI/Sub2API 平台站点 | `go test ./model ./controller ./service ./relay/channel/newapi ./relay/common`、脱敏 HTTP fixture 和 SQLite |

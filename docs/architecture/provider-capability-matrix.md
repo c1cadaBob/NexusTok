@@ -1,7 +1,7 @@
 # 渠道能力矩阵
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-24
+> 事实基线日期：2026-12-26
 > 主要代码来源：`constant/channel.go`、`constant/api_type.go`、`common/api_type.go`、`relay/relay_adaptor.go`、`relay/common/relay_info.go`、`relay/channel/*/adaptor.go`、`router/relay-router.go`、`router/task-plugin-protocol-router.go`
 > 关联详细文档：[`README.md`](./README.md)、[`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md)、[`implementation-deviations.md`](./implementation-deviations.md)、[`../key-routing-strategy.md`](../key-routing-strategy.md)
 
@@ -10,6 +10,10 @@
 本矩阵覆盖 `constant.ChannelTypeNames` 当前登记的全部渠道类型（包括 `Unknown`，不包括仅用于计数的 `ChannelTypeDummy`）。表中的“API 映射”来自 `common.ChannelType2APIType`，“Adaptor”来自 `relay.GetAdaptor`；“任务映射”来自 `taskPluginKeys`。没有专门 API 映射的渠道，代码通常返回 OpenAI API 类型并把 `success` 设为 `false`，但 Task Plugin 类型明确返回无映射，不能误当成 OpenAI。
 
 “支持”只表示存在当前代码入口或具体转换方法；它不表示供应商全部模型或所有参数都可用。某个 Adaptor 方法显式返回 `not implemented` 时，仅记录该方法能力，不扩大为整个渠道不可用。
+
+经过统一密钥选择的请求遵循同一套[密钥调度规则](../key-routing-strategy.md)。
+普通密钥和 New API、Sub2API 子密钥在优先级为 `0` 时忽略渠道优先级，跨渠道同档加权选择。
+优先级为 `1..99` 时仍按渠道优先级和密钥优先级排序。该规则只对满足模型和分组等条件的候选生效。
 
 ## 2. 矩阵
 
@@ -219,6 +223,7 @@ Dashboard Refresh、Refresh Token、Session Restore 与反向代理子路径的�
 
 | 日期 | 变更类型 | 变更前 | 变更后 | 影响范围 | 验证依据 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-26 | 公共密钥调度规则 | 零优先级密钥继承渠道优先级 | 有效优先级统一为 0，供应商能力和端点不变 | 普通密钥及平台子密钥 | `effectiveRoutingKeyPriority`、`TestRoutingKeyPriority` |
 | 2026-12-24 | 平台站点恢复测试 | 自动测试忽略子密钥之间的模型差异 | New API 和 Sub2API 复用子密钥模型快照、允许列表和分组能力，缺少匹配模型时跳过。未新增上游协议或端点 | 平台密钥恢复 | `RoutingKeyRecoveryCandidate.TestModels`、`GetRoutingKeyForRecoveryTest` |
 | 2026-09-25 | 初次建立 | 仓库中没有统一功能原理基线 | 覆盖 `ChannelTypeNames` 当前全部渠道类型，并区分 API 映射、Adaptor、可路由能力和任务插件 | `constant/channel.go`、`common/api_type.go`、`relay/relay_adaptor.go`、`relay/channel/`、路由 | 渠道常量、API 映射、Adaptor 工厂、任务映射和流式列表静态核对 |
 | 2026-09-26 | 平台站点资源能力补充 | NewAPI/Sub2API 仅以渠道类型和适配器入口描述，未区分登录、刷新、资源和失败回退 | 以参考源真实路由登记 2FA、Bundle/轮换、身份/额度/分组/端点/密钥/模型资源及快照回退 | 平台站点管理与路由前置资源同步 | 参考项目路由、DTO、权限和失败语义静态核对 |

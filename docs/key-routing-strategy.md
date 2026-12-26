@@ -1,7 +1,7 @@
 # 密钥调度策略与日志可观测性
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-24
+> 事实基线日期：2026-12-26
 > 主要代码来源：`model/routing_key.go`、`model/upstream_routing.go`、`middleware/distributor.go`、`service/channel_select.go`、`controller/channel-test.go`、`model/channel_cache.go`
 > 关联架构文档：[`docs/architecture/relay-routing-and-conversion.md`](architecture/relay-routing-and-conversion.md)、[`docs/architecture/provider-capability-matrix.md`](architecture/provider-capability-matrix.md)、[`docs/architecture/implementation-deviations.md`](architecture/implementation-deviations.md)、[`平台站点资源获取比较`](platform-site-resource-acquisition-comparison.md)
 
@@ -90,7 +90,7 @@
 
 ## 4. 统一调度策略
 
-迁移后，调度候选不再是单纯“渠道”，而是“渠道 + 密钥”的组合。每个候选都会解析成统一的 `RoutableKey`：
+调度候选由渠道和具体密钥组成。`RoutingKeySelection` 保存密钥选择结果，主要调度和诊断字段如下。
 
 - `key_id`：全局密钥 ID；
 - `key_source`：`key_channel` 或 `platform_site`；
@@ -105,17 +105,17 @@
 
 ### 4.1 有效优先级
 
-有效优先级计算公式为：
+普通单密钥、多密钥和平台站点子密钥共用 `model/upstream_routing.go` 中的
+`effectiveRoutingKeyPriority`。服务端按具体密钥的 `key_priority` 计算本次调度的有效优先级。
 
-```text
-effective_priority = channel_priority * 100 + key_priority
-```
+| 密钥优先级 | 有效优先级 `effective_priority` | 选择规则 |
+| --- | --- | --- |
+| `0`（默认值） | `0` | 忽略渠道优先级。同一次调度中符合条件的零优先级密钥跨渠道按权重共同参与选择。 |
+| `1..99` | `channel_priority * 100 + key_priority` | 先比较渠道优先级，再比较密钥优先级，数值越大越优先。 |
 
-其中：
-
-- `channel_priority` 来自渠道优先级；
-- `key_priority` 来自具体密钥，服务端限制为 `0..99`；
-- 这样同一渠道内的密钥可以在渠道优先级范围内做精细排序，但不会越过下一个渠道优先级区间。
+例如，渠道优先级分别为 `9`、`0`、`-1` 时，三个渠道中优先级为 `0` 的密钥都在同一档。
+这一档排在有效优先级 `903`（渠道 `9`、密钥 `3`）之后、`-1`（渠道 `-1`、密钥 `99`）之前。
+调整渠道优先级不会改变零优先级密钥的档位。密钥的可用条件和权重仍独立生效。
 
 ### 4.2 权重选择
 
@@ -186,12 +186,9 @@ effective_priority = channel_priority * 100 + key_priority
 
 ### 5.1 普通分组
 
-普通分组内，重试按有效优先级从高到低切换：
-
-1. 第一次请求选择最高 `effective_priority` 的候选集合；
-2. 第一次重试选择第二高 `effective_priority`；
-3. 依次类推；
-4. 如果重试索引超过当前分组可用有效优先级数量，则视为该分组无更多可用候选。
+每次选择时，系统对当前分组内可用密钥的 `effective_priority` 去重并降序排列。
+`retry=0` 选择最高档，`retry=1` 选择第二档，以此类推。重试索引达到档位数时返回无候选。
+候选不变时，所有零优先级密钥只占一个档位，重试不会逐条尝试同档的其他密钥。
 
 ### 5.2 `auto` 分组
 
@@ -388,7 +385,8 @@ Admin Key step-up 拒绝只标记资源为 `secure_verification_required`，不�
 - 前端连续点击使用防抖合并请求；
 - 更新失败时恢复服务端值。
 
-编辑弹窗仍保留，用于精确输入倍率、权重和允许模型等配置。
+渠道表单、普通多密钥编辑弹窗和平台子密钥编辑弹窗均说明优先级为 `0` 时忽略渠道优先级。
+编辑弹窗仍可用于精确输入倍率、权重和允许模型等配置。
 
 平台站点子密钥展开后，子表根区域与渠道主表滚动容器的可视宽度对齐，不随整张渠道宽表扩展。桌面端不再创建独立的子密钥横向滚动容器，渠道主表滚动容器统一承载子密钥宽表的左右移动；普通表格模式使用 `table-container`，分体表头模式使用 `data-table-scroll-container` 作为渠道级滚动基准。子表根区域只限制可视宽度并使用普通相对定位，不使用 `sticky left-0` 固定整张子密钥宽表，因此密钥 ID、名称、密钥、状态、模型、倍率、优先级、权重和同步时间等普通字段会随渠道主表横向滚动。子密钥操作列固定在当前可视区域右侧，并使用不透明背景和较高层级覆盖滚动中的字段内容。纵向滚动时，固定行为只作用于展开子表范围，不提升为页面级固定。子表进入渠道页面时默认折叠，展开状态不写入或读取 localStorage；用户手动展开只在当前页面生命周期内有效。子表不提供多选、全选或批量启停工具栏，保留每个密钥行的单独启用/停用、编辑、测试、余额、拉取模型和删除操作。移动端继续使用移动端子密钥列表自己的布局。
 
@@ -411,7 +409,7 @@ Admin Key step-up 拒绝只标记资源为 `secure_verification_required`，不�
 - `key_source`：`key_channel` 或 `platform_site`；
 - `key_priority`：密钥优先级；
 - `key_weight`：本次选择使用的密钥权重；
-- `effective_priority`：渠道优先级与密钥优先级合成后的有效优先级；
+- `effective_priority`：本次选择的有效优先级，密钥优先级为 `0` 时记录数值 `0`；
 - `multi_key_index`：普通多密钥兼容索引；
 - `upstream_key_id`：平台站点子密钥内部 ID；
 - `upstream_key_name`、`upstream_key_ratio`、`upstream_key_weight`：平台站点兼容诊断字段。
@@ -453,6 +451,7 @@ Admin Key step-up 拒绝只标记资源为 `secure_verification_required`，不�
 
 | 日期 | 变更类型 | 变更前 | 变更后 | 影响范围 | 验证依据 |
 | --- | --- | --- | --- | --- | --- |
+| 2026-12-26 | 零优先级密钥调度 | 零优先级密钥按渠道优先级分档 | 同一候选集合内统一按有效优先级 0 加权选择，1～99 继续使用原公式 | 普通密钥、平台子密钥、重试档位、管理端说明和日志 | `TestRoutingKeyPriority`、`TestUpstreamChannelDatabaseCompatibility`、渠道组件测试 |
 | 2026-12-24 | 密钥恢复与选模 | 自动测试沿用父渠道默认模型，恢复正常后可能保留计划 | 限定子密钥有效模型，窗口正常时立即清除计划 | 健康样本与测试入口 | 见第 14.22 节 |
 | 2026-09-25 | 补充架构索引与元信息 | 已有密钥调度详细规则没有统一事实基线和架构入口 | 增加事实基线、代码来源、架构分工和变更记录；保留统一 `key_id`、候选和日志细节 | Routing Key、平台站点、模型获取、测试和管理员日志 | `model/upstream_routing.go`、`model/routing_key.go`、`middleware/distributor.go` 静态核对 |
 | 2026-09-26 | 平台站点资源同步补充 | 调度文档只描述站点总快照和子密钥能力，未记录资源来源与部分失败处理 | 补充 New API/Sub2API 资源接口、端点来源、管理/Relay 分离、安全验证失败和旧快照保留规则 | 平台站点同步、路由过滤、管理员诊断 | 参考项目路由、`service/upstream_site_adapters.go` 与资源模型设计核对 |

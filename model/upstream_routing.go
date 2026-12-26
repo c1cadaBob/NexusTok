@@ -30,6 +30,14 @@ func buildKeyChannelRoutingKey(channel *Channel) *UpstreamKey {
 	return key
 }
 
+func effectiveRoutingKeyPriority(channelPriority, keyPriority int64) int64 {
+	// 零优先级密钥跨渠道共用同一档位。
+	if keyPriority == 0 {
+		return 0
+	}
+	return channelPriority*100 + keyPriority
+}
+
 func channelKeySelection(channel *Channel, key *ChannelKey) *RoutingKeySelection {
 	if channel == nil || key == nil {
 		return nil
@@ -43,7 +51,7 @@ func channelKeySelection(channel *Channel, key *ChannelKey) *RoutingKeySelection
 		Secret:            key.Secret,
 		Name:              MaskTokenKey(key.Secret),
 		KeyPriority:       priority,
-		EffectivePriority: channel.GetPriority()*100 + priority,
+		EffectivePriority: effectiveRoutingKeyPriority(channel.GetPriority(), priority),
 		Weight:            key.EffectiveWeight(),
 		AutoWeight:        key.AutoWeight(),
 		ConversionRatio:   key.ConversionRatio,
@@ -65,7 +73,7 @@ func upstreamKeySelection(channel *Channel, key *UpstreamKey) *RoutingKeySelecti
 		Secret:            key.Secret,
 		Name:              key.Name,
 		KeyPriority:       priority,
-		EffectivePriority: channel.GetPriority()*100 + priority,
+		EffectivePriority: effectiveRoutingKeyPriority(channel.GetPriority(), priority),
 		Weight:            key.EffectiveWeight(),
 		AutoWeight:        key.AutoWeight(),
 		ConversionRatio:   key.ConversionRatio,

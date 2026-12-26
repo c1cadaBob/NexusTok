@@ -596,6 +596,10 @@ export const STATIC_I18N_KEYS = [
   'No enabled tokens available',
   'Redirecting to chat page...',
 
+  // 渠道和密钥优先级说明
+  'Channel priority applies only to keys with priority 1–99. Higher values take precedence.',
+  'Keys with priority 0 ignore channel priority and are selected by weight across channels. For 1–99, channel priority comes first, then key priority.',
+
   // Channel upstream updates
   'No processable upstream model updates for this channel',
   'Upstream model updates applied: {{added}} added, {{removed}} removed, {{ignored}} ignored this time, {{totalIgnored}} total ignored models',
