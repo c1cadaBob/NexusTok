@@ -59,3 +59,24 @@ func TestVeoParseTaskResultTreatsMissingDoneAsInProgress(t *testing.T) {
 		}
 	}
 }
+
+func TestGoogleVeoSubmitOneVideo(t *testing.T) {
+	source, err := builtinplugins.Source("google")
+	require.NoError(t, err)
+	plugin, err := jsplugin.NewRegistry().RegisterFactory(source, jsplugin.Options{Key: "google"})
+	require.NoError(t, err)
+	result, err := plugin.Engine.Call(t.Context(), "buildSubmitRequest", map[string]any{
+		"baseUrl": "https://example.org", "upstreamModel": "veo-3.1-generate-preview",
+		"requestBody": map[string]any{"prompt": "海浪", "duration": 8, "metadata": map[string]any{"numberOfVideos": 2, "sampleCount": 3, "resolution": "720P"}},
+	})
+	require.NoError(t, err)
+	raw, err := common.Marshal(result)
+	require.NoError(t, err)
+	var request struct {
+		Body struct {
+			Parameters map[string]any `json:"parameters"`
+		} `json:"body"`
+	}
+	require.NoError(t, common.Unmarshal(raw, &request))
+	assert.Equal(t, map[string]any{"durationSeconds": float64(8), "sampleCount": float64(1), "resolution": "720p"}, request.Body.Parameters)
+}

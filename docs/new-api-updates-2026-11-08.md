@@ -140,7 +140,7 @@
 | 86 | 12-13 | [4a07196d](https://github.com/QuantumNous/new-api/commit/4a07196d74e838d910bad3de4e323300ac0955b5) | 依赖 | 更新表单解析器依赖 | 维护 |
 | 87 | 12-13 | [657fcd76](https://github.com/QuantumNous/new-api/commit/657fcd7636d48f1adb80905f6f750c20909ac267) | 依赖 | 更新图标包 | 维护 |
 | 88 | 12-13 | [1a28c9d0](https://github.com/QuantumNous/new-api/commit/1a28c9d07708a05d111640ee8ff3513cb00e2993) | 选配 | 百炼视频增加 happywan | 独立评估 |
-| 89 | 12-13 | [8cbf6f6f](https://github.com/QuantumNous/new-api/commit/8cbf6f6f64348129c7e4f2de4f31af01ae8a9fbd) | 任务 | Vidu 结果与制品优先使用水印视频 | 待核对 |
+| 89 | 12-13 | [8cbf6f6f](https://github.com/QuantumNous/new-api/commit/8cbf6f6f64348129c7e4f2de4f31af01ae8a9fbd) | 任务 | Vidu 结果与制品优先使用水印视频 | 已修复 |
 | 90 | 12-13 | [f165fba6](https://github.com/QuantumNous/new-api/commit/f165fba68efae4ba8e9dfcb0f904c5dd0e418eea) | 转发 | Chat 和 Responses 支持自定义工具双向转换 | 待核对 |
 | 91 | 12-13 | [464c5899](https://github.com/QuantumNous/new-api/commit/464c589982263194e1cd1a80d375861707abbc5c) | 计费 | 低额度通知按实际结算后的余额判断 | 待核对 |
 | 92 | 12-13 | [abb94811](https://github.com/QuantumNous/new-api/commit/abb94811a6128699c556f08e9614557f77820f32) | 任务 | 声明豆包草稿对视频协议的依赖 | 待核对 |
@@ -168,7 +168,7 @@
 | 109 | 12-19 | [bd900c86](https://github.com/QuantumNous/new-api/commit/bd900c868ca578dbb1316288233fa86cacea929d) | 选配 | Gemini Helium 思考等级 | 已修复 |
 | 110 | 12-21 | [712452ff](https://github.com/QuantumNous/new-api/commit/712452ffe007248016bf678228210b73af3f1204) | 转发 | 兼容常用 Base64 变体并将无效媒体输入返回 400 | 待核对 |
 | 111 | 12-22 | [a301bc17](https://github.com/QuantumNous/new-api/commit/a301bc17decaecce6a2277b7c9a2f793849d5ee0) | 插件 | 百炼语音转写与字段时长限制 | 独立评估 |
-| 112 | 12-22 | [74c0c729](https://github.com/QuantumNous/new-api/commit/74c0c729fb9bd1998ea554d4f953ade3fac6b363) | 任务 | 更新 Vidu 并补水印用例 | 待核对 |
+| 112 | 12-22 | [74c0c729](https://github.com/QuantumNous/new-api/commit/74c0c729fb9bd1998ea554d4f953ade3fac6b363) | 任务 | 更新 Vidu 并补水印用例 | 已修复 |
 | 113 | 12-22 | [820c4e6b](https://github.com/QuantumNous/new-api/commit/820c4e6bca6cf0418627a114f1bf3b268f71d1b0) | 维护 | 发布前核对插件市场同步 | 维护 |
 | 114 | 12-22 | [caedc72f](https://github.com/QuantumNous/new-api/commit/caedc72f93b9e2f1fd711b211d8c9215d8ad519d) | 计费 | 订阅额度退款与预扣记录同事务提交 | 已修复 |
 | 115 | 12-22 | [0fb8bc03](https://github.com/QuantumNous/new-api/commit/0fb8bc0336a1b4cf98d40c590344d311e7daffd1) | 异构 | Linux amd64 无 AVX 构建兼容性修复 | 不适用 |
@@ -189,7 +189,7 @@
 | 130 | 12-23 | [96fbc6bb](https://github.com/QuantumNous/new-api/commit/96fbc6bb1aac76bfc5677e59088afd33668bdbf8) | 插件 | 请求插件共享模型匹配并支持正则 | 独立评估 |
 | 131 | 12-23 | [7a6baa0c](https://github.com/QuantumNous/new-api/commit/7a6baa0cba5becf8c76ab0352ee3ade0086570d0) | 界面 | 用户抽屉的订阅表格保持宽度 | 待核对 |
 | 132 | 12-23 | [1e4ca0b2](https://github.com/QuantumNous/new-api/commit/1e4ca0b24e2972a2c53047923d12b58dcc2c0563) | 维护 | 登录流程过期测试使用保留期常量 | 维护 |
-| 133 | 12-23 | [159636f1](https://github.com/QuantumNous/new-api/commit/159636f1da5191f1ee8e2fea1f051d1557097555) | 任务 | Google Veo 使用 sampleCount 传视频数量 | 待核对 |
+| 133 | 12-23 | [159636f1](https://github.com/QuantumNous/new-api/commit/159636f1da5191f1ee8e2fea1f051d1557097555) | 任务 | Google Veo 使用 sampleCount 传视频数量 | 已修复 |
 | 134 | 12-23 | [e45011db](https://github.com/QuantumNous/new-api/commit/e45011db171a61ca6e83926cb47c88f86016d36f) | 选配 | 令牌分组允许恢复为跟随用户分组 | 独立评估 |
 | 135 | 12-23 | [73d610e3](https://github.com/QuantumNous/new-api/commit/73d610e319117529c33c7f3c751cb878591183b3) | 支付 | 保留结账与手工履约的精确充值数量 | 独立评估 |
 | 136 | 12-23 | [ba83a025](https://github.com/QuantumNous/new-api/commit/ba83a025c253a3d213ff355591094857a140983d) | 支付 | Stripe 结账使用实际折扣与数量 | 独立评估 |
