@@ -84,6 +84,34 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 					testAtomicSettlement(t, db)
 				})
 			}
+			t.Run("签到记录和余额原子提交", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&model.Checkin{}))
+				settings := operation_setting.GetCheckinSetting()
+				old := *settings
+				t.Cleanup(func() { *settings = old })
+				*settings = operation_setting.CheckinSetting{Enabled: true, MinQuota: 5, MaxQuota: 5}
+				user := model.User{Username: "checkin_matrix", Quota: common.MaxWalletQuota - 4}
+				require.NoError(t, db.Create(&user).Error)
+				t.Cleanup(func() {
+					assert.NoError(t, db.Where("user_id = ?", user.Id).Delete(&model.Checkin{}).Error)
+					assert.NoError(t, db.Unscoped().Delete(&user).Error)
+				})
+				_, err := model.UserCheckin(user.Id)
+				require.Error(t, err)
+				assert.Equal(t, user.Quota, getUserQuota(t, user.Id))
+				var count int64
+				require.NoError(t, db.Model(&model.Checkin{}).Where("user_id = ?", user.Id).Count(&count).Error)
+				assert.Zero(t, count)
+				require.NoError(t, model.DecreaseUserQuota(user.Id, 1, false))
+				award, err := model.UserCheckin(user.Id)
+				require.NoError(t, err)
+				assert.Equal(t, 5, award.QuotaAwarded)
+				_, err = model.UserCheckin(user.Id)
+				require.Error(t, err)
+				assert.Equal(t, common.MaxWalletQuota, getUserQuota(t, user.Id))
+				require.NoError(t, db.Model(&model.Checkin{}).Where("user_id = ?", user.Id).Count(&count).Error)
+				assert.EqualValues(t, 1, count)
+			})
 			t.Run("停机写回与并发预扣", func(t *testing.T) { testUsageShutdown(t, db) })
 			runFixedPriceAccountingCases(t, db)
 			t.Run("音频按次计价", func(t *testing.T) { testAudioPerRequestSettlement(t, db, false) })
