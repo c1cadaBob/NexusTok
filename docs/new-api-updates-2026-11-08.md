@@ -193,7 +193,7 @@
 | 134 | 12-23 | [e45011db](https://github.com/QuantumNous/new-api/commit/e45011db171a61ca6e83926cb47c88f86016d36f) | 选配 | 令牌分组允许恢复为跟随用户分组 | 已修复 |
 | 135 | 12-23 | [73d610e3](https://github.com/QuantumNous/new-api/commit/73d610e319117529c33c7f3c751cb878591183b3) | 支付 | 保留结账与手工履约的精确充值数量 | 独立评估 |
 | 136 | 12-23 | [ba83a025](https://github.com/QuantumNous/new-api/commit/ba83a025c253a3d213ff355591094857a140983d) | 支付 | Stripe 结账使用实际折扣与数量 | 独立评估 |
-| 137 | 12-23 | [eeed74f5](https://github.com/QuantumNous/new-api/commit/eeed74f5f06ab150c11d6b69f034a904b857b692) | 运维 | Compose 增加三分钟优雅停机期 | 待核对 |
+| 137 | 12-23 | [eeed74f5](https://github.com/QuantumNous/new-api/commit/eeed74f5f06ab150c11d6b69f034a904b857b692) | 运维 | Compose 增加三分钟优雅停机期 | 已修复 |
 | 138 | 12-23 | [e608ed09](https://github.com/QuantumNous/new-api/commit/e608ed091293e2a3871a91fafc05de06fe127527) | 支付 | Pancake 查询订单暂时失败时触发回调重试 | 独立评估 |
 | 139 | 12-23 | [97eef98d](https://github.com/QuantumNous/new-api/commit/97eef98d8faba96203a11c0f8ac6be4bb1ac5c51) | 计费 | Responses 按工具用量统计搜索次数 | 待核对 |
 | 140 | 12-23 | [b373c5fe](https://github.com/QuantumNous/new-api/commit/b373c5feed4867f920b82c325d2a5cbe8bea603e) | 计费 | Imagen 和即梦按交付图片数结算 | 待核对 |

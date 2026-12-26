@@ -187,7 +187,7 @@ Redis 只作为缓存、Session 和限流控制面，不参与业务数据恢复
 docker compose exec -T postgres pg_dump -U root nexustok > /secure-backup/nexustok-$(date +%F).sql
 cp .env /secure-backup/nexustok.env
 docker compose pull
-docker compose up -d
+docker compose up -d --timeout 180
 docker compose ps
 ```
 
@@ -277,3 +277,9 @@ Root 管理功能等同拥有宿主机 Docker 控制权。
 ![宝塔面板 Docker 安装](https://github.com/user-attachments/assets/7a6fc03e-c457-45e4-b8f9-184508fc26b0)
 
 > 截图仅用于说明面板入口；生产环境仍应按本文的 Compose、健康检查和备份流程执行。
+
+## 2026-12-26 应用容器停机等待时间
+
+**变更前** 应用默认等待在途请求 120 秒，Compose 未显式指定应用的停机宽限期，容器可能在流结束前被强制终止。
+
+**变更后** 生产和开发模板为 `nexustok` 配置 `stop_grace_period: 3m`。手动维护的旧部署需要同步这一项，位置与 `restart` 同级。仅拉取镜像不会改变本地模板。首次切换按上文使用 `--timeout 180`，部署脚本也给旧应用相同的等待时间。自定义 `SHUTDOWN_TIMEOUT_SECONDS` 时需要为 HTTP 请求结束后的看板写回留出时间。此项不保证进程崩溃或强制终止时保存全部数据。

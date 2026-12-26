@@ -28,6 +28,7 @@ services:
     image: nexustok-dev:local
     container_name: nexustok-dev
     restart: unless-stopped
+    stop_grace_period: 3m
     ports:
       - "3030:3030"
     volumes:

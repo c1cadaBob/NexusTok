@@ -29,6 +29,7 @@ services:
     image: c1cadabob/nexustok:latest
     container_name: nexustok
     restart: always
+    stop_grace_period: 3m
     command: --log-dir /app/logs
     ports:
       - "3030:3030"

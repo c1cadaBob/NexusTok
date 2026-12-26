@@ -134,7 +134,7 @@ docker compose pull
 echo -e "${GREEN}✓${NC} 镜像拉取完成"
 
 echo "停止 NexusTok 应用容器，先校验数据库和缓存..."
-docker compose stop nexustok >/dev/null 2>&1 || true
+docker compose stop --timeout 180 nexustok >/dev/null 2>&1 || true
 
 echo "启动 PostgreSQL 和 Redis..."
 docker compose up -d postgres redis
