@@ -18,6 +18,7 @@ type TwoFA struct {
 	IsEnabled      bool           `json:"is_enabled"`
 	FailedAttempts int            `json:"failed_attempts" gorm:"default:0"`
 	LockedUntil    *time.Time     `json:"locked_until,omitempty"`
+	LastUsedStep   int64          `json:"-" gorm:"not null;default:0"` // 备用码不改变动态码的消费记录
 	LastUsedAt     *time.Time     `json:"last_used_at,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
@@ -275,25 +276,35 @@ func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
 		return false, fmt.Errorf("账户已被锁定，请在%v后重试", t.LockedUntil.Format("2006-01-02 15:04:05"))
 	}
 
-	// 验证TOTP码
-	if !common.ValidateTOTPCode(t.Secret, code) {
-		// 增加失败次数
-		if err := t.IncrementFailedAttempts(); err != nil {
-			return false, err
-		}
-		return false, nil
+	if !t.IsEnabled {
+		return false, ErrTwoFANotEnabled
 	}
+	ok, err := t.consumeTOTP(DB, code)
+	if errors.Is(err, ErrTwoFACodeInvalid) {
+		return false, t.IncrementFailedAttempts()
+	}
+	return ok, err
+}
 
-	// 验证成功，重置失败次数并更新最后使用时间
+// 首次启用、登录和敏感操作共用同一个时间段。并发重复提交不计入猜错次数。
+func (t *TwoFA) consumeTOTP(tx *gorm.DB, code string) (bool, error) {
 	now := time.Now()
-	t.FailedAttempts = 0
-	t.LockedUntil = nil
-	t.LastUsedAt = &now
-
-	if err := t.updateUsageState(); err != nil {
-		return false, err
+	if !common.ValidateTOTPCodeAt(t.Secret, code, now) {
+		return false, ErrTwoFACodeInvalid
 	}
-
+	step := now.Unix() / common.TOTPPeriod
+	result := tx.Model(&TwoFA{}).
+		Where("id = ? AND user_id = ? AND is_enabled = ?", t.Id, t.UserId, t.IsEnabled).
+		Where("last_used_step < ? AND (locked_until IS NULL OR locked_until <= ?)", step, now).
+		Updates(map[string]any{
+			"is_enabled": true, "last_used_step": step, "last_used_at": now,
+			"failed_attempts": 0, "locked_until": nil,
+		})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return false, result.Error
+	}
+	t.IsEnabled, t.LastUsedStep, t.LastUsedAt = true, step, &now
+	t.FailedAttempts, t.LockedUntil = 0, nil
 	return true, nil
 }
 

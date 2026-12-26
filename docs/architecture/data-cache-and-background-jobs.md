@@ -760,3 +760,9 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 **变更前** MySQL 的可重复读事务在套餐缓存未命中时，可能先读取套餐建立快照，再等待同一用户的其他购买事务提交，导致限购计数过旧。
 
 **变更后** `CompleteSubscriptionOrder` 和 `PurchaseSubscriptionWithBalance` 都在用户加锁后才调用 `getSubscriptionPlanByIdTx`。MySQL 和 PostgreSQL 沿用 `lockForUpdate`，SQLite 仍依靠事务串行写入。保留原套餐缓存和限购条件，不增加索引、缓存键或后台对账任务。
+
+## 2026-12-26 两步验证迁移
+
+变更前，`two_fas.last_used_at` 同时记录动态码和备用码的使用时间，无法独立判断动态码是否已使用。
+
+变更后，主节点 `model.InitDB` 经 AutoMigrate 为 `two_fas` 增加非空整数 `last_used_step`，历史行默认 0。首个新版本成功验证开始记录时间段，旧节点不执行这项检查。升级时先迁移主库并尽快切换全部鉴权节点。日志库无表结构变更。

@@ -4,14 +4,15 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
 )
 
 const (
+	TOTPPeriod = 30
 	// 备用码配置
 	BackupCodeLength = 8 // 备用码长度
 	BackupCodeCount  = 4 // 生成备用码数量
@@ -27,22 +28,22 @@ func GenerateTOTPSecret(accountName string) (*otp.Key, error) {
 	return totp.Generate(totp.GenerateOpts{
 		Issuer:      issuer,
 		AccountName: accountName,
-		Period:      30,
+		Period:      TOTPPeriod,
 		Digits:      otp.DigitsSix,
 		Algorithm:   otp.AlgorithmSHA1,
 	})
 }
 
-// ValidateTOTPCode 验证TOTP验证码
-func ValidateTOTPCode(secret, code string) bool {
-	// 清理验证码格式
-	cleanCode := strings.ReplaceAll(code, " ", "")
-	if len(cleanCode) != 6 {
+// ValidateTOTPCodeAt 只接受当前时间段，调用方使用相同的服务端时间记录消费。
+func ValidateTOTPCodeAt(secret, code string, now time.Time) bool {
+	clean, err := ValidateNumericCode(code)
+	if err != nil {
 		return false
 	}
-
-	// 验证验证码
-	return totp.Validate(cleanCode, secret)
+	ok, err := totp.ValidateCustom(clean, secret, now, totp.ValidateOpts{
+		Period: TOTPPeriod, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1,
+	})
+	return err == nil && ok
 }
 
 // GenerateBackupCodes 生成备用恢复码
@@ -134,8 +135,10 @@ func ValidateNumericCode(code string) (string, error) {
 	}
 
 	// 检查是否为纯数字
-	if _, err := strconv.Atoi(code); err != nil {
-		return "", fmt.Errorf("验证码只能包含数字")
+	for _, digit := range code {
+		if digit < '0' || digit > '9' {
+			return "", fmt.Errorf("验证码只能包含数字")
+		}
 	}
 
 	return code, nil

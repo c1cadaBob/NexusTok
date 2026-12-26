@@ -996,6 +996,7 @@ func TestSecurityEnrollmentTwoFAFlowAndSessionRotation(t *testing.T) {
 	enabled, err := model.GetTwoFAByUserId(user.Id)
 	require.NoError(t, err)
 	assert.True(t, enabled.IsEnabled)
+	assert.ErrorIs(t, service.VerifyTwoFactorCode(enabled, code), service.ErrVerificationFailed)
 	var logs []model.AuditLog
 	require.NoError(t, model.LOG_DB.Find(&logs).Error)
 	require.NotEmpty(t, logs)
@@ -1178,7 +1179,7 @@ func TestSecurityEnrollmentTwoFAFailureAccountingAndStorageErrors(t *testing.T) 
 	assert.Zero(t, stored.FailedAttempts, "missing required input must not count as a failed verification")
 	wrongCode := ""
 	for _, candidate := range []string{"000000", "111111", "222222", "333333"} {
-		if !common.ValidateTOTPCode(twoFA.Secret, candidate) {
+		if !common.ValidateTOTPCodeAt(twoFA.Secret, candidate, time.Now()) {
 			wrongCode = candidate
 			break
 		}
@@ -1639,4 +1640,33 @@ func TestSecurityEnrollmentRejectsChangedFirstFactorPolicy(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSecurityEnrollmentSingleUseTOTP(t *testing.T) {
+	user, _ := setupSecurityEnrollmentTest(t)
+	factor := model.TwoFA{UserId: user.Id, IsEnabled: true, Secret: "JBSWY3DPEHPK3PXP"}
+	require.NoError(t, model.DB.Create(&factor).Error)
+	now := time.Now()
+	code, err := totp.GenerateCode(factor.Secret, now)
+	require.NoError(t, err)
+	assert.False(t, common.ValidateTOTPCodeAt(factor.Secret, code, now.Add(-30*time.Second)))
+	assert.False(t, common.ValidateTOTPCodeAt(factor.Secret, code, now.Add(30*time.Second)))
+	results := make(chan error, 2)
+	for range 2 {
+		go func(copy model.TwoFA) { results <- service.VerifyTwoFactorCode(&copy, code) }(factor)
+	}
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	require.NoError(t, first)
+	assert.ErrorIs(t, second, service.ErrVerificationFailed)
+	stored, err := model.GetTwoFAByUserId(user.Id)
+	require.NoError(t, err)
+	assert.Zero(t, stored.FailedAttempts)
+	hash, err := common.HashBackupCode("ABCD-1234")
+	require.NoError(t, err)
+	require.NoError(t, model.DB.Create(&model.TwoFABackupCode{UserId: user.Id, CodeHash: hash}).Error)
+	require.NoError(t, service.VerifyTwoFactorCode(&factor, "ABCD-1234"))
+	assert.ErrorIs(t, service.VerifyTwoFactorCode(&factor, code), service.ErrVerificationFailed)
 }
