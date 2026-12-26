@@ -595,40 +595,43 @@ func inviteUser(inviterId int) error {
 }
 
 func (user *User) TransferAffQuotaToQuota(quota int) error {
-	// 检查quota是否小于最小额度
-	if float64(quota) < common.QuotaPerUnit {
+	if quota <= 0 || float64(quota) < common.QuotaPerUnit {
 		return fmt.Errorf("转移额度最小为%s！", logger.LogQuota(common.QuotaFromFloat(common.QuotaPerUnit)))
 	}
-
-	// 开始数据库事务
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return tx.Error
+	if err := common.ValidateWalletQuota(quota); err != nil {
+		return ErrWalletQuotaLimitExceeded
 	}
-	defer tx.Rollback() // 确保在函数退出时事务能回滚
-
-	// 加锁查询用户以确保数据一致性
-	err := lockForUpdate(tx).First(user, user.Id).Error
+	var account User
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := lockForUpdate(tx).Select("id", "quota", "aff_quota").First(&account, user.Id).Error; err != nil {
+			return err
+		}
+		if account.AffQuota < quota {
+			return errors.New("邀请额度不足！")
+		}
+		if account.Quota > common.MaxWalletQuota-quota {
+			return ErrWalletQuotaLimitExceeded
+		}
+		// 只更新参与转移的字段，不把旧用户快照中的设置写回。
+		result := tx.Model(&User{}).Where("id = ? AND aff_quota = ? AND quota = ?", account.Id, account.AffQuota, account.Quota).Updates(map[string]any{
+			"aff_quota": account.AffQuota - quota,
+			"quota":     account.Quota + quota,
+		})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return errors.New("余额已变更，请重试")
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-
-	// 再次检查用户的AffQuota是否足够
-	if user.AffQuota < quota {
-		return errors.New("邀请额度不足！")
-	}
-
-	// 更新用户额度
-	user.AffQuota -= quota
-	user.Quota += quota
-
-	// 保存用户状态
-	if err := tx.Save(user).Error; err != nil {
-		return err
-	}
-
-	// 提交事务
-	return tx.Commit().Error
+	user.Quota = account.Quota + quota
+	user.AffQuota = account.AffQuota - quota
+	syncCreditUserQuotaCache(user.Id, quota, "邀请额度转入")
+	return nil
 }
 
 func (user *User) prepareForInsert(tx *gorm.DB) error {
