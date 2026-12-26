@@ -80,7 +80,7 @@
 | 31 | 11-18 | [3a407cc9](https://github.com/QuantumNous/new-api/commit/3a407cc9b064fe79a4ffac4146b2690c465dc929) | 账号 | 被删除账号的 API 请求统一返回 401 | 独立评估 |
 | 32 | 11-20 | [b2d12187](https://github.com/QuantumNous/new-api/commit/b2d12187a07b884eec601589992aa4a93714f30c) | 异构 | 用 moego WebP 并行压缩图片 | 不适用 |
 | 33 | 11-20 | [329e899e](https://github.com/QuantumNous/new-api/commit/329e899ebeee564907ddd9298eb0e5182197ac9e) | 任务 | 修复图片任务插件的参数覆盖，补百炼用例 | 待核对 |
-| 34 | 11-20 | [4407b847](https://github.com/QuantumNous/new-api/commit/4407b8470f4a7e286247da2b59e674639d158dec) | 任务 | 进度 100% 但未结束时继续轮询 | 待核对 |
+| 34 | 11-20 | [4407b847](https://github.com/QuantumNous/new-api/commit/4407b8470f4a7e286247da2b59e674639d158dec) | 任务 | 进度 100% 但未结束时继续轮询 | 已修复 |
 | 35 | 11-20 | [5cc15921](https://github.com/QuantumNous/new-api/commit/5cc159213b0df1243acebfdb18cecb6f7879ddc4) | 任务 | JSON 输入也能构造纯文本 multipart | 待核对 |
 | 36 | 11-20 | [48f9df96](https://github.com/QuantumNous/new-api/commit/48f9df96ea7c68eae04a0f3687869f232f48929f) | 任务 | 修复私有渠道任务媒体下载 | 待核对 |
 | 37 | 11-20 | [a85f7e84](https://github.com/QuantumNous/new-api/commit/a85f7e844d79e705d63d8a3ae38e05624861995e) | 转发 | Gemini 4 按模型家族前缀匹配 | 待核对 |
@@ -119,7 +119,7 @@
 | ---: | --- | --- | --- | --- | --- |
 | 66 | 12-02 | [f0c94957](https://github.com/QuantumNous/new-api/commit/f0c94957fda7c60da9d3a354875cfdf4e7a45e6a) | 渠道 | 恢复火山方舟上游模型发现 | 待核对 |
 | 67 | 12-02 | [b6977863](https://github.com/QuantumNous/new-api/commit/b6977863258161e6f8e3a574c39d55920a2034ac) | 转发 | OpenAI 首次响应时间按有效输出记录 | 待核对 |
-| 68 | 12-02 | [0d0d396f](https://github.com/QuantumNous/new-api/commit/0d0d396f487206da2170436dd80e9353208562da) | 任务 | 使用已有状态索引筛选未完成任务 | 待核对 |
+| 68 | 12-02 | [0d0d396f](https://github.com/QuantumNous/new-api/commit/0d0d396f487206da2170436dd80e9353208562da) | 任务 | 使用已有状态索引筛选未完成任务 | 已修复 |
 | 69 | 12-02 | [1c0b4d64](https://github.com/QuantumNous/new-api/commit/1c0b4d64714184408403fa8c9b7ff584575386cd) | 计费 | 订阅补扣超额时扣到上限并记录差额 | 待核对 |
 | 70 | 12-02 | [16369071](https://github.com/QuantumNous/new-api/commit/16369071a17e9a34615d5fb6068a215ef25bd6c6) | 转发 | 统一游乐场路径后再匹配渠道路由 | 待核对 |
 | 71 | 12-02 | [5f56c685](https://github.com/QuantumNous/new-api/commit/5f56c685d471ae49a6917b8930688aec27b5f3c3) | 转发 | Gemini 流结束原因只在终止块发送 | 待核对 |

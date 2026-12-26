@@ -1283,3 +1283,36 @@ func TestModelAutoSyncDatabaseMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("未配置 " + dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.Task{}))
+			const cutoff = 1800000000
+			tasks := []model.Task{
+				{TaskID: "success", Status: model.TaskStatusSuccess, Progress: "99%", SubmitTime: cutoff - 3},
+				{TaskID: "failure", Status: model.TaskStatusFailure, Progress: "100%", SubmitTime: cutoff - 3},
+				{TaskID: "poll", Status: model.TaskStatusInProgress, Progress: "100%", SubmitTime: cutoff - 1},
+				{TaskID: "unknown", Status: model.TaskStatusUnknown, Progress: "99%", SubmitTime: cutoff},
+				{TaskID: "queued", Status: model.TaskStatusQueued, Progress: "0%", SubmitTime: cutoff - 2},
+			}
+			require.NoError(t, db.Create(tasks[:2]).Error)
+			assert.False(t, model.HasUnfinishedSyncTasks())
+			require.NoError(t, db.Create(&tasks[2]).Error)
+			assert.True(t, model.HasUnfinishedSyncTasks())
+			require.NoError(t, db.Create(tasks[3:]).Error)
+			pending := model.GetAllUnFinishSyncTasks(2)
+			require.Len(t, pending, 2)
+			assert.Equal(t, "poll", pending[0].TaskID)
+			assert.Equal(t, "unknown", pending[1].TaskID)
+			expired := model.GetTimedOutUnfinishedTasks(cutoff, 10)
+			require.Len(t, expired, 2)
+			assert.Equal(t, "queued", expired[0].TaskID)
+			assert.Equal(t, "poll", expired[1].TaskID)
+		})
+	}
+}

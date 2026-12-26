@@ -135,3 +135,9 @@ Capability URL 不是上游 URL。读取时 Host 仍要加载任务、用户和�
 **变更后** `controller.RegisterScheduledSystemTasks` 为 `model_metadata_sync` 和 `model_pricing_sync` 分别注册处理器。每次完成在 `result` 中记录模型数 `created_count`、`updated_count`、`skipped_count`。跳过数包含未变化、未匹配和受保护的本站模型。开关已关闭或本次拉取的资料语言已变时，任务跳过写入并返回 `disabled=true`。失败信息经系统任务响应脱敏。
 
 超级管理员可在系统信息的系统任务面板查看最近 20 条任务中的执行结果，也可通过 `GET /api/system-task/list`、`GET /api/system-task/:task_id` 查询。任务插件及其别名跳过自动定价，插件的用量字段与结算规则不变。
+
+## 2026-12-26 异步任务满进度与终态
+
+**变更前** 进度先到 100% 会使任务脱离轮询和超时扫描。
+
+**变更后** 宿主的任务存在性检查、轮询和超时查询统一按状态索引区间排除 SUCCESS 和 FAILURE。100% 的非终态任务仍需取得终态，超时条件仍为提交时间严格早于截止时间。插件接口、租约、CAS 与结算规则不变。
