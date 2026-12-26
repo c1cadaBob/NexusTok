@@ -219,6 +219,9 @@ func (a QuotaAccount) settle(delta int, mark func(*gorm.DB) error) (int64, error
 	if err != nil {
 		return 0, err
 	}
+	if delta < 0 && a.SubscriptionID == 0 {
+		rearmWalletReminder(a.UserID)
+	}
 	if int64(delta) > applied {
 		common.SysLog(fmt.Sprintf("订阅 %d 结算时额度已用尽，未覆盖额度 %d", a.SubscriptionID, int64(delta)-applied))
 	}

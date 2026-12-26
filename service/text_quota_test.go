@@ -1570,4 +1570,12 @@ func testAtomicSettlement(t *testing.T, db *gorm.DB) {
 	require.Error(t, wallet.RefundMidjourney(&previous))
 	assert.Equal(t, 80, getUserQuota(t, user.Id))
 	assert.Equal(t, 30, getTokenRemainQuota(t, token.Id))
+	oldThreshold := common.QuotaRemindThreshold
+	common.QuotaRemindThreshold = 81
+	defer func() { common.QuotaRemindThreshold = oldThreshold }()
+	reminder, err := model.ClaimWalletReminder(user.Id, true)
+	require.NoError(t, err)
+	require.NotNil(t, reminder)
+	assert.Equal(t, 80, reminder.Balance)
+	require.NoError(t, reminder.Release())
 }

@@ -2,6 +2,7 @@ package model
 
 import (
 	"math"
+	"sync"
 	"testing"
 	"time"
 
@@ -274,5 +275,45 @@ func TestReserveRejectsStaleRedisBalances(t *testing.T) {
 		require.ErrorIs(t, account.Reserve(50, false), ErrWalletInsufficient)
 		assert.Equal(t, 10, getUserQuotaFromDB(t, user.Id))
 		assert.Equal(t, 100, getTokenFromDB(t, token.Id).RemainQuota)
+	}
+}
+
+func TestWalletReminderUsesCommittedBalanceAndRearms(t *testing.T) {
+	truncateTables(t)
+	old := common.QuotaRemindThreshold
+	common.QuotaRemindThreshold = 10
+	t.Cleanup(func() { common.QuotaRemindThreshold = old })
+	for _, redis := range []bool{false, true} {
+		t.Run(map[bool]string{true: "共享缓存", false: "单机"}[redis], func(t *testing.T) {
+			if redis {
+				useUserCacheMiniRedis(t)
+			}
+			user := createReserveTestUser(t, 8)
+			var wg sync.WaitGroup
+			claimed := make(chan *WalletReminder, 2)
+			for range 2 {
+				wg.Go(func() {
+					r, err := ClaimWalletReminder(user.Id, true)
+					if assert.NoError(t, err) && r != nil {
+						claimed <- r
+					}
+				})
+			}
+			wg.Wait()
+			require.Len(t, claimed, 1)
+			first := <-claimed
+			assert.Equal(t, 8, first.Balance)
+			require.NoError(t, IncreaseUserQuota(user.Id, 2, false))
+			require.NoError(t, DecreaseUserQuota(user.Id, 1, false))
+			second, err := ClaimWalletReminder(user.Id, true)
+			require.NoError(t, err)
+			require.NotNil(t, second)
+			assert.Equal(t, 9, second.Balance)
+			require.NoError(t, first.Release())
+			next, err := ClaimWalletReminder(user.Id, true)
+			require.NoError(t, err)
+			assert.Nil(t, next)
+			require.NoError(t, second.Release())
+		})
 	}
 }
