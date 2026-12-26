@@ -123,7 +123,7 @@
 | 69 | 12-02 | [1c0b4d64](https://github.com/QuantumNous/new-api/commit/1c0b4d64714184408403fa8c9b7ff584575386cd) | 计费 | 订阅补扣超额时扣到上限并记录差额 | 已修复 |
 | 70 | 12-02 | [16369071](https://github.com/QuantumNous/new-api/commit/16369071a17e9a34615d5fb6068a215ef25bd6c6) | 转发 | 统一游乐场路径后再匹配渠道路由 | 待核对 |
 | 71 | 12-02 | [5f56c685](https://github.com/QuantumNous/new-api/commit/5f56c685d471ae49a6917b8930688aec27b5f3c3) | 转发 | Gemini 流结束原因只在终止块发送 | 已修复 |
-| 72 | 12-02 | [5911c8cc](https://github.com/QuantumNous/new-api/commit/5911c8cca84a5efc3b39d63499aaf0116cd061df) | 转发 | 客户端取消 Redis 限流检查时返回 499 | 待核对 |
+| 72 | 12-02 | [5911c8cc](https://github.com/QuantumNous/new-api/commit/5911c8cca84a5efc3b39d63499aaf0116cd061df) | 转发 | 客户端取消 Redis 限流检查时返回 499 | 已修复 |
 | 73 | 12-03 | [080997bf](https://github.com/QuantumNous/new-api/commit/080997bf237508908ceac2f95b4721daa5c06b4e) | 转发 | Claude 输出后停止切换渠道并转发错误 | 待核对 |
 | 74 | 12-05 | [6e40d9a6](https://github.com/QuantumNous/new-api/commit/6e40d9a639ff048ac4e0ac6634b724a8c16215cb) | 界面 | 自定义 HTML 页脚使用统一净化组件 | 待核对 |
 | 75 | 12-09 | [7572c759](https://github.com/QuantumNous/new-api/commit/7572c75985e9b30d17d2a162e7acf17b256bbb16) | 维护 | 记录订阅管理权限和议题分类规则 | 维护 |

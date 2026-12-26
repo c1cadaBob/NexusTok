@@ -568,3 +568,27 @@ func TestRedisFailurePolicies(t *testing.T) {
 	assert.Empty(t, userResponse.Body.String())
 	assert.Equal(t, http.StatusNoContent, performRateLimitRequest(router, "/email", "192.0.2.62:12345").Code)
 }
+
+func TestRedisRateLimiterRequestContextErrors(t *testing.T) {
+	useRateLimitMiniRedis(t)
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	expired, stop := context.WithDeadline(context.Background(), time.Unix(0, 0))
+	defer stop()
+	router := gin.New()
+	require.NoError(t, router.SetTrustedProxies(nil))
+	downstream := func(c *gin.Context) { t.Error("限流中止后仍执行了业务处理") }
+	router.GET("/ip", rateLimitFactory(1, 30, "CTX-IP"), downstream)
+	router.GET("/user", func(c *gin.Context) { c.Set("id", 9) }, userRateLimitFactory(1, 30, "CTX-USER"), downstream)
+	for _, tc := range []struct {
+		ctx  context.Context
+		want int
+	}{{canceled, 499}, {expired, http.StatusInternalServerError}} {
+		for _, path := range []string{"/ip", "/user"} {
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequestWithContext(tc.ctx, http.MethodGet, path, nil))
+			assert.Equal(t, tc.want, w.Code, path)
+			assert.Empty(t, w.Body.String())
+		}
+	}
+}

@@ -40,6 +40,13 @@ end
 return {1, count, ttl}
 `
 
+// 仅在 Redis 操作与客户端请求同时被取消时记录 499，超时和后端故障仍按服务错误处理。
+const statusClientClosedRequest = 499
+
+func rateLimitRequestCanceled(c *gin.Context, err error) bool {
+	return errors.Is(err, context.Canceled) && errors.Is(c.Request.Context().Err(), context.Canceled)
+}
+
 var inMemoryRateLimiter common.InMemoryRateLimiter
 
 var defNext = func(c *gin.Context) {
@@ -119,6 +126,10 @@ func redisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, mark st
 		duration,
 	)
 	if err != nil {
+		if rateLimitRequestCanceled(c, err) {
+			c.AbortWithStatus(statusClientClosedRequest)
+			return
+		}
 		logger.LogError(c.Request.Context(), fmt.Sprintf("rate limit check failed (mark=%s): %v", mark, err))
 		c.Status(http.StatusInternalServerError)
 		c.Abort()
@@ -389,6 +400,10 @@ func userRateLimitFactory(maxRequestNum int, duration int64, mark string) func(c
 func userRedisRateLimiter(c *gin.Context, maxRequestNum int, duration int64, key string, mark string) {
 	allowed, _, ttlSeconds, err := redisFixedWindowTake(c.Request.Context(), key, maxRequestNum, duration)
 	if err != nil {
+		if rateLimitRequestCanceled(c, err) {
+			c.AbortWithStatus(statusClientClosedRequest)
+			return
+		}
 		logger.LogError(c.Request.Context(), fmt.Sprintf("rate limit check failed (key=%s): %v", key, err))
 		c.Status(http.StatusInternalServerError)
 		c.Abort()
