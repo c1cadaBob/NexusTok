@@ -748,3 +748,9 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 **变更前** 充值记录只保存整数购买量与 Money，结算时依赖当时的配置。
 
 **变更后** 主库 `top_ups` 经既有 AutoMigrate 增加可空的 `credit_quota`、`fractional_units`、`checkout_money`、`checkout_currency`、`checkout_product`，分别记录应到账额度、非整数购买量、结账金额、币种和商品。历史行保持空值，不回填或重算。只有第一次成功提交会刷新钱包缓存，独立日志库结构不变。先完成主库迁移，再统一升级支付节点，避免旧节点忽略快照。
+
+## 2026-12-26 Stripe 币种预览缓存
+
+**变更前** 支付预览没有按 Stripe 商品币种验证金额，订阅在事务中可能另占数据库连接。
+
+**变更后** 仅在节点内保留当前 Stripe Price ID 的固定币种。查询失败等待 10 秒再尝试，调整价格的结账仍需从 Stripe 读取 Price 和核对返回小计。支付回调重试由支付方负责，没有增加后台任务。订阅开通复用当前事务读取套餐和数据库时间。

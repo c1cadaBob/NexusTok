@@ -491,3 +491,9 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 **变更前** 令牌可以存储空分组，指定具体分组后，编辑器中没有切换回跟随用户分组的选项。
 
 **变更后** 创建或编辑令牌时，可在主分组列表选择跟随用户，保存空分组并清空自动分组列表和跨组重试。自动分组顺序候选不包含此项。保留服务端按当前用户分组解析和校验权限的逻辑。
+
+## 2026-12-26 Stripe 订单归属与签名校验
+
+**变更前** 结账订单依据客户端关联字段定位，回调打印完整签名及载荷。
+
+**变更后** 登录用户创建充值、订阅时保存服务端结账会话摘要，支付回调保留原请求体限制与 Stripe SDK 签名及时效校验，验签后仅使用原会话摘要查单，不记录签名和载荷。重复投递通过主库锁和订单状态去重。未变更用户登录、会话及管理员权限。依据 OWASP [认证](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[第三方支付](https://cheatsheetseries.owasp.org/cheatsheets/Third_Party_Payment_Gateway_Integration_Cheat_Sheet.html)核对服务端校验、幂等和日志最小化。测试使用本地签名与模拟服务，未验证实际商户配置。

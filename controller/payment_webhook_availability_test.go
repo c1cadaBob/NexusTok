@@ -1,16 +1,22 @@
 package controller
 
 import (
-	"github.com/c1cadaBob/NexusTok/common"
-	"github.com/c1cadaBob/NexusTok/model"
-	"github.com/stretchr/testify/assert"
-	"gorm.io/gorm"
+	"bytes"
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 
+	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/model"
 	"github.com/c1cadaBob/NexusTok/setting"
 	"github.com/c1cadaBob/NexusTok/setting/operation_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/stripe/stripe-go/v81/webhook"
+	"gorm.io/gorm"
 )
 
 func confirmPaymentComplianceForTest(t *testing.T) {
@@ -256,4 +262,95 @@ func TestPaymentConcurrentCompletion(t *testing.T) {
 	var count int64
 	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeTopup).Count(&count).Error)
 	assert.Equal(t, int64(1), count)
+}
+
+func TestStripePaidWebhookRetries(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	db, user := setupPaymentOrders(t)
+	conn, err := db.DB()
+	require.NoError(t, err)
+	conn.SetMaxOpenConns(1)
+	key, secret, price := setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId
+	t.Cleanup(func() {
+		setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = key, secret, price
+	})
+	setting.StripeApiSecret, setting.StripeWebhookSecret, setting.StripePriceId = "local", "fixture", "price"
+	order := model.TopUp{UserId: user.Id, TradeNo: stripeTradeNo("cs_wallet"), CreditQuota: new(501), Money: 1, CheckoutMoney: new(2.0), CheckoutCurrency: new("USD"), PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
+	require.NoError(t, order.Insert())
+	plan := model.SubscriptionPlan{Title: "测试订阅", PriceAmount: 2, DurationUnit: "day", DurationValue: 1, Enabled: true, TotalAmount: 100}
+	require.NoError(t, db.Create(&plan).Error)
+	model.InvalidateSubscriptionPlanCache(plan.Id)
+	t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
+	sub := model.SubscriptionOrder{UserId: user.Id, PlanId: plan.Id, TradeNo: stripeTradeNo("cs_plan"), Money: 2, PaymentMethod: model.PaymentMethodStripe, PaymentProvider: model.PaymentProviderStripe, Status: common.TopUpStatusPending}
+	require.NoError(t, sub.Insert())
+	const completed = "checkout.session.completed"
+	const asyncPaid = "checkout.session.async_payment_succeeded"
+	const failed = "checkout.session.async_payment_failed"
+	const expired = "checkout.session.expired"
+	deliver := func(id, kind, status string, subtotal int, valid bool) int {
+		lifecycle := "complete"
+		if kind == expired {
+			lifecycle = "expired"
+		}
+		body, err := common.Marshal(gin.H{"type": kind, "data": gin.H{"object": gin.H{"id": id, "client_reference_id": order.TradeNo, "status": lifecycle, "payment_status": status, "currency": "usd", "amount_subtotal": subtotal, "amount_total": 170, "customer": "cus_local"}}})
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/stripe/webhook", bytes.NewReader(body))
+		if valid {
+			c.Request.Header.Set("Stripe-Signature", webhook.GenerateTestSignedPayload(&webhook.UnsignedPayload{Payload: body, Secret: setting.StripeWebhookSecret}).Header)
+		}
+		StripeWebhook(c)
+		c.Writer.WriteHeaderNow()
+		return rec.Code
+	}
+	assert.Equal(t, 400, deliver("cs_wallet", completed, "paid", 200, false))
+	assert.Equal(t, 200, deliver("cs_other", completed, "paid", 200, true))
+	assert.Equal(t, 200, deliver("cs_other", expired, "unpaid", 200, true))
+	assert.Equal(t, 200, deliver("cs_wallet", completed, "unpaid", 200, true))
+	assert.Equal(t, 503, deliver("cs_wallet", completed, "paid", 199, true))
+	const hook = "测试订单查询超时"
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "subscription_orders" {
+			tx.AddError(context.DeadlineExceeded)
+		}
+	}))
+	status := deliver("cs_wallet", completed, "paid", 200, true)
+	require.NoError(t, db.Callback().Query().Remove(hook))
+	require.Equal(t, 503, status)
+	require.NoError(t, db.Model(&user).Update("quota", common.MaxWalletQuota).Error)
+	assert.Equal(t, 503, deliver("cs_wallet", completed, "paid", 200, true))
+	assert.Equal(t, common.TopUpStatusPending, model.GetTopUpByTradeNo(order.TradeNo).Status)
+	require.NoError(t, db.Model(&user).Update("quota", 3).Error)
+	require.Equal(t, 200, deliver("cs_wallet", completed, "paid", 200, true))
+	assert.Equal(t, 200, deliver("cs_wallet", asyncPaid, "paid", 200, true))
+	assert.Equal(t, 200, deliver("cs_wallet", failed, "unpaid", 200, true))
+	assert.Equal(t, common.TopUpStatusSuccess, model.GetTopUpByTradeNo(order.TradeNo).Status)
+	var count int64
+	require.NoError(t, model.LOG_DB.Model(&model.Log{}).Where("type = ?", model.LogTypeTopup).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+	const fail = "测试套餐开通失败"
+	require.NoError(t, db.Callback().Create().Before("gorm:create").Register(fail, func(tx *gorm.DB) {
+		if tx.Statement.Table == "user_subscriptions" {
+			tx.AddError(context.DeadlineExceeded)
+		}
+	}))
+	status = deliver("cs_plan", asyncPaid, "paid", 200, true)
+	require.NoError(t, db.Callback().Create().Remove(fail))
+	require.Equal(t, 503, status)
+	assert.Equal(t, common.TopUpStatusPending, model.GetSubscriptionOrderByTradeNo(sub.TradeNo).Status)
+	for range 2 {
+		require.Equal(t, 200, deliver("cs_plan", asyncPaid, "paid", 200, true))
+	}
+	require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ?", user.Id).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 504, user.Quota)
+	for _, tc := range []struct{ id, event, want string }{{"cs_expired", expired, common.TopUpStatusExpired}, {"cs_failed", failed, common.TopUpStatusFailed}} {
+		sub.Id = 0
+		sub.TradeNo = stripeTradeNo(tc.id)
+		require.NoError(t, sub.Insert())
+		require.Equal(t, 200, deliver(tc.id, tc.event, "unpaid", 200, true))
+		assert.Equal(t, tc.want, model.GetSubscriptionOrderByTradeNo(sub.TradeNo).Status)
+	}
 }

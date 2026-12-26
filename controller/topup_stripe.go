@@ -5,23 +5,23 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/logger"
 	"github.com/c1cadaBob/NexusTok/model"
 	"github.com/c1cadaBob/NexusTok/setting"
-	"github.com/c1cadaBob/NexusTok/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/stripe/stripe-go/v81"
 	"github.com/stripe/stripe-go/v81/checkout/session"
+	"github.com/stripe/stripe-go/v81/price"
 	"github.com/stripe/stripe-go/v81/webhook"
-	"github.com/thanhpk/randstr"
 )
 
 var stripeAdaptor = &StripeAdaptor{}
@@ -41,48 +41,65 @@ type StripePayRequest struct {
 }
 
 type StripeAdaptor struct {
+	currencyMu sync.Mutex
+	priceID    string
+	currency   stripe.Currency
+	retryAfter time.Time
 }
 
-func (*StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
-	if req.Amount < getStripeMinTopup() {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": fmt.Sprintf("充值数量不能小于 %d", getStripeMinTopup())})
+// 预览复用当前价格的固定币种，结账时仍单独校验实际小计。
+func (a *StripeAdaptor) previewCurrency(ctx context.Context) stripe.Currency {
+	a.currencyMu.Lock()
+	defer a.currencyMu.Unlock()
+	id := setting.StripePriceId
+	if id == a.priceID && (a.currency != "" || time.Now().Before(a.retryAfter)) {
+		return a.currency
+	}
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	p, err := stripeTopUpPrice(ctx, id)
+	a.priceID = id
+	if err != nil || p == nil || p.Currency == "" {
+		a.currency = ""
+		a.retryAfter = time.Now().Add(10 * time.Second)
+		return ""
+	}
+	a.currency = p.Currency
+	return a.currency
+}
+
+func (a *StripeAdaptor) RequestAmount(c *gin.Context, req *StripePayRequest) {
+	if !isStripeTopUpEnabled() {
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "Stripe 支付未启用"})
 		return
 	}
-	if req.Amount > 10000 {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "充值数量不能大于 10000"})
+	q, user := checkedTopUpQuote(c, model.PaymentProviderStripe, req.Amount)
+	if user == nil {
 		return
 	}
-	id := c.GetInt("id")
-	group, err := model.GetUserGroup(id, true)
-	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "获取用户分组失败"})
-		return
+	direct := q.usesConfiguredPrice()
+	if !direct || !q.total.IsInteger() {
+		currency := a.previewCurrency(c.Request.Context())
+		if currency == "" && !direct {
+			c.JSON(http.StatusOK, gin.H{"message": "error", "data": "无法读取 Stripe 价格"})
+			return
+		}
+		if currency != "" {
+			if _, err := stripeMinorAmount(q.total, currency); err != nil {
+				c.JSON(http.StatusOK, gin.H{"message": "error", "data": "充值金额不符合币种精度"})
+				return
+			}
+		}
 	}
-	if rejectInvalidCreditedQuota(c, id, getStripeCreditedQuota(req.Amount, group)) {
-		return
-	}
-	payMoney := getStripePayMoney(float64(req.Amount), group)
-	if payMoney <= 0.01 {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "充值金额过低"})
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"message": "success", "data": strconv.FormatFloat(payMoney, 'f', 2, 64)})
+	c.JSON(http.StatusOK, gin.H{"message": "success", "data": q.total.StringFixed(2)})
 }
 
 func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
-	if req.PaymentMethod != model.PaymentMethodStripe {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "不支持的支付渠道"})
+	if req.PaymentMethod != model.PaymentMethodStripe || !isStripeTopUpEnabled() {
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "Stripe 支付未启用"})
 		return
 	}
-	if req.Amount < getStripeMinTopup() {
-		c.JSON(http.StatusOK, gin.H{"message": fmt.Sprintf("充值数量不能小于 %d", getStripeMinTopup()), "data": 10})
-		return
-	}
-	if req.Amount > 10000 {
-		c.JSON(http.StatusOK, gin.H{"message": "充值数量不能大于 10000", "data": 10})
-		return
-	}
-
 	if req.SuccessURL != "" && common.ValidateRedirectURL(req.SuccessURL) != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": "支付成功重定向URL不在可信任域名列表中", "data": ""})
 		return
@@ -93,52 +110,25 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		return
 	}
 
-	id := c.GetInt("id")
-	user, err := model.GetUserById(id, false)
-	if err != nil || user == nil {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "用户不存在"})
+	q, user := checkedTopUpQuote(c, model.PaymentProviderStripe, req.Amount)
+	if user == nil {
 		return
 	}
-	chargedMoney := GetChargedAmount(float64(req.Amount), *user)
-	if rejectInvalidCreditedQuota(c, id,
-		decimal.NewFromFloat(chargedMoney).Mul(decimal.NewFromFloat(common.QuotaPerUnit)),
-	) {
-		return
-	}
-
-	reference := fmt.Sprintf("nexustok-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
-	referenceId := "ref_" + common.Sha1([]byte(reference))
-
-	payLink, err := genStripeLink(referenceId, user.StripeCustomer, user.Email, req.Amount, req.SuccessURL, req.CancelURL)
+	checkout, err := createStripeTopUpSession(c.Request.Context(), user.StripeCustomer, user.Email, q, req.SuccessURL, req.CancelURL)
 	if err != nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Stripe 创建 Checkout Session 失败 user_id=%d trade_no=%s amount=%d error=%q", id, referenceId, req.Amount, err.Error()))
+		logger.LogError(c.Request.Context(), fmt.Sprintf("Stripe 创建充值会话失败，用户 %d，错误类型 %T", user.Id, err))
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
 		return
 	}
-
-	topUp := &model.TopUp{
-		UserId:          id,
-		Amount:          req.Amount,
-		Money:           chargedMoney,
-		TradeNo:         referenceId,
-		PaymentMethod:   model.PaymentMethodStripe,
-		PaymentProvider: model.PaymentProviderStripe,
-		CreateTime:      time.Now().Unix(),
-		Status:          common.TopUpStatusPending,
-	}
-	err = topUp.Insert()
-	if err != nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Stripe 创建充值订单失败 user_id=%d trade_no=%s amount=%d error=%q", id, referenceId, req.Amount, err.Error()))
+	q.currency = strings.ToUpper(string(checkout.Currency))
+	order := q.pendingOrder(user.Id, stripeTradeNo(checkout.ID), model.PaymentProviderStripe, model.PaymentMethodStripe)
+	if err := order.Insert(); err != nil {
+		expireStripeCheckout(c.Request.Context(), checkout)
+		logger.LogError(c.Request.Context(), fmt.Sprintf("Stripe 保存充值订单失败，订单号 %s", order.TradeNo))
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "创建订单失败"})
 		return
 	}
-	logger.LogInfo(c.Request.Context(), fmt.Sprintf("Stripe 充值订单创建成功 user_id=%d trade_no=%s amount=%d money=%.2f", id, referenceId, req.Amount, chargedMoney))
-	c.JSON(http.StatusOK, gin.H{
-		"message": "success",
-		"data": gin.H{
-			"pay_link": payLink,
-		},
-	})
+	c.JSON(http.StatusOK, gin.H{"message": "success", "data": gin.H{"pay_link": checkout.URL}})
 }
 
 func RequestStripeAmount(c *gin.Context) {
@@ -177,7 +167,6 @@ func StripeWebhook(c *gin.Context) {
 	}
 
 	signature := c.GetHeader("Stripe-Signature")
-	logger.LogInfo(ctx, fmt.Sprintf("Stripe webhook 收到请求 path=%q client_ip=%s signature=%q body=%q", c.Request.RequestURI, c.ClientIP(), signature, string(payload)))
 	event, err := webhook.ConstructEventWithOptions(payload, signature, setting.StripeWebhookSecret, webhook.ConstructEventOptions{
 		IgnoreAPIVersionMismatch: true,
 	})
@@ -188,181 +177,183 @@ func StripeWebhook(c *gin.Context) {
 		return
 	}
 
-	callerIp := c.ClientIP()
-	logger.LogInfo(ctx, fmt.Sprintf("Stripe webhook 验签成功 event_type=%s client_ip=%s path=%q", string(event.Type), callerIp, c.Request.RequestURI))
 	switch event.Type {
-	case stripe.EventTypeCheckoutSessionCompleted:
-		sessionCompleted(ctx, event, callerIp)
-	case stripe.EventTypeCheckoutSessionExpired:
-		sessionExpired(ctx, event)
-	case stripe.EventTypeCheckoutSessionAsyncPaymentSucceeded:
-		sessionAsyncPaymentSucceeded(ctx, event, callerIp)
-	case stripe.EventTypeCheckoutSessionAsyncPaymentFailed:
-		sessionAsyncPaymentFailed(ctx, event, callerIp)
+	case stripe.EventTypeCheckoutSessionCompleted, stripe.EventTypeCheckoutSessionExpired, stripe.EventTypeCheckoutSessionAsyncPaymentSucceeded, stripe.EventTypeCheckoutSessionAsyncPaymentFailed:
 	default:
-		logger.LogInfo(ctx, fmt.Sprintf("Stripe webhook 忽略事件 event_type=%s client_ip=%s", string(event.Type), callerIp))
+		c.Status(http.StatusOK)
+		return
 	}
-
+	var checkout stripe.CheckoutSession
+	if event.Data == nil || common.Unmarshal(event.Data.Raw, &checkout) != nil || checkout.ID == "" {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
+	// 仅接受服务端创建的会话标识，不使用付款方提供的关联值定位旧订单。
+	trade := stripeTradeNo(checkout.ID)
+	LockOrder(trade)
+	defer UnlockOrder(trade)
+	err = applyStripeCheckout(trade, event.Type, &checkout, c.ClientIP())
+	if err != nil {
+		logger.LogWarn(ctx, fmt.Sprintf("Stripe 订单处理异常，订单号 %s，事件 %s，原因 %v", trade, event.Type, err))
+		if !errors.Is(err, model.ErrTopUpNotFound) && !errors.Is(err, model.ErrPaymentMethodMismatch) && !errors.Is(err, model.ErrTopUpStatusInvalid) && !errors.Is(err, model.ErrSubscriptionOrderStatusInvalid) {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+	}
 	c.Status(http.StatusOK)
 }
 
-func sessionCompleted(ctx context.Context, event stripe.Event, callerIp string) {
-	customerId := event.GetObjectValue("customer")
-	referenceId := event.GetObjectValue("client_reference_id")
-	status := event.GetObjectValue("status")
-	if "complete" != status {
-		logger.LogWarn(ctx, fmt.Sprintf("Stripe checkout.completed 状态异常，忽略处理 trade_no=%s status=%s client_ip=%s", referenceId, status, callerIp))
-		return
+func applyStripeCheckout(trade string, event stripe.EventType, checkout *stripe.CheckoutSession, ip string) error {
+	const provider = model.PaymentProviderStripe
+	if event == stripe.EventTypeCheckoutSessionExpired || event == stripe.EventTypeCheckoutSessionAsyncPaymentFailed {
+		target := common.TopUpStatusFailed
+		if event == stripe.EventTypeCheckoutSessionExpired {
+			if checkout.Status != stripe.CheckoutSessionStatusExpired {
+				return nil
+			}
+			target = common.TopUpStatusExpired
+		}
+		if checkout.PaymentStatus == stripe.CheckoutSessionPaymentStatusPaid {
+			return nil
+		}
+		err := model.CloseSubscriptionOrder(trade, provider, target)
+		if errors.Is(err, model.ErrSubscriptionOrderNotFound) {
+			return model.UpdatePendingTopUpStatus(trade, provider, target)
+		}
+		return err
 	}
-
-	paymentStatus := event.GetObjectValue("payment_status")
-	if paymentStatus != "paid" {
-		logger.LogInfo(ctx, fmt.Sprintf("Stripe Checkout 支付未完成，等待异步结果 trade_no=%s payment_status=%s client_ip=%s", referenceId, paymentStatus, callerIp))
-		return
+	if checkout.Status != stripe.CheckoutSessionStatusComplete || checkout.PaymentStatus != stripe.CheckoutSessionPaymentStatusPaid {
+		return nil
 	}
-
-	fulfillOrder(ctx, event, referenceId, customerId, callerIp)
-}
-
-// sessionAsyncPaymentSucceeded handles delayed payment methods (bank transfer, SEPA, etc.)
-// that confirm payment after the checkout session completes.
-func sessionAsyncPaymentSucceeded(ctx context.Context, event stripe.Event, callerIp string) {
-	customerId := event.GetObjectValue("customer")
-	referenceId := event.GetObjectValue("client_reference_id")
-	logger.LogInfo(ctx, fmt.Sprintf("Stripe 异步支付成功 trade_no=%s client_ip=%s", referenceId, callerIp))
-
-	fulfillOrder(ctx, event, referenceId, customerId, callerIp)
-}
-
-// sessionAsyncPaymentFailed marks orders as failed when delayed payment methods
-// ultimately fail (e.g. bank transfer not received, SEPA rejected).
-func sessionAsyncPaymentFailed(ctx context.Context, event stripe.Event, callerIp string) {
-	referenceId := event.GetObjectValue("client_reference_id")
-	logger.LogWarn(ctx, fmt.Sprintf("Stripe 异步支付失败 trade_no=%s client_ip=%s", referenceId, callerIp))
-
-	if len(referenceId) == 0 {
-		logger.LogWarn(ctx, fmt.Sprintf("Stripe 异步支付失败事件缺少订单号 client_ip=%s", callerIp))
-		return
+	customer := ""
+	if checkout.Customer != nil {
+		customer = checkout.Customer.ID
 	}
-
-	LockOrder(referenceId)
-	defer UnlockOrder(referenceId)
-
-	topUp := model.GetTopUpByTradeNo(referenceId)
-	if topUp == nil {
-		logger.LogWarn(ctx, fmt.Sprintf("Stripe 异步支付失败但本地订单不存在 trade_no=%s client_ip=%s", referenceId, callerIp))
-		return
+	details := common.GetJsonString(gin.H{"customer": customer, "amount_total": checkout.AmountTotal, "currency": checkout.Currency, "event_type": event})
+	// 只有确实不存在订阅订单时才能继续查钱包，查询异常留给支付方重投。
+	err := model.CompleteSubscriptionOrder(trade, details, provider, "")
+	if !errors.Is(err, model.ErrSubscriptionOrderNotFound) {
+		return err
 	}
-
-	if topUp.PaymentProvider != model.PaymentProviderStripe {
-		logger.LogWarn(ctx, fmt.Sprintf("Stripe 异步支付失败但订单支付网关不匹配 trade_no=%s payment_provider=%s client_ip=%s", referenceId, topUp.PaymentProvider, callerIp))
-		return
-	}
-
-	if topUp.Status != common.TopUpStatusPending {
-		logger.LogInfo(ctx, fmt.Sprintf("Stripe 异步支付失败但订单状态非 pending，忽略处理 trade_no=%s status=%s client_ip=%s", referenceId, topUp.Status, callerIp))
-		return
-	}
-
-	topUp.Status = common.TopUpStatusFailed
-	if err := topUp.Update(); err != nil {
-		logger.LogError(ctx, fmt.Sprintf("Stripe 标记充值订单失败状态失败 trade_no=%s client_ip=%s error=%q", referenceId, callerIp, err.Error()))
-		return
-	}
-	logger.LogInfo(ctx, fmt.Sprintf("Stripe 充值订单已标记为失败 trade_no=%s client_ip=%s", referenceId, callerIp))
-}
-
-// fulfillOrder is the shared logic for crediting quota after payment is confirmed.
-func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, customerId string, callerIp string) {
-	if len(referenceId) == 0 {
-		logger.LogWarn(ctx, fmt.Sprintf("Stripe 完成订单时缺少订单号 client_ip=%s", callerIp))
-		return
-	}
-
-	LockOrder(referenceId)
-	defer UnlockOrder(referenceId)
-	payload := map[string]any{
-		"customer":     customerId,
-		"amount_total": event.GetObjectValue("amount_total"),
-		"currency":     strings.ToUpper(event.GetObjectValue("currency")),
-		"event_type":   string(event.Type),
-	}
-	if err := model.CompleteSubscriptionOrder(referenceId, common.GetJsonString(payload), model.PaymentProviderStripe, ""); err == nil {
-		logger.LogInfo(ctx, fmt.Sprintf("Stripe 订阅订单处理成功 trade_no=%s event_type=%s client_ip=%s", referenceId, string(event.Type), callerIp))
-		return
-	} else if err != nil && !errors.Is(err, model.ErrSubscriptionOrderNotFound) {
-		logger.LogError(ctx, fmt.Sprintf("Stripe 订阅订单处理失败 trade_no=%s event_type=%s client_ip=%s error=%q", referenceId, string(event.Type), callerIp, err.Error()))
-		return
-	}
-
-	err := model.Recharge(referenceId, customerId, callerIp)
+	order, err := model.FindTopUpByTradeNo(trade)
 	if err != nil {
-		logger.LogError(ctx, fmt.Sprintf("Stripe 充值处理失败 trade_no=%s event_type=%s client_ip=%s error=%q", referenceId, string(event.Type), callerIp, err.Error()))
-		return
+		return err
 	}
-
-	total, _ := strconv.ParseFloat(event.GetObjectValue("amount_total"), 64)
-	currency := strings.ToUpper(event.GetObjectValue("currency"))
-	logger.LogInfo(ctx, fmt.Sprintf("Stripe 充值成功 trade_no=%s amount_total=%.2f currency=%s event_type=%s client_ip=%s", referenceId, total/100, currency, string(event.Type), callerIp))
+	if order == nil {
+		return model.ErrTopUpNotFound
+	}
+	if order.PaymentProvider != provider {
+		return model.ErrPaymentMethodMismatch
+	}
+	if order.Status == common.TopUpStatusSuccess {
+		return nil
+	}
+	if order.CheckoutMoney != nil {
+		expected, err := stripeMinorAmount(decimal.NewFromFloat(*order.CheckoutMoney), checkout.Currency)
+		if err != nil || order.CheckoutCurrency == nil || !strings.EqualFold(*order.CheckoutCurrency, string(checkout.Currency)) || expected != checkout.AmountSubtotal {
+			return errors.New("Stripe 结账币种或折扣税费前小计不一致，待核对")
+		}
+	}
+	return model.Recharge(trade, customer, ip)
 }
 
-func sessionExpired(ctx context.Context, event stripe.Event) {
-	referenceId := event.GetObjectValue("client_reference_id")
-	status := event.GetObjectValue("status")
-	if "expired" != status {
-		logger.LogWarn(ctx, fmt.Sprintf("Stripe checkout.expired 状态异常，忽略处理 trade_no=%s status=%s", referenceId, status))
-		return
+// 会话摘要作为本地订单号，钱包历史中不暴露完整会话标识。
+func stripeTradeNo(sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	return fmt.Sprintf("stripe_%x", common.Sha256Raw([]byte(sessionID))[:16])
+}
+
+// Stripe 三位小数币种以千分之一为单位，零小数币种必须整额。
+func stripeMinorUnits(amount decimal.Decimal, currency stripe.Currency) decimal.Decimal {
+	switch currency {
+	case "bhd", "jod", "kwd", "omr", "tnd":
+		return amount.Shift(3)
+	case "bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "vnd", "vuv", "xaf", "xof", "xpf":
+		return amount
+	default:
+		return amount.Shift(2)
+	}
+}
+
+func stripeMinorAmount(amount decimal.Decimal, currency stripe.Currency) (int64, error) {
+	if currency == "" {
+		return 0, errors.New("缺少 Stripe 币种")
 	}
 
-	if len(referenceId) == 0 {
-		logger.LogWarn(ctx, "Stripe checkout.expired 缺少订单号")
-		return
+	// ISK 和 UGX 即使整额仍要求末两位为零。
+	if (currency == "isk" || currency == "ugx") && !amount.IsInteger() {
+		return 0, errors.New("Stripe 币种必须按整数支付")
+	}
+	amount = stripeMinorUnits(amount, currency)
+	if !amount.IsPositive() || !amount.IsInteger() || amount.GreaterThan(decimal.NewFromInt(math.MaxInt64)) {
+		return 0, errors.New("金额不符合 Stripe 币种精度")
+	}
+	return amount.IntPart(), nil
+}
+
+func stripeTopUpPrice(ctx context.Context, id string) (*stripe.Price, error) {
+	key := setting.StripeApiSecret
+	if id == "" || (!strings.HasPrefix(key, "sk_") && !strings.HasPrefix(key, "rk_")) {
+		return nil, errors.New("Stripe 价格配置无效")
+	}
+	client := price.Client{B: stripe.GetBackend(stripe.APIBackend), Key: key}
+	params := &stripe.PriceParams{}
+	params.Context = ctx
+	return client.Get(id, params)
+}
+
+func (q topUpQuote) usesConfiguredPrice() bool {
+	return q.units.IsInteger() && q.unitPrice.Mul(q.units).Equal(q.total)
+}
+
+func (q topUpQuote) lineItem(ctx context.Context) (*stripe.CheckoutSessionLineItemParams, error) {
+	priceID := setting.StripePriceId
+
+	if q.usesConfiguredPrice() {
+		return &stripe.CheckoutSessionLineItemParams{Price: stripe.String(priceID), Quantity: stripe.Int64(q.units.IntPart())}, nil
 	}
 
-	// Subscription order expiration
-	LockOrder(referenceId)
-	defer UnlockOrder(referenceId)
-	if err := model.ExpireSubscriptionOrder(referenceId, model.PaymentProviderStripe); err == nil {
-		logger.LogInfo(ctx, fmt.Sprintf("Stripe 订阅订单已过期 trade_no=%s", referenceId))
-		return
-	} else if err != nil && !errors.Is(err, model.ErrSubscriptionOrderNotFound) {
-		logger.LogError(ctx, fmt.Sprintf("Stripe 订阅订单过期处理失败 trade_no=%s error=%q", referenceId, err.Error()))
-		return
-	}
-
-	err := model.UpdatePendingTopUpStatus(referenceId, model.PaymentProviderStripe, common.TopUpStatusExpired)
-	if errors.Is(err, model.ErrTopUpNotFound) {
-		logger.LogWarn(ctx, fmt.Sprintf("Stripe 充值订单不存在，无法标记过期 trade_no=%s", referenceId))
-		return
-	}
+	p, err := stripeTopUpPrice(ctx, priceID)
 	if err != nil {
-		logger.LogError(ctx, fmt.Sprintf("Stripe 充值订单过期处理失败 trade_no=%s error=%q", referenceId, err.Error()))
-		return
+		return nil, err
 	}
-
-	logger.LogInfo(ctx, fmt.Sprintf("Stripe 充值订单已过期 trade_no=%s", referenceId))
+	if p == nil || !p.Active || p.Type != stripe.PriceTypeOneTime || p.BillingScheme != stripe.PriceBillingSchemePerUnit ||
+		p.CustomUnitAmount != nil || p.TransformQuantity != nil || p.Product == nil || p.Product.ID == "" {
+		return nil, errors.New("Stripe 充值必须使用有效的单次单价")
+	}
+	unit := decimal.NewFromInt(p.UnitAmount)
+	if p.UnitAmountDecimal > 0 && !math.IsInf(p.UnitAmountDecimal, 0) {
+		unit = decimal.NewFromFloat(p.UnitAmountDecimal)
+	}
+	if !stripeMinorUnits(q.unitPrice, p.Currency).Equal(unit) {
+		return nil, errors.New("Stripe 单价与系统配置不符")
+	}
+	total, err := stripeMinorAmount(q.total, p.Currency)
+	if err != nil {
+		return nil, err
+	}
+	data := &stripe.CheckoutSessionLineItemPriceDataParams{
+		Currency:   stripe.String(string(p.Currency)),
+		Product:    stripe.String(p.Product.ID),
+		UnitAmount: stripe.Int64(total),
+	}
+	if p.TaxBehavior == stripe.PriceTaxBehaviorExclusive || p.TaxBehavior == stripe.PriceTaxBehaviorInclusive {
+		data.TaxBehavior = stripe.String(string(p.TaxBehavior))
+	}
+	return &stripe.CheckoutSessionLineItemParams{PriceData: data, Quantity: stripe.Int64(1)}, nil
 }
 
-// genStripeLink generates a Stripe Checkout session URL for payment.
-// It creates a new checkout session with the specified parameters and returns the payment URL.
-//
-// Parameters:
-//   - referenceId: unique reference identifier for the transaction
-//   - customerId: existing Stripe customer ID (empty string if new customer)
-//   - email: customer email address for new customer creation
-//   - amount: quantity of units to purchase
-//   - successURL: custom URL to redirect after successful payment (empty for default)
-//   - cancelURL: custom URL to redirect when payment is canceled (empty for default)
-//
-// Returns the checkout session URL or an error if the session creation fails.
-func genStripeLink(referenceId string, customerId string, email string, amount int64, successURL string, cancelURL string) (string, error) {
+func createStripeTopUpSession(ctx context.Context, customerId, email string, quote topUpQuote, successURL, cancelURL string) (*stripe.CheckoutSession, error) {
 	if !strings.HasPrefix(setting.StripeApiSecret, "sk_") && !strings.HasPrefix(setting.StripeApiSecret, "rk_") {
-		return "", fmt.Errorf("无效的Stripe API密钥")
+		return nil, errors.New("Stripe 配置无效")
+	}
+	item, err := quote.lineItem(ctx)
+	if err != nil {
+		return nil, err
 	}
 
-	stripe.Key = setting.StripeApiSecret
-
-	// Use custom URLs if provided, otherwise use defaults
 	if successURL == "" {
 		successURL = paymentReturnPath("/usage-logs")
 	}
@@ -371,81 +362,61 @@ func genStripeLink(referenceId string, customerId string, email string, amount i
 	}
 
 	params := &stripe.CheckoutSessionParams{
-		ClientReferenceID: stripe.String(referenceId),
-		SuccessURL:        stripe.String(successURL),
-		CancelURL:         stripe.String(cancelURL),
-		LineItems: []*stripe.CheckoutSessionLineItemParams{
-			{
-				Price:    stripe.String(setting.StripePriceId),
-				Quantity: stripe.Int64(amount),
-			},
-		},
+		SuccessURL:          stripe.String(successURL),
+		CancelURL:           stripe.String(cancelURL),
+		LineItems:           []*stripe.CheckoutSessionLineItemParams{item},
 		Mode:                stripe.String(string(stripe.CheckoutSessionModePayment)),
 		AllowPromotionCodes: stripe.Bool(setting.StripePromotionCodesEnabled),
 	}
 
-	if "" == customerId {
-		if "" != email {
+	params.Context = ctx
+	checkout, err := createStripeCheckoutSession(params, customerId, email)
+	if err != nil {
+		return nil, err
+	}
+
+	expected, err := stripeMinorAmount(quote.total, checkout.Currency)
+	if err != nil || checkout.AmountSubtotal != expected {
+		expireStripeCheckout(ctx, checkout)
+		return nil, errors.New("Stripe 结账小计与报价不一致")
+	}
+	return checkout, nil
+}
+
+func createStripeCheckoutSession(params *stripe.CheckoutSessionParams, customerId, email string) (*stripe.CheckoutSession, error) {
+	if customerId == "" {
+		if email != "" {
 			params.CustomerEmail = stripe.String(email)
 		}
 
-		params.CustomerCreation = stripe.String(string(stripe.CheckoutSessionCustomerCreationAlways))
+		if stripe.StringValue(params.Mode) == string(stripe.CheckoutSessionModePayment) {
+			params.CustomerCreation = stripe.String(string(stripe.CheckoutSessionCustomerCreationAlways))
+		}
 	} else {
 		params.Customer = stripe.String(customerId)
 	}
 
-	result, err := session.New(params)
+	client := session.Client{B: stripe.GetBackend(stripe.APIBackend), Key: setting.StripeApiSecret}
+	checkout, err := client.New(params)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-
-	return result.URL, nil
+	if checkout.ID == "" || checkout.URL == "" {
+		return nil, errors.New("Stripe 返回的结账会话不完整")
+	}
+	return checkout, nil
 }
 
-func GetChargedAmount(count float64, user model.User) float64 {
-	topUpGroupRatio := common.GetTopupGroupRatio(user.Group)
-	if topUpGroupRatio == 0 {
-		topUpGroupRatio = 1
+func expireStripeCheckout(ctx context.Context, checkout *stripe.CheckoutSession) {
+	if checkout.Status != stripe.CheckoutSessionStatusOpen {
+		return
 	}
-
-	return count * topUpGroupRatio
-}
-
-func getStripeCreditedQuota(amount int64, group string) decimal.Decimal {
-	topUpGroupRatio := common.GetTopupGroupRatio(group)
-	if topUpGroupRatio == 0 {
-		topUpGroupRatio = 1
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	client := session.Client{B: stripe.GetBackend(stripe.APIBackend), Key: setting.StripeApiSecret}
+	params := &stripe.CheckoutSessionExpireParams{}
+	params.Context = ctx
+	if _, err := client.Expire(checkout.ID, params); err != nil {
+		logger.LogWarn(ctx, "Stripe 关闭未使用的结账会话失败，订单号 "+stripeTradeNo(checkout.ID))
 	}
-	return decimal.NewFromInt(amount).
-		Mul(decimal.NewFromFloat(topUpGroupRatio)).
-		Mul(decimal.NewFromFloat(common.QuotaPerUnit))
-}
-
-func getStripePayMoney(amount float64, group string) float64 {
-	originalAmount := amount
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		amount = amount / common.QuotaPerUnit
-	}
-	// Using float64 for monetary calculations is acceptable here due to the small amounts involved
-	topupGroupRatio := common.GetTopupGroupRatio(group)
-	if topupGroupRatio == 0 {
-		topupGroupRatio = 1
-	}
-	// apply optional preset discount by the original request amount (if configured), default 1.0
-	discount := 1.0
-	if ds, ok := operation_setting.GetPaymentSetting().AmountDiscount[int(originalAmount)]; ok {
-		if ds > 0 {
-			discount = ds
-		}
-	}
-	payMoney := amount * setting.StripeUnitPrice * topupGroupRatio * discount
-	return payMoney
-}
-
-func getStripeMinTopup() int64 {
-	minTopup := setting.StripeMinTopUp
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		minTopup = minTopup * int(common.QuotaPerUnit)
-	}
-	return int64(minTopup)
 }
