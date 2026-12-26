@@ -99,6 +99,10 @@ func TestTryReserveQuotaWithoutRedis(t *testing.T) {
 	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 56, false)
 	require.NoError(t, err)
 	assert.False(t, reserved)
+	// 旧快照仍标记为无限额度，主库已改为限额。
+	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 56, true)
+	require.NoError(t, err)
+	assert.False(t, reserved)
 	assert.Equal(t, 55, getTokenFromDB(t, token.Id).RemainQuota)
 }
 
@@ -217,9 +221,7 @@ func TestTokenCacheInitPreservesLiveQuotaAndFenceBlocksStaleSnapshot(t *testing.
 	require.NoError(t, err)
 	stale := *loaded
 
-	result, err := cacheApplyTokenQuotaDelta(token.Id, token.Key, -70)
-	require.NoError(t, err)
-	require.Equal(t, cacheQuotaOK, result)
+	server.HSet(getTokenCacheKey(token.Key), "RemainQuota", "30", "UsedQuota", "70")
 
 	// 已存在的哈希只刷新 TTL：数据库快照不得覆盖已被原子预扣的余额。
 	code, err := cacheInitToken(stale)
@@ -302,4 +304,17 @@ func TestWalletReminderUsesCommittedBalanceAndRearms(t *testing.T) {
 			require.NoError(t, second.Release())
 		})
 	}
+}
+
+func TestWalletCreditAfterCacheReload(t *testing.T) {
+	truncateTables(t)
+	useUserCacheMiniRedis(t)
+	user := createReserveTestUser(t, 17)
+	// 模拟充值从 7 增至 17，提交后的并发查询已经读到 17。
+	require.NoError(t, populateUserCache(user))
+	syncCreditUserQuotaCache(user.Id, 10, "测试充值")
+	cached, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 17, cached.Quota)
+	assert.Equal(t, 17, getUserQuotaFromDB(t, user.Id))
 }

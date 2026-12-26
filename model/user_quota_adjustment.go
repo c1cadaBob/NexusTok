@@ -75,16 +75,11 @@ func AdjustUserQuota(userID, operatorRole int, mode string, value int) (*UserQuo
 		return nil, err
 	}
 
-	// Apply only the committed difference, preserving outstanding reservations.
-	// Both balances are bounded above, so their difference fits in int64.
-	delta := int64(adjustment.After) - int64(adjustment.Before)
-	if delta > 0 {
+	if adjustment.After > adjustment.Before {
 		rearmWalletReminder(userID)
 	}
-	if delta != 0 {
-		if err := cacheIncrUserQuota(userID, delta); err != nil {
-			common.SysError(fmt.Sprintf("failed to sync manual quota adjustment for user %d: %s", userID, err))
-		}
+	if err := syncManualQuotaCache(adjustment); err != nil {
+		common.SysError(fmt.Sprintf("用户 %d 手工调整后的余额缓存同步失败 %v", userID, err))
 	}
 	return &adjustment, nil
 }

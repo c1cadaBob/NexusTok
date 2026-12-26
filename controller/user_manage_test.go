@@ -744,6 +744,7 @@ func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {
 		before, cached, value, after, wantCached int
 		failUpdate, failCache, missingCache      bool
 	}{
+		{name: "已回填的余额不重复加款", mode: "add", before: 1000, cached: 1500, value: 500, after: 1500, wantCached: 1500},
 		{name: "add_preserves_reservations", mode: "add", before: 1000, cached: 900, value: 500, after: 1500, wantCached: 1400},
 		{name: "subtract_preserves_reservations", mode: "subtract", before: 1000, cached: 900, value: 500, after: 500, wantCached: 400},
 		{name: "override_preserves_reservations", mode: "override", before: 1000, cached: 900, value: 2000, after: 2000, wantCached: 1900},

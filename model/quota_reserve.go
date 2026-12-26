@@ -9,58 +9,23 @@ import (
 	"gorm.io/gorm"
 )
 
-type cacheQuotaResult int
-
-const (
-	cacheQuotaInsufficient cacheQuotaResult = iota
-	cacheQuotaOK
-	cacheQuotaMiss
-)
-
+// 人工调整保留已有的预留差额。并发回填已包含本次调整时，不再重复应用。
 const userQuotaDeltaScript = `
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   or tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') ~= tonumber(ARGV[3])
   or redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
   return -1
 end
+if redis.call('HGET', KEYS[1], 'Quota') == ARGV[4] then return 0 end
 redis.call('HINCRBY', KEYS[1], 'Quota', ARGV[1])
 return 1`
 
-const tokenQuotaDeltaScript = `
-if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
-  or redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 0
-  or redis.call('HEXISTS', KEYS[1], 'UsedQuota') == 0 then
-  return -1
-end
-redis.call('HINCRBY', KEYS[1], 'RemainQuota', tonumber(ARGV[1]))
-redis.call('HINCRBY', KEYS[1], 'UsedQuota', -tonumber(ARGV[1]))
-redis.call('HSET', KEYS[1], 'AccessedTime', ARGV[3])
-return 1`
-
-func quotaResultFromLua(result int, err error) (cacheQuotaResult, error) {
-	if err != nil {
-		return cacheQuotaMiss, err
+func syncManualQuotaCache(change UserQuotaAdjustment) error {
+	if !common.RedisEnabled || change.After == change.Before {
+		return nil
 	}
-	switch result {
-	case 1:
-		return cacheQuotaOK, nil
-	case 0:
-		return cacheQuotaInsufficient, nil
-	default:
-		return cacheQuotaMiss, nil
-	}
-}
-
-func cacheApplyUserQuotaDelta(userID int, delta int64) (cacheQuotaResult, error) {
-	result, err := common.RDB.Eval(context.Background(), userQuotaDeltaScript,
-		[]string{getUserCacheKey(userID)}, delta, userID, userCacheSchemaVersion).Int()
-	return quotaResultFromLua(result, err)
-}
-
-func cacheApplyTokenQuotaDelta(id int, key string, delta int64) (cacheQuotaResult, error) {
-	result, err := common.RDB.Eval(context.Background(), tokenQuotaDeltaScript,
-		[]string{getTokenCacheKey(key)}, delta, id, common.GetTimestamp()).Int()
-	return quotaResultFromLua(result, err)
+	delta := int64(change.After) - int64(change.Before)
+	return common.RDB.Eval(context.Background(), userQuotaDeltaScript, []string{getUserCacheKey(change.UserID)}, delta, change.UserID, userCacheSchemaVersion, change.After).Err()
 }
 
 // QuotaAccount 统一描述同一次扣费涉及的资金来源和令牌。正差额扣款，负差额返还。
@@ -113,7 +78,7 @@ func (a QuotaAccount) applyToken(tx *gorm.DB, delta int, reserve bool) error {
 		return nil
 	}
 	q := tx.Model(&Token{})
-	if !reserve {
+	if !reserve && a.UserID > 0 {
 		q = q.Unscoped()
 	}
 	q = q.Where("id = ?", a.TokenID)
@@ -236,12 +201,13 @@ func TryReserveUserQuota(id, quota int) (bool, error) {
 	return err == nil, err
 }
 
-func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, error) {
-	if quota < 0 || id <= 0 {
+// 兼容旧调用签名，无限额度以令牌当前数据库记录为准。
+func TryReserveTokenQuota(id int, key string, quota int, _ bool) (bool, error) {
+	if quota < 0 || quota > common.MaxQuota || id <= 0 {
 		return false, errors.New("令牌预扣参数无效")
 	}
 	account := QuotaAccount{TokenID: id, TokenKey: key}
-	err := account.transaction(func(tx *gorm.DB) error { return account.applyToken(tx, quota, !unlimited) })
+	err := account.transaction(func(tx *gorm.DB) error { return account.applyToken(tx, quota, true) })
 	if errors.Is(err, ErrTokenInsufficient) {
 		return false, nil
 	}

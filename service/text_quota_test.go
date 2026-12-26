@@ -1519,6 +1519,9 @@ func testAtomicSettlement(t *testing.T, db *gorm.DB) {
 	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
 	info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ForcePreConsume: true}
 	info.UserSetting.BillingPreference = "wallet_only"
+	reserved, reserveErr := model.TryReserveTokenQuota(token.Id, token.Key, 51, true)
+	require.NoError(t, reserveErr)
+	assert.False(t, reserved)
 	require.NotNil(t, PreConsumeBilling(ctx, 60, info))
 	assert.Equal(t, 100, getUserQuota(t, user.Id))
 	require.Nil(t, PreConsumeBilling(ctx, 20, info))
@@ -1585,6 +1588,14 @@ func testAtomicSettlement(t *testing.T, db *gorm.DB) {
 	require.NotNil(t, reminder)
 	assert.Equal(t, 80, reminder.Balance)
 	require.NoError(t, reminder.Release())
+	require.NoError(t, db.Delete(&token).Error)
+	require.ErrorIs(t, model.IncreaseTokenQuota(token.Id, token.Key, 1), gorm.ErrRecordNotFound)
+	_, err = wallet.Settle(-1)
+	require.NoError(t, err)
+	var deleted model.Token
+	require.NoError(t, db.Unscoped().First(&deleted, token.Id).Error)
+	assert.Equal(t, 31, deleted.RemainQuota)
+	assert.Equal(t, 81, getUserQuota(t, user.Id))
 }
 
 func testUsageShutdown(t *testing.T, db *gorm.DB) {

@@ -137,31 +137,21 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 	return &userCache, nil
 }
 
-// Add atomic quota operations using hash fields.
-// 通过守卫式 Lua 脚本执行：哈希不存在时直接跳过（下次读取会从数据库水合），
-// 不会像裸 HINCRBY 那样创建只含 Quota 字段的残缺哈希。
-func cacheIncrUserQuota(userId int, delta int64) error {
-	if !common.RedisEnabled {
-		return nil
-	}
-	_, err := cacheApplyUserQuotaDelta(userId, delta)
-	return err
-}
-
-func cacheDecrUserQuota(userId int, delta int64) error {
-	return cacheIncrUserQuota(userId, -delta)
-}
-
-// syncCreditUserQuotaCache 在授信事务（充值/兑换等）提交后同步把增量补进缓存
-// 余额。数据库是预扣的唯一依据，缓存用于展示。避免新到账的额度在
-// 缓存过期前不可用；缓存未命中无需处理，下次读取会从已提交的数据库余额水合。
+// 充值提交后可能已有并发读者将新余额写入缓存。重新按主库回填，避免再次加款。
 func syncCreditUserQuotaCache(userId int, quota int, operation string) {
 	if quota <= 0 {
 		return
 	}
 	rearmWalletReminder(userId)
-	if err := cacheIncrUserQuota(userId, int64(quota)); err != nil {
-		common.SysLog(fmt.Sprintf("failed to sync %s credit to user quota cache: %s", operation, err.Error()))
+	if !common.RedisEnabled {
+		return
+	}
+	if err := invalidateUserCache(userId); err != nil {
+		common.SysError(fmt.Sprintf("用户 %d 在 %s 后清理余额缓存失败 %v", userId, operation, err))
+		return
+	}
+	if _, err := GetUserCache(userId); err != nil {
+		common.SysError(fmt.Sprintf("用户 %d 在 %s 后重载余额缓存失败 %v", userId, operation, err))
 	}
 }
 
