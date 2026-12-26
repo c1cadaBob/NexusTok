@@ -962,3 +962,9 @@ Origin、Capture ID 校验的失败消息。失败不调用完成接口、不创
 **变更前** DeepSeek 的端点清单缺少 Responses 和 Messages，Chat 直接透传 developer。GPT 新型号未按模型区分采样条件，Gemini 4 和 Helium 缺少思考等级映射。
 
 **变更后** DeepSeek 声明 Chat、Responses 和 Messages，Chat 将 developer 改为 system。GPT-6 Sol、Luna 默认或 none 可采样，6.1 Terra 仅显式 none 可采样，6.1 Sol、6.2 Astra 与 Sol、6.3 Astra 禁用采样，渠道测试与转发统一使用 max_completion_tokens。Gemini 4 的 minimal 映为 low，Neon、Hydrogen 与 Helium 最高为 xhigh，Argon 最高为 high，Helium 保留 minimal。未修改渠道优先级、密钥限制和价格。
+
+## 2026-12-26 隔离透传重试的读取位置并避免提前关闭上传请求体
+
+**变更前** 可重放请求在首次发送时共用存储游标，另一次发送可能从中间开始。收到上游响应头就关闭请求体，可能中断仍在发送的数据。
+
+**变更后** 普通请求、表单、任务与即梦在发送可重放内容时分别打开独立游标，传输层负责发送后关闭，发送前失败释放对应游标。共享存储由调用方管理，保留 HTTP/2 重放能力，未更改重试次数或候选排序。

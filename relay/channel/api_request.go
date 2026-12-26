@@ -25,27 +25,22 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// ApplyUpstreamBodyMetadata restores metadata that net/http cannot infer from
-// a ReplayableBody. Callers must pass the original body because NewRequest
-// hides its dynamic type behind req.Body's io.ReadCloser wrapper.
-func ApplyUpstreamBodyMetadata(req *http.Request, body io.Reader) {
+// ApplyUpstreamBodyMetadata 为每次发送单独打开读游标，传输层关闭游标时保留共享存储。
+func ApplyUpstreamBodyMetadata(req *http.Request, body io.Reader) error {
 	replayable, ok := body.(common2.ReplayableBody)
 	if !ok {
-		return
+		return nil
 	}
-
-	// BodyStorage structurally satisfies ReplayableBody, but it also exposes
-	// io.Closer. If a caller passes the storage directly instead of using
-	// NewReplayableBodyReader, hide Close before the transport takes ownership
-	// of req.Body so the shared replay source remains available to GetBody.
-	if _, rawStorage := body.(common2.BodyStorage); rawStorage {
-		req.Body = io.NopCloser(body)
+	reader, err := replayable.NewReader()
+	if err != nil {
+		return fmt.Errorf("打开上游请求体失败: %w", err)
 	}
-
+	req.Body = reader
 	req.ContentLength = replayable.Size()
 	if req.GetBody == nil {
 		req.GetBody = replayable.NewReader
 	}
+	return nil
 }
 
 func SetupApiRequestHeader(info *common.RelayInfo, c *gin.Context, req *http.Header) {
@@ -320,7 +315,6 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
-	ApplyUpstreamBodyMetadata(req, requestBody)
 	headers := req.Header
 	err = a.SetupRequestHeader(c, &headers, info)
 	if err != nil {
@@ -333,6 +327,9 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 		return nil, err
 	}
 	applyHeaderOverrideToRequest(req, headerOverride)
+	if err := ApplyUpstreamBodyMetadata(req, requestBody); err != nil {
+		return nil, err
+	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
@@ -350,7 +347,6 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
-	ApplyUpstreamBodyMetadata(req, requestBody)
 	// set form data
 	req.Header.Set("Content-Type", c.Request.Header.Get("Content-Type"))
 	headers := req.Header
@@ -365,6 +361,9 @@ func DoFormRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBod
 		return nil, err
 	}
 	applyHeaderOverrideToRequest(req, headerOverride)
+	if err := ApplyUpstreamBodyMetadata(req, requestBody); err != nil {
+		return nil, err
+	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)
@@ -494,6 +493,9 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
 	client, err := service.GetHttpClientWithProxySettings(info.ChannelSetting.Proxy, info.ChannelSetting)
 	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
 	// Clients are cached and shared across channels, so override redirect
@@ -556,7 +558,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 
 	service.CaptureUpstreamRequestID(c, resp.Header)
 
-	_ = req.Body.Close()
+	// 上游可能在上传结束前返回响应头，请求体由传输层在发送完成后关闭。
 	_ = c.Request.Body.Close()
 	return resp, nil
 }
@@ -570,18 +572,14 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
-	ApplyUpstreamBodyMetadata(req, requestBody)
-	// Do NOT wrap requestBody in a GetBody closure here: returning the same
-	// (already consumed) reader would make any transport-level retry silently
-	// replay an empty body. http.NewRequest already derives a correct,
-	// snapshot-based GetBody for *bytes.Reader/Buffer/strings.Reader bodies
-	// (which most task adaptors pass in); ApplyUpstreamBodyMetadata wires the
-	// same contract for bodies that explicitly implement ReplayableBody.
-	// Otherwise GetBody stays nil so the transport fails the retry instead of
-	// sending a corrupted request.
-
+	if err := ApplyUpstreamBodyMetadata(req, requestBody); err != nil {
+		return nil, err
+	}
 	err = a.BuildRequestHeader(c, req, info)
 	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
 	resp, err := doRequest(c, req, info)

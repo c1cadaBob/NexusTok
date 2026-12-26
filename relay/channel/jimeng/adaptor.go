@@ -112,9 +112,14 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	if err != nil {
 		return nil, fmt.Errorf("new request failed: %w", err)
 	}
-	channel.ApplyUpstreamBodyMetadata(req, requestBody)
+	if err := channel.ApplyUpstreamBodyMetadata(req, requestBody); err != nil {
+		return nil, err
+	}
 	err = Sign(c, req, info.ApiKey)
 	if err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
 	resp, err := channel.DoRequest(c, req, info)

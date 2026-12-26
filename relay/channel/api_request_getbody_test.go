@@ -43,11 +43,11 @@ func TestApplyUpstreamBodyMetadataSetsReplayableMetadata(t *testing.T) {
 	_, requestBodyIsReplayable := req.Body.(common.ReplayableBody)
 	assert.False(t, requestBodyIsReplayable)
 
-	ApplyUpstreamBodyMetadata(req, req.Body)
+	require.NoError(t, ApplyUpstreamBodyMetadata(req, req.Body))
 	assert.Nil(t, req.GetBody)
 	assert.Zero(t, req.ContentLength)
 
-	ApplyUpstreamBodyMetadata(req, body)
+	require.NoError(t, ApplyUpstreamBodyMetadata(req, body))
 
 	assert.EqualValues(t, len(payload), req.ContentLength)
 	require.NotNil(t, req.GetBody)
@@ -81,7 +81,7 @@ func TestApplyUpstreamBodyMetadataHidesRawBodyStorageCloser(t *testing.T) {
 	_, exposesStorageBeforeApply := req.Body.(common.BodyStorage)
 	require.True(t, exposesStorageBeforeApply)
 
-	ApplyUpstreamBodyMetadata(req, storage)
+	require.NoError(t, ApplyUpstreamBodyMetadata(req, storage))
 
 	_, exposesStorageAfterApply := req.Body.(common.BodyStorage)
 	assert.False(t, exposesStorageAfterApply)
@@ -99,6 +99,42 @@ func TestApplyUpstreamBodyMetadataHidesRawBodyStorageCloser(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, replayBody.Close())
 	assert.Equal(t, payload, replay)
+}
+
+func TestUpstreamAttemptsReadIndependently(t *testing.T) {
+	for _, disk := range []bool{false, true} {
+		t.Run(fmt.Sprintf("disk=%t", disk), func(t *testing.T) {
+			prev := common.GetDiskCacheConfig()
+			common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: disk, ThresholdMB: 0, MaxSizeMB: 64, Path: t.TempDir()})
+			defer common.SetDiskCacheConfig(prev)
+			payload := []byte("abcdefghijk")
+			body, storage := newPassThroughBody(t, payload)
+			defer storage.Close()
+			require.Equal(t, disk, storage.IsDisk())
+			first, err := http.NewRequest(http.MethodPost, "https://example.org", body)
+			require.NoError(t, err)
+			require.NoError(t, ApplyUpstreamBodyMetadata(first, body))
+			defer first.Body.Close()
+			prefix := make([]byte, 3)
+			_, err = io.ReadFull(first.Body, prefix)
+			require.NoError(t, err)
+			assert.Equal(t, payload[:3], prefix)
+			second, err := http.NewRequest(http.MethodPost, "https://example.org", storage)
+			require.NoError(t, err)
+			require.NoError(t, ApplyUpstreamBodyMetadata(second, storage))
+			all, err := io.ReadAll(second.Body)
+			require.NoError(t, err)
+			require.NoError(t, second.Body.Close())
+			assert.Equal(t, payload, all)
+			rest, err := io.ReadAll(first.Body)
+			require.NoError(t, err)
+			assert.Equal(t, payload[3:], rest)
+			require.NoError(t, storage.Close())
+			closed, err := http.NewRequest(http.MethodPost, "https://example.org", body)
+			require.NoError(t, err)
+			require.ErrorIs(t, ApplyUpstreamBodyMetadata(closed, body), common.ErrStorageClosed)
+		})
+	}
 }
 
 func TestApplyUpstreamBodyMetadataKeepsNativeMetadataForNonReplayableBody(t *testing.T) {
@@ -120,7 +156,7 @@ func TestApplyUpstreamBodyMetadataKeepsNativeMetadataForNonReplayableBody(t *tes
 			require.NoError(t, err)
 			require.NotNil(t, req.GetBody, "net/http must derive GetBody for the concrete reader")
 
-			ApplyUpstreamBodyMetadata(req, body)
+			require.NoError(t, ApplyUpstreamBodyMetadata(req, body))
 
 			rc, err := req.GetBody()
 			require.NoError(t, err)
@@ -148,7 +184,7 @@ func TestApplyUpstreamBodyMetadataKeepsExistingGetBody(t *testing.T) {
 		return io.NopCloser(bytes.NewReader([]byte("existing"))), nil
 	}
 
-	ApplyUpstreamBodyMetadata(req, body)
+	require.NoError(t, ApplyUpstreamBodyMetadata(req, body))
 
 	assert.EqualValues(t, len(payload), req.ContentLength)
 	rc, err := req.GetBody()
@@ -169,7 +205,7 @@ func TestApplyUpstreamBodyMetadataEmptyStorageRemainsReplayable(t *testing.T) {
 
 	req, err := http.NewRequest(http.MethodPost, "https://example.com/v1/chat/completions", body)
 	require.NoError(t, err)
-	ApplyUpstreamBodyMetadata(req, body)
+	require.NoError(t, ApplyUpstreamBodyMetadata(req, body))
 
 	assert.Zero(t, req.ContentLength)
 	require.NotNil(t, req.GetBody)
@@ -531,7 +567,7 @@ func TestUpstreamGetBody_HTTP2RetryAfterUpstreamStreamReset(t *testing.T) {
 
 	req, err := http.NewRequest(http.MethodPost, "http://upstream.test/v1/chat/completions", body)
 	require.NoError(t, err)
-	ApplyUpstreamBodyMetadata(req, body)
+	require.NoError(t, ApplyUpstreamBodyMetadata(req, body))
 	require.NotNil(t, req.GetBody)
 
 	resp, err := client.Do(req)
@@ -562,7 +598,7 @@ func TestUpstreamGetBody_HTTP2RetryAfterUpstreamStreamReset_PassThrough(t *testi
 	defer storage.Close()
 	req, err := http.NewRequest(http.MethodPost, "http://upstream.test/v1/chat/completions", body)
 	require.NoError(t, err)
-	ApplyUpstreamBodyMetadata(req, body)
+	require.NoError(t, ApplyUpstreamBodyMetadata(req, body))
 	require.NotNil(t, req.GetBody)
 	assert.EqualValues(t, len(payload), req.ContentLength)
 
@@ -594,7 +630,7 @@ func TestUpstreamGetBody_HTTP2RetryAfterGracefulGoAway_PassThrough(t *testing.T)
 	defer storage.Close()
 	req, err := http.NewRequest(http.MethodPost, "http://upstream.test/v1/chat/completions", body)
 	require.NoError(t, err)
-	ApplyUpstreamBodyMetadata(req, body)
+	require.NoError(t, ApplyUpstreamBodyMetadata(req, body))
 	require.NotNil(t, req.GetBody)
 
 	resp, err := client.Do(req)
