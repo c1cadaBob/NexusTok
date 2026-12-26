@@ -90,6 +90,8 @@ var channelOperationalFields = map[string]struct{}{
 // channelReadOnlyFields lists server-managed/accounting fields that the general
 // channel edit endpoint must ignore even if a client sends them.
 var channelReadOnlyFields = map[string]struct{}{
+	"has_param_override":   {},
+	"other_info":           {},
 	"created_time":         {},
 	"test_time":            {},
 	"response_time":        {},
@@ -100,6 +102,7 @@ var channelReadOnlyFields = map[string]struct{}{
 }
 
 func clearChannelReadOnlyFields(channel *PatchChannel, requestData map[string]any) {
+	channel.OtherInfo = ""
 	if _, ok := requestData["created_time"]; ok {
 		channel.CreatedTime = 0
 	}
@@ -140,7 +143,6 @@ var channelNonSensitiveFields = map[string]struct{}{
 	"conversion_ratio":    {},
 	"key_weight_override": {},
 	"auto_ban":            {},
-	"other_info":          {},
 	"tag":                 {},
 	"remark":              {},
 	"channel_info":        {},

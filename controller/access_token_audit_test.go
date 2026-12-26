@@ -536,7 +536,8 @@ func verifyAuditJSONStorage(t *testing.T) {
 
 	metadata := model.AuditOther{
 		Op: &model.AuditOperation{Action: "channel.update", Params: model.AuditFields{
-			"id": 42, "name": "渠道", "changed_fields": []string{}, "large_id": uint64(9007199254740993),
+			"id": 42, "name": "渠道 'A' \\ 测试", "changed_fields": []string{}, "large_id": uint64(9007199254740993),
+			"label": "2026-12-26",
 			"extra": map[string]any{"attempts": 0, "permitted": false, "ratio": 1.25, "targets": []int{1, 2}},
 		}},
 		AdminInfo: &model.AuditAdminInfo{AdminID: 1},
@@ -587,6 +588,23 @@ func verifyAuditJSONStorage(t *testing.T) {
 	empty, err := common.Marshal(entries[0].Other)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{}`, string(empty))
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		// 升级后要同时读出旧版封装的审计记录和直接存储的原生 JSON。
+		for _, payload := range []string{
+			`{"nexustok_audit_v1":"{\"op\":{\"action\":\"channel.update\"}}"}`,
+			`{"op":{"action":"channel.update"}}`,
+		} {
+			require.NoError(t, model.LOG_DB.Exec(`INSERT INTO audit_logs (event_id, request_id, actor_role, created_at, other)
+				SELECT ?, ?, ?, ?, CAST(? AS JSON)`, common.NewRequestId(), "history-json", common.RoleAdminUser, common.GetTimestamp(), payload).Error)
+		}
+		history, _, err := model.GetAuditLogs(model.AuditLogFilter{RequestId: "history-json"}, 0, 10, common.RoleRootUser)
+		require.NoError(t, err)
+		require.Len(t, history, 2)
+		for _, entry := range history {
+			require.NotNil(t, entry.Other.Op)
+			assert.Equal(t, "channel.update", entry.Other.Op.Action)
+		}
+	}
 	for range 2 {
 		require.NoError(t, model.InitLogDB())
 	}

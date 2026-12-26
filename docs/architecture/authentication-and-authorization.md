@@ -1,7 +1,7 @@
 # 鉴权、会话与授权原理
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-24
+> 事实基线日期：2026-12-26
 > 主要代码来源：`middleware/auth.go`、`middleware/token_auth.go`、`service/auth_session.go`、`model/user_session.go`、`service/authz/`、`controller/`、`oauth/`
 > 关联详细文档：[`../authentication.md`](../authentication.md)、[`../rate-limiting.md`](../rate-limiting.md)、[`system-overview.md`](./system-overview.md)
 
@@ -528,3 +528,18 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 变更前，注册、初始化、用户管理与个人改密的提示不一致。公开接口同步判断邮箱归属和发信，注册与找回凭据只保存在发信节点的内存中。
 
 变更后，四个表单按 Unicode 码点显示长度、易猜模式和确认状态，建议至少 15 个字符，服务端仍接受 8 至 128 个字符，不更改已有密码与二次验证。密码登录优先匹配用户名，再按去空格、转小写后的邮箱精确匹配唯一账号。注册和找回按各自开关受理，统一响应不表示已投递。仅最近签发且 SMTP 已接受的凭据可用，10 分钟有效。注册短码累计 5 次失败即失效；重置凭据绑定原账号与鉴权版本，事务内仅一次修改生效并提升版本，提交后刷新鉴权缓存、撤销会话。升级前内存中的旧码需要重新申请。
+
+## 2026-12-26 渠道读写权限与密钥查看（已实现）
+
+**变更前** 管理员的敏感写入权限会限制修改，列表、详情、保存和模型变更响应仍可能返回请求头、代理或供应商配置。编辑平台站点还可能先处理凭据再判断权限。
+
+**变更后** `router/channel-router.go` 保留 `AdminAuth` 和各路由的 Casbin 授权。`controller/channel.go` 用同一份权限判断决定是否保留敏感配置，在副本上生成响应。通用更新先对原渠道和请求字段鉴权，再做站点认证、采集和写入。以下路径均以 `/api/channel` 为前缀。
+
+| 入口 | 权限与响应 |
+| --- | --- |
+| `GET /`、`GET /search`、`GET /:id` | 需要 `channel.read`。含按标签、模型倍率排序的搜索。普通视图只展示 HTTP(S) 站点来源、路由字段、插件标识、透传开关和模型变更摘要。参数覆盖图标读取 `has_param_override` |
+| `PUT /`、`POST /upstream_updates/apply` | 需要 `channel.write`。保存和应用响应同样按 `channel.sensitive_write` 裁剪。敏感配置变动和未知写入字段需要此额外权限。插件渠道还需 `task_plugin.bind` |
+| `POST /multi_key/manage` | 需要 `channel.operate`。状态查询返回掩码或指纹，删除单个或已禁用密钥另需 `channel.sensitive_write` |
+| `POST /:id/key` | 独立经过 Root、关键操作限流、禁止缓存、安全验证，再记录 `channel.key_view`。一般渠道响应中即使是 Root 也拿不到渠道密钥字段的值 |
+
+普通更新保留原敏感配置，空密钥不会触发替换。状态变更继续走独立操作接口。`channel.update` 只记渠道标识、名称、变动字段名及适用的地址来源，`channel.upstream_apply` 只记渠道标识。个人与管理员的审计查询仍分别走 `/api/audit/self` 和 `/api/audit`，按查看者身份裁剪。

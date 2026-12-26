@@ -166,6 +166,7 @@ import {
   CHANNEL_FORM_DEFAULT_VALUES,
   CHANNEL_TYPE_ADVANCED_CUSTOM,
   channelFormSchema,
+  routingFormSchema,
   channelsQueryKeys,
   getAdvancedCustomStats,
   transformChannelToFormDefaults,
@@ -700,7 +701,7 @@ export function ChannelMutateDrawer({
   // Form setup
   const form = useForm<ChannelFormValues>({
     resolver: zodResolver(
-      channelFormSchema
+      sensitiveLocked ? routingFormSchema : channelFormSchema
     ) as unknown as Resolver<ChannelFormValues>,
     defaultValues: CHANNEL_FORM_DEFAULT_VALUES,
   })

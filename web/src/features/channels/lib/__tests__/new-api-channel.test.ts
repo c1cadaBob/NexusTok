@@ -25,9 +25,11 @@ import {
   MODEL_FETCHABLE_TYPES,
 } from '../../constants'
 import type { Channel } from '../../types'
+import { CHANNEL_TYPE_ADVANCED_CUSTOM } from '../advanced-custom'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
   channelFormSchema,
+  routingFormSchema,
   transformChannelToFormDefaults,
   transformFormDataToCreatePayload,
   transformFormDataToUpdatePayload,
@@ -294,4 +296,34 @@ describe('New API channel', () => {
 
     expect(defaults.conversion_ratio).toBe(0)
   })
+})
+
+test('仅编辑路由时校验可写字段，允许省略被隐藏的渠道配置', () => {
+  const form = {
+    ...newAPIForm(''),
+    type: CHANNEL_TYPE_ADVANCED_CUSTOM,
+    advanced_custom: '',
+    key: '',
+    group: ['default'],
+  }
+  expect(channelFormSchema.safeParse(form).success).toBe(false)
+  expect(routingFormSchema.safeParse(form).success).toBe(true)
+  for (const invalid of [
+    { name: '' },
+    { group: [] },
+    { models: ' ' },
+    { key_priority: 100 },
+  ]) {
+    expect(routingFormSchema.safeParse({ ...form, ...invalid }).success).toBe(
+      false
+    )
+  }
+  expect(
+    routingFormSchema.safeParse({
+      ...form,
+      type: CHANNEL_TYPE_NEW_API,
+      upstream_kind: 'platform_site',
+      models: '',
+    }).success
+  ).toBe(true)
 })

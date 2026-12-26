@@ -1,7 +1,7 @@
 # 用户鉴权与登录会话
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-09-27
+> 事实基线日期：2026-12-26
 > 主要代码来源：`middleware/`、`service/auth_session.go`、`model/user_session.go`、`controller/`、`oauth/`
 > 关联架构文档：[`docs/architecture/authentication-and-authorization.md`](architecture/authentication-and-authorization.md)、[`docs/architecture/system-overview.md`](architecture/system-overview.md)
 
@@ -261,3 +261,9 @@ Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 s
 - `GET /api/verification` 和 `GET /api/reset_password` 仍接收 `email`，开启人机校验时还需 `turnstile`。无论后续操作成功与否，前端在提交时重建一次性验证控件。注册发信同时要求注册、密码注册和邮箱验证已启用。重置发信和提交均要求密码登录已启用。
 - 找回邮件只投递到唯一启用账号保存的原地址。链接查询参数编码后做 HTML 转义，支持加号。客户端继续以 `POST /api/user/reset` 提交 `email`、`token`，成功时只在禁止缓存的响应中返回新随机密码。已有邮箱绑定更换仍要求会话、操作证明和适用的新旧地址验证，重发时复核站点限制。
 - 强度提示在浏览器本地执行。服务端未引入常见密码拒绝清单或泄露密码库查询，不据此认定符合 ASVS 全部要求。
+
+## 2026-12-26 渠道管理员可见范围
+
+**变更前** 普通编辑和敏感写入已分开授权，但读取与保存响应未使用相同边界。
+
+**变更后** 渠道配置先按读、写、操作权限控制入口，再按 `channel.sensitive_write` 控制敏感字段。普通编辑只提交路由字段。缺少相应路由权限时授权中间件返回 403，已获普通编辑权限但试改敏感字段时沿用业务失败响应。密钥明文仍走 Root 的独立安全验证入口。详见[渠道权限和接口](architecture/authentication-and-authorization.md)。

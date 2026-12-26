@@ -11,6 +11,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/logger"
 	"github.com/gin-gonic/gin"
+	chdriver "gorm.io/driver/clickhouse"
 	"gorm.io/gorm"
 )
 
@@ -116,22 +117,38 @@ func RecordAuditLog(c *gin.Context, entry AuditLog) {
 		logger.LogError(ctx, fmt.Sprintf("audit log write failed (request_id=%s): log database unavailable", entry.RequestId))
 		return
 	}
-	var row any = &entry
+	var err error
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		encoded, err := common.Marshal(entry.Other)
-		if err != nil {
-			logger.LogError(ctx, fmt.Sprintf("audit log write failed (request_id=%s): %v", entry.RequestId, err))
+		encoded, encodeErr := common.Marshal(entry.Other)
+		if encodeErr != nil {
+			logger.LogError(ctx, fmt.Sprintf("audit log write failed (request_id=%s): %v", entry.RequestId, encodeErr))
 			return
 		}
-		// The ClickHouse GORM insert callback passes structs to the native
-		// driver without resolving their Valuer. Bind this column's JSON
-		// encoding while retaining AuditOther in the domain and API models.
-		row = &struct {
-			AuditLog     `gorm:"embedded"`
-			EncodedOther string `gorm:"column:other;type:json"`
-		}{AuditLog: entry, EncodedOther: string(encoded)}
+		// 24.8 的实验性 JSON 会把布尔值变为数字，日期格式的字符串也会被重新推断。
+		// 在原列内保存完整文本，保留嵌套字段类型。其他版本保持原有 JSON 结构。
+		if driver, ok := LOG_DB.Dialector.(*chdriver.Dialector); ok && strings.HasPrefix(driver.Version, "24.8.") {
+			encoded, encodeErr = common.Marshal(map[string]string{"nexustok_audit_v1": string(encoded)})
+			if encodeErr != nil {
+				logger.LogError(ctx, fmt.Sprintf("audit log write failed (request_id=%s): %v", entry.RequestId, encodeErr))
+				return
+			}
+		}
+		// 由服务端解析绑定的文本，避免依赖原生 JSON 二进制格式版本。
+		database := LOG_DB.WithContext(clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
+			"input_format_try_infer_dates": 0, "input_format_try_infer_datetimes": 0,
+		})))
+		err = database.Exec(`INSERT INTO audit_logs (
+			event_id, user_id, username, actor_role, created_at, category, action, token_ref,
+			auth_method, ip, user_agent, method, route, status, success, request_id, content, other
+		) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON)`,
+			entry.EventId, entry.UserId, entry.Username, entry.ActorRole, entry.CreatedAt,
+			entry.Category, entry.Action, entry.TokenRef, entry.AuthMethod, entry.Ip,
+			entry.UserAgent, entry.Method, entry.Route, entry.Status, entry.Success,
+			entry.RequestId, entry.Content, string(encoded)).Error
+	} else {
+		err = LOG_DB.Create(&entry).Error
 	}
-	if err := LOG_DB.Table("audit_logs").Create(row).Error; err != nil {
+	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("audit log write failed (request_id=%s): %v", entry.RequestId, err))
 	}
 }
@@ -139,11 +156,9 @@ func RecordAuditLog(c *gin.Context, entry AuditLog) {
 func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*AuditLog, int64, error) {
 	query := LOG_DB.Model(&AuditLog{})
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		// Decode native JSON through database/sql as text for AuditOther.Scan.
-		// Preserve numeric metadata instead of returning quoted Int64 values.
+		// 保留整数精度和字符串类型，避免将日期样式的值自动转换。
 		query = query.WithContext(clickhouse.Context(query.Statement.Context, clickhouse.WithSettings(clickhouse.Settings{
-			"output_format_native_write_json_as_string": 1,
-			"output_format_json_quote_64bit_integers":   0,
+			"output_format_json_quote_64bit_integers": 0,
 		})))
 	}
 	if viewerRole < common.RoleRootUser {
@@ -179,6 +194,10 @@ func GetAuditLogs(filter AuditLogFilter, start, limit, viewerRole int) ([]*Audit
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
+	}
+	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		// 升级后仍能读取 24.8 的记录，同时兼容原生 JSON 历史数据。
+		query = query.Select("* EXCEPT (other), coalesce(dynamicElement(other.nexustok_audit_v1, 'String'), toJSONString(other)) AS other")
 	}
 	logs := make([]*AuditLog, 0)
 	if err := query.Order("created_at DESC").Order("event_id DESC").Offset(start).Limit(limit).Find(&logs).Error; err != nil {

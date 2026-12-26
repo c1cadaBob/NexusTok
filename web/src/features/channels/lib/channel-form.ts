@@ -446,6 +446,15 @@ export const channelFormSchema = z
     }
   })
 
+// 普通编辑仍需校验路由字段，不能要求填写仅敏感权限可见的供应商配置。
+export const routingFormSchema = z
+  .object(channelFormSchema.shape)
+  .superRefine((data, ctx) => {
+    if (data.upstream_kind !== 'platform_site' && !data.models.trim()) {
+      addRequiredIssue(ctx, 'models', ERROR_MESSAGES.REQUIRED_MODELS)
+    }
+  })
+
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
 
 // ============================================================================

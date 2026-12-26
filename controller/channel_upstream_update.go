@@ -25,6 +25,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
+	"github.com/c1cadaBob/NexusTok/service/authz"
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
@@ -362,6 +363,9 @@ func getFetchModelsResponseBody(method string, requestURL string, channel *model
 }
 
 func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
+	if channel.Setting != nil && *channel.Setting != "" && common.UnmarshalJsonStr(*channel.Setting, &dto.ChannelSettings{}) != nil {
+		return nil, errors.New("渠道设置格式错误")
+	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
 		plugin, ok := jsplugin.DefaultRegistry.Get(channel.GetSetting().TaskPluginKey)
 		if !ok {
@@ -475,6 +479,10 @@ func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string)
 	}
 	key = strings.TrimSpace(key)
 
+	settings, err := readModelUpdateSettings(channel)
+	if err != nil {
+		return nil, err
+	}
 	info := &relaycommon.RelayInfo{
 		RelayFormat:    types.RelayFormatOpenAI,
 		RelayMode:      relayconstant.RelayModeUnknown,
@@ -483,7 +491,7 @@ func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string)
 			ChannelType:          constant.ChannelTypeAdvancedCustom,
 			ChannelBaseUrl:       baseURL,
 			ApiKey:               key,
-			ChannelOtherSettings: channel.GetOtherSettings(),
+			ChannelOtherSettings: settings,
 		},
 	}
 
@@ -517,15 +525,13 @@ func getFetchModelsCredential(channel *model.Channel) (string, error) {
 	return key, nil
 }
 
-func updateChannelUpstreamModelSettings(channel *model.Channel, settings dto.ChannelOtherSettings, updateModels bool) error {
-	channel.SetOtherSettings(settings)
-	updates := map[string]any{
-		"settings": channel.OtherSettings,
+// 模型管理读取损坏的配置时应停止本次操作，不能触发渠道配置的自动修复。
+func readModelUpdateSettings(channel *model.Channel) (dto.ChannelOtherSettings, error) {
+	var settings dto.ChannelOtherSettings
+	if channel.OtherSettings != "" && common.UnmarshalJsonStr(channel.OtherSettings, &settings) != nil {
+		return dto.ChannelOtherSettings{}, errors.New("渠道模型更新配置格式错误")
 	}
-	if updateModels {
-		updates["models"] = channel.Models
-	}
-	return model.DB.Model(&model.Channel{}).Where("id = ?", channel.Id).Updates(updates).Error
+	return settings, nil
 }
 
 func checkAndPersistChannelUpstreamModelUpdates(
@@ -543,10 +549,11 @@ func checkAndPersistChannelUpstreamModelUpdates(
 		}
 	}
 
+	previousModels := channel.Models
 	pendingAddModels, pendingRemoveModels, fetchErr := collectPendingUpstreamModelChanges(channel, *settings)
 	settings.UpstreamModelUpdateLastCheckTime = now
 	if fetchErr != nil {
-		if err = updateChannelUpstreamModelSettings(channel, *settings, false); err != nil {
+		if err = channel.SaveModelUpdates(*settings, previousModels); err != nil {
 			return false, 0, err
 		}
 		return false, 0, fetchErr
@@ -566,13 +573,8 @@ func checkAndPersistChannelUpstreamModelUpdates(
 	}
 	settings.UpstreamModelUpdateLastRemovedModels = pendingRemoveModels
 
-	if err = updateChannelUpstreamModelSettings(channel, *settings, modelsChanged); err != nil {
+	if err = channel.SaveModelUpdates(*settings, previousModels); err != nil {
 		return false, autoAdded, err
-	}
-	if modelsChanged {
-		if err = channel.UpdateAbilities(nil); err != nil {
-			return true, autoAdded, err
-		}
 	}
 	return modelsChanged, autoAdded, nil
 }
@@ -765,7 +767,12 @@ scanLoop:
 				report(processed, int(totalChannels))
 			}
 
-			settings := channel.GetOtherSettings()
+			settings, readErr := readModelUpdateSettings(channel)
+			if readErr != nil {
+				failedChannels++
+				failedChannelIDs = append(failedChannelIDs, channel.Id)
+				continue
+			}
 			if !settings.UpstreamModelUpdateCheckEnabled {
 				continue
 			}
@@ -892,11 +899,16 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	beforeSettings := channel.GetOtherSettings()
+	beforeSettings, err := readModelUpdateSettings(channel)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	ignoredModels := intersectModelNames(req.IgnoreModels, beforeSettings.UpstreamModelUpdateLastDetectedModels)
 
 	addedModels, removedModels, remainingModels, remainingRemoveModels, modelsChanged, err := applyChannelUpstreamModelUpdates(
 		channel,
+		beforeSettings,
 		req.AddModels,
 		req.IgnoreModels,
 		req.RemoveModels,
@@ -913,6 +925,10 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 	recordManageAudit(c, "channel.upstream_apply", map[string]any{
 		"id": channel.Id,
 	})
+	settings := channel.OtherSettings
+	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+		settings = modelUpdateSettings(settings)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -924,7 +940,7 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 			"remaining_models":        remainingModels,
 			"remaining_remove_models": remainingRemoveModels,
 			"models":                  channel.Models,
-			"settings":                channel.OtherSettings,
+			"settings":                settings,
 		},
 	})
 }
@@ -949,7 +965,11 @@ func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 		return
 	}
 
-	settings := channel.GetOtherSettings()
+	settings, err := readModelUpdateSettings(channel)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	modelsChanged, autoAdded, err := checkAndPersistChannelUpstreamModelUpdates(channel, &settings, true, false)
 	if err != nil {
 		common.ApiError(c, err)
@@ -975,6 +995,7 @@ func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 
 func applyChannelUpstreamModelUpdates(
 	channel *model.Channel,
+	settings dto.ChannelOtherSettings,
 	addModelsInput []string,
 	ignoreModelsInput []string,
 	removeModelsInput []string,
@@ -986,7 +1007,7 @@ func applyChannelUpstreamModelUpdates(
 	modelsChanged bool,
 	err error,
 ) {
-	settings := channel.GetOtherSettings()
+	previousModels := channel.Models
 	pendingAddModels := normalizeModelNames(settings.UpstreamModelUpdateLastDetectedModels)
 	pendingRemoveModels := normalizeModelNames(settings.UpstreamModelUpdateLastRemovedModels)
 	addModels := intersectModelNames(addModelsInput, pendingAddModels)
@@ -1011,15 +1032,10 @@ func applyChannelUpstreamModelUpdates(
 	settings.UpstreamModelUpdateLastRemovedModels = remainingRemoveModels
 	settings.UpstreamModelUpdateLastCheckTime = common.GetTimestamp()
 
-	if err := updateChannelUpstreamModelSettings(channel, settings, modelsChanged); err != nil {
+	if err := channel.SaveModelUpdates(settings, previousModels); err != nil {
 		return nil, nil, nil, nil, false, err
 	}
 
-	if modelsChanged {
-		if err := channel.UpdateAbilities(nil); err != nil {
-			return addModels, removeModels, remainingModels, remainingRemoveModels, true, err
-		}
-	}
 	return addModels, removeModels, remainingModels, remainingRemoveModels, modelsChanged, nil
 }
 
@@ -1064,7 +1080,11 @@ func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
 				continue
 			}
 
-			settings := channel.GetOtherSettings()
+			settings, readErr := readModelUpdateSettings(channel)
+			if readErr != nil {
+				failed = append(failed, channel.Id)
+				continue
+			}
 			if !settings.UpstreamModelUpdateCheckEnabled {
 				continue
 			}
@@ -1076,6 +1096,7 @@ func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
 
 			addedModels, removedModels, remainingModels, remainingRemoveModels, modelsChanged, err := applyChannelUpstreamModelUpdates(
 				channel,
+				settings,
 				pendingAddModels,
 				nil,
 				pendingRemoveModels,

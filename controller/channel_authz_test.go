@@ -2,14 +2,20 @@ package controller
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/constant"
+	"github.com/c1cadaBob/NexusTok/middleware"
 	"github.com/c1cadaBob/NexusTok/model"
+	"github.com/c1cadaBob/NexusTok/service/authz"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -221,5 +227,164 @@ func TestChannelFieldsAreClassified(t *testing.T) {
 	for _, name := range collect(reflect.TypeFor[PatchChannel]()) {
 		assert.Truef(t, classified(name),
 			"channel field %q is not classified; add it to channelSensitiveFields, channelNonSensitiveFields, channelOperationalFields, or channelReadOnlyFields in channel_authz.go", name)
+	}
+}
+
+func TestChannelReaderResponses(t *testing.T) {
+	dialect := os.Getenv("TEST_MANAGE_USER_DIALECT")
+	if dialect == "" {
+		dialect = "sqlite"
+	}
+	dsn := os.Getenv("TEST_" + strings.ToUpper(dialect) + "_DSN")
+	db := modelManagementDB(t, dialect, dsn)
+	common.IsMasterNode = true
+	if os.Getenv("TEST_MANAGE_USER_SEPARATE_LOG_DB") == "1" {
+		model.LOG_DB, _ = newAuditTestDatabase(t, dialect, dsn)
+		if dialect == "sqlite" {
+			conn, err := model.LOG_DB.DB()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = conn.Close() })
+		}
+		require.NoError(t, model.LOG_DB.AutoMigrate(&model.AuditLog{}, &model.Log{}))
+	}
+	setupOptionalClickHouseLogs(t)
+	require.NoError(t, db.AutoMigrate(&model.CasbinRule{}, &model.AuthzRole{}))
+	require.NoError(t, authz.Init(db))
+	require.NoError(t, authz.SetUserPermissions(43, authz.PermissionsMap{
+		authz.ResourceChannel: {authz.ActionRead: true, authz.ActionSensitiveWrite: true},
+	}))
+	require.NoError(t, authz.SetUserPermissions(44, authz.PermissionsMap{
+		authz.ResourceChannel: {authz.ActionRead: true, authz.ActionWrite: false, authz.ActionOperate: false},
+	}))
+	row := model.Channel{
+		Name: "routing-only", Type: 1, Models: "example", Group: "default", Tag: new("tag"), UpstreamKind: model.UpstreamKindKeyChannel,
+		Key: "short-key\nlong-private-credential", ChannelInfo: model.ChannelInfo{IsMultiKey: true, MultiKeySize: 2, MultiKeyStatusList: map[int]int{1: common.ChannelStatusAutoDisabled}, MultiKeyDisabledReason: map[int]string{1: "hidden-key-error"}},
+		BaseURL:            new("https://hidden-user:hidden-password@example.org/hidden-path?key=hidden-query"),
+		OpenAIOrganization: new("hidden-org"),
+		Setting:            new(`{"proxy":"http://hidden-proxy","task_plugin_key":"image","pass_through_body_enabled":true,"system_prompt":"hidden-prompt"}`),
+		OtherSettings:      `{"custom":{"secret":"hidden-config"},"azure_responses_version":"hidden-version","upstream_model_update_last_detected_models":["pending-model"],"upstream_model_update_last_removed_models":["example"]}`,
+		Other:              "hidden-other", OtherInfo: `{"status_time":123,"status_reason":"hidden-error"}`,
+		ParamOverride: new(`{"k":"hidden-param"}`), HeaderOverride: new(`{"X-Key":"hidden-header"}`),
+	}
+	require.NoError(t, db.Create(&row).Error)
+	id := strconv.Itoa(row.Id)
+	userID, role := 2, common.RoleAdminUser
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set("id", userID); c.Set("role", role); c.Set("username", "operator") })
+	router.GET("/api/channel/", middleware.RequirePermission(authz.ChannelRead), GetAllChannels)
+	router.GET("/api/channel/search", middleware.RequirePermission(authz.ChannelRead), SearchChannels)
+	router.GET("/api/channel/:id", middleware.RequirePermission(authz.ChannelRead), GetChannel)
+	router.PUT("/api/channel/", middleware.RequirePermission(authz.ChannelWrite), UpdateChannel)
+	router.POST("/api/channel/upstream_updates/apply", middleware.RequirePermission(authz.ChannelWrite), ApplyChannelUpstreamModelUpdates)
+	router.POST("/api/channel/multi_key/manage", middleware.RequirePermission(authz.ChannelOperate), ManageMultiKeys)
+	request := func(method, path, body string, status int, success bool) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest(method, "/api/channel/"+path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, r)
+		require.Equal(t, status, w.Code)
+		reply := w.Body.String()
+		require.Contains(t, reply, fmt.Sprintf(`"success":%t`, success))
+		assert.NotContains(t, reply, "short-key")
+		assert.NotContains(t, reply, "long-private-credential")
+		assert.NotContains(t, reply, "hidden-key-error")
+		return reply
+	}
+	for _, path := range []string{"", "search?keyword=routing-only", "search?keyword=routing-only&tag_mode=true&sort_by=model_ratio", id} {
+		reply := request("GET", path, "", 200, true)
+		assert.NotContains(t, reply, "hidden-")
+		assert.Contains(t, reply, "pending-model")
+		assert.Contains(t, reply, "https://example.org")
+		assert.Contains(t, reply, "task_plugin_key")
+		assert.Contains(t, reply, "pass_through_body_enabled")
+		assert.Contains(t, reply, `"has_param_override":true`)
+		assert.Contains(t, reply, "status_time")
+	}
+	keys := fmt.Sprintf(`{"channel_id":%d,"action":"get_key_status"}`, row.Id)
+	reply := request("POST", "multi_key/manage", keys, 200, true)
+	assert.Contains(t, reply, `"key_preview":"****"`)
+	assert.Regexp(t, `"key_preview":"[a-f0-9]{10}\.\.\."`, reply)
+	edit := fmt.Sprintf(`{"id":%d,"name":"renamed"}`, row.Id)
+	request("POST", "multi_key/manage", strings.Replace(keys, "get_key_status", "delete_key", 1), 200, false)
+	for _, identity := range [][2]int{{0, common.RoleGuestUser}, {5, common.RoleCommonUser}} {
+		userID, role = identity[0], identity[1]
+		request("GET", id, "", 403, false)
+	}
+	userID, role = 44, common.RoleAdminUser
+	assert.NotContains(t, request("GET", id, "", 200, true), "hidden-")
+	request("PUT", "", edit, 403, false)
+	request("POST", "multi_key/manage", keys, 403, false)
+	userID = 2
+	for _, field := range []string{`"key":"replace"`, `"param_override":"{}"`, `"settings":"{}"`, `"platform_site":{}`, `"status":2`, `"unknown":1`} {
+		request("PUT", "", fmt.Sprintf(`{"id":%d,%s}`, row.Id, field), 200, false)
+	}
+	reply = request("PUT", "", fmt.Sprintf(`{"id":%d,"name":"renamed","key":""}`, row.Id), 200, true)
+	assert.NotContains(t, reply, "hidden-")
+	assert.Contains(t, reply, `"has_param_override":true`)
+	var saved model.Channel
+	require.NoError(t, db.First(&saved, row.Id).Error)
+	assert.Equal(t, "renamed", saved.Name)
+	// 首次查看多密钥状态会把旧版明文迁入密钥表，路由保存不能破坏迁移结果。
+	assert.Empty(t, saved.Key)
+	storedKeys, err := model.LoadChannelKeys(db, row.Id, true)
+	require.NoError(t, err)
+	require.Len(t, storedKeys, 2)
+	assert.Equal(t, row.Key, storedKeys[0].Secret+"\n"+storedKeys[1].Secret)
+	assert.Equal(t, row.BaseURL, saved.BaseURL)
+	assert.Equal(t, row.OpenAIOrganization, saved.OpenAIOrganization)
+	assert.Equal(t, row.Setting, saved.Setting)
+	assert.Equal(t, row.HeaderOverride, saved.HeaderOverride)
+	assert.Equal(t, row.ParamOverride, saved.ParamOverride)
+	assert.Equal(t, row.OtherSettings, saved.OtherSettings)
+	reply = request("POST", "upstream_updates/apply", fmt.Sprintf(`{"id":%d,"add_models":["pending-model","unlisted"],"remove_models":["example"]}`, row.Id), 200, true)
+	assert.NotContains(t, reply, "hidden-")
+	assert.Contains(t, reply, `"models":"pending-model"`)
+	var abilities []model.Ability
+	require.NoError(t, db.Where("channel_id = ?", row.Id).Find(&abilities).Error)
+	require.Len(t, abilities, 1)
+	assert.Equal(t, "pending-model", abilities[0].Model)
+	entries, _, err := model.GetAuditLogs(model.AuditLogFilter{Category: model.AuditCategoryOperation}, 0, 10, common.RoleRootUser)
+	require.NoError(t, err)
+	audit, err := common.Marshal(entries)
+	require.NoError(t, err)
+	assert.Contains(t, string(audit), "channel.update")
+	assert.Contains(t, string(audit), "channel.upstream_apply")
+	assert.NotContains(t, string(audit), "hidden-")
+	assert.NotContains(t, string(audit), "short-key")
+	assert.NotContains(t, string(audit), "long-private-credential")
+	for _, identity := range [][2]int{{1, common.RoleRootUser}, {43, common.RoleAdminUser}} {
+		userID, role = identity[0], identity[1]
+		reply = request("GET", id, "", 200, true)
+		assert.Contains(t, reply, "hidden-header")
+		assert.Contains(t, reply, "hidden-config")
+		assert.Contains(t, reply, "hidden-proxy")
+	}
+	userID, role = 2, common.RoleAdminUser
+	assert.ErrorContains(t, saved.SaveModelUpdates(saved.GetOtherSettings(), saved.Models), "渠道配置已变更")
+	require.NoError(t, db.First(&saved, row.Id).Error)
+	assert.Equal(t, "pending-model", saved.Models)
+	assert.Contains(t, saved.OtherSettings, "hidden-config")
+	require.NoError(t, db.Model(&row).Update("settings", `{"new":"hidden-updated"}`).Error)
+	assert.ErrorContains(t, saved.SaveModelUpdates(saved.GetOtherSettings(), saved.Models), "渠道配置已变更")
+	require.NoError(t, db.First(&saved, row.Id).Error)
+	assert.JSONEq(t, `{"new":"hidden-updated"}`, saved.OtherSettings)
+	require.NoError(t, db.Model(&row).Updates(map[string]any{"setting": "hidden-bad", "settings": "hidden-data"}).Error)
+	assert.NotContains(t, request("GET", id, "", 200, true), "hidden-")
+	request("POST", "upstream_updates/apply", fmt.Sprintf(`{"id":%d}`, row.Id), 200, false)
+	assert.NotContains(t, request("PUT", "", edit, 200, true), "hidden-")
+	require.NoError(t, db.First(&saved, row.Id).Error)
+	assert.Equal(t, "hidden-data", saved.OtherSettings)
+	assert.Equal(t, new("hidden-bad"), saved.Setting)
+	require.NoError(t, db.Model(&row).Update("type", constant.ChannelTypeTaskPlugin).Error)
+	assert.Contains(t, request("PUT", "", edit, 200, false), "task_plugin.bind")
+}
+
+func TestChannelKeyPreview(t *testing.T) {
+	for _, tc := range []struct{ secret, preview string }{
+		{"short", "****"}, {"123456789012345", "****"}, {"long-credential-example", "long****"}, {"密钥密钥密钥密钥", "****"},
+	} {
+		assert.Equal(t, tc.preview, channelKeyPreview(&model.ChannelKey{Secret: tc.secret}))
+		assert.Equal(t, tc.preview, upstreamKeyPreview(&model.UpstreamKey{Secret: tc.secret}))
 	}
 }

@@ -1273,6 +1273,60 @@ func (channel *Channel) GetOtherSettings() dto.ChannelOtherSettings {
 	return setting
 }
 
+// SaveModelUpdates 仅变更模型列表和同步状态，保留调用者不可见的配置和未来版本字段。
+func (channel *Channel) SaveModelUpdates(settings dto.ChannelOtherSettings, previousModels string) error {
+	raw := make(map[string]json.RawMessage)
+	if (channel.OtherSettings != "" && common.UnmarshalJsonStr(channel.OtherSettings, &raw) != nil) || raw == nil {
+		return errors.New("渠道模型更新配置格式错误")
+	}
+	for key, value := range map[string]any{
+		"upstream_model_update_last_check_time":      settings.UpstreamModelUpdateLastCheckTime,
+		"upstream_model_update_last_detected_models": settings.UpstreamModelUpdateLastDetectedModels,
+		"upstream_model_update_last_removed_models":  settings.UpstreamModelUpdateLastRemovedModels,
+		"upstream_model_update_ignored_models":       settings.UpstreamModelUpdateIgnoredModels,
+	} {
+		if models, ok := value.([]string); ok && len(models) == 0 {
+			delete(raw, key)
+			continue
+		}
+		data, err := common.Marshal(value)
+		if err != nil {
+			return err
+		}
+		raw[key] = data
+	}
+	data, err := common.Marshal(raw)
+	if err != nil {
+		return err
+	}
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		var current Channel
+		if err := lockForUpdate(tx).Omit("key").First(&current, channel.Id).Error; err != nil {
+			return err
+		}
+		if current.OtherSettings != channel.OtherSettings || current.Models != previousModels {
+			return errors.New("渠道配置已变更，请刷新后重试")
+		}
+		changes := map[string]any{"settings": string(data)}
+		if channel.Models != previousModels {
+			changes["models"] = channel.Models
+		}
+		if err := tx.Model(&Channel{}).Where("id = ?", channel.Id).Updates(changes).Error; err != nil {
+			return err
+		}
+		if channel.Models == previousModels {
+			return nil
+		}
+		// 使用加锁后读取的分组、状态和权重，与模型列表一起提交。
+		current.Models = channel.Models
+		return current.UpdateAbilities(tx)
+	})
+	if err == nil {
+		channel.OtherSettings = string(data)
+	}
+	return err
+}
+
 func (channel *Channel) SetOtherSettings(setting dto.ChannelOtherSettings) {
 	settingBytes, err := common.Marshal(setting)
 	if err != nil {

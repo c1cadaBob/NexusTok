@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -67,11 +68,83 @@ func parseStatusFilter(statusParam string) int {
 	}
 }
 
-func clearChannelInfo(channel *model.Channel) {
-	if channel.ChannelInfo.IsMultiKey {
-		channel.ChannelInfo.MultiKeyDisabledReason = nil
-		channel.ChannelInfo.MultiKeyDisabledTime = nil
+type channelResponse struct {
+	model.Channel
+	HasParamOverride bool `json:"has_param_override,omitempty"`
+}
+
+// 在副本上按权限生成响应，避免读取配置时触发模型层的自动修复和回写。
+func channelForReader(stored *model.Channel, sensitive bool) channelResponse {
+	view := channelResponse{Channel: *stored}
+	view.Key = ""
+	view.OtherInfo = ""
+	var status struct {
+		Time       int64  `json:"status_time,omitempty"`
+		Source     string `json:"source,omitempty"`
+		Deployment string `json:"deployment_id,omitempty"`
 	}
+	if stored.OtherInfo != "" && common.UnmarshalJsonStr(stored.OtherInfo, &status) == nil {
+		if status.Source != "ionet" {
+			status.Source, status.Deployment = "", ""
+		}
+		if data, err := common.Marshal(status); err == nil {
+			view.OtherInfo = string(data)
+		}
+	}
+	view.ChannelInfo.MultiKeyDisabledReason = nil
+	view.ChannelInfo.MultiKeyDisabledTime = nil
+	view.HasParamOverride = view.ParamOverride != nil && strings.TrimSpace(*view.ParamOverride) != ""
+	if sensitive {
+		return view
+	}
+	view.HeaderOverride, view.ParamOverride, view.Setting = nil, nil, nil
+	view.Other, view.OpenAIOrganization = "", nil
+	// 上游地址的路径、查询参数或用户信息可能包含凭据，路由视图仅展示站点。
+	view.BaseURL = nil
+	if stored.BaseURL != nil {
+		if site, err := url.Parse(*stored.BaseURL); err == nil && site.Host != "" && (site.Scheme == "http" || site.Scheme == "https") {
+			view.BaseURL = new(site.Scheme + "://" + site.Host)
+		}
+	}
+	var routing struct {
+		Plugin      string `json:"task_plugin_key,omitempty"`
+		PassThrough bool   `json:"pass_through_body_enabled,omitempty"`
+	}
+	if stored.Setting != nil && common.UnmarshalJsonStr(*stored.Setting, &routing) == nil {
+		if data, err := common.Marshal(routing); err == nil {
+			view.Setting = new(string(data))
+		}
+	}
+	view.OtherSettings = modelUpdateSettings(stored.OtherSettings)
+	return view
+}
+
+func modelUpdateSettings(raw string) string {
+	var updates struct {
+		Check     bool     `json:"upstream_model_update_check_enabled,omitempty"`
+		Sync      bool     `json:"upstream_model_update_auto_sync_enabled,omitempty"`
+		CheckedAt int64    `json:"upstream_model_update_last_check_time,omitempty"`
+		Added     []string `json:"upstream_model_update_last_detected_models,omitempty"`
+		Removed   []string `json:"upstream_model_update_last_removed_models,omitempty"`
+		Ignored   []string `json:"upstream_model_update_ignored_models,omitempty"`
+	}
+	if raw == "" || common.UnmarshalJsonStr(raw, &updates) != nil {
+		return ""
+	}
+	data, err := common.Marshal(updates)
+	if err != nil {
+		return ""
+	}
+	return string(data)
+}
+
+func channelsForReader(c *gin.Context, channels []*model.Channel) []channelResponse {
+	sensitive := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
+	views := make([]channelResponse, 0, len(channels))
+	for _, ch := range channels {
+		views = append(views, channelForReader(ch, sensitive))
+	}
+	return views
 }
 
 func applyChannelStatusFilter(query *gorm.DB, statusFilter int) *gorm.DB {
@@ -280,10 +353,6 @@ func GetAllChannels(c *gin.Context) {
 		model.PopulateChannelsModelRatio(channelData, modelKeyword)
 	}
 
-	for _, datum := range channelData {
-		clearChannelInfo(datum)
-	}
-
 	countQuery := buildChannelListQuery(groupFilter, statusFilter, -1)
 	var results []struct {
 		Type  int64
@@ -299,7 +368,7 @@ func GetAllChannels(c *gin.Context) {
 		typeCounts[r.Type] = r.Count
 	}
 	common.ApiSuccess(c, gin.H{
-		"items":       channelData,
+		"items":       channelsForReader(c, channelData),
 		"total":       total,
 		"page":        pageInfo.GetPage(),
 		"page_size":   pageInfo.GetPageSize(),
@@ -524,14 +593,11 @@ func SearchChannels(c *gin.Context) {
 			for _, channel := range channelData {
 				typeCounts[int64(channel.Type)]++
 			}
-			for _, datum := range channelData {
-				clearChannelInfo(datum)
-			}
 			c.JSON(http.StatusOK, gin.H{
 				"success": true,
 				"message": "",
 				"data": gin.H{
-					"items":       channelData,
+					"items":       channelsForReader(c, channelData),
 					"total":       tagTotal,
 					"type_counts": typeCounts,
 				},
@@ -558,15 +624,11 @@ func SearchChannels(c *gin.Context) {
 
 	pagedData := channelData[startIdx:endIdx]
 
-	for _, datum := range pagedData {
-		clearChannelInfo(datum)
-	}
-
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
 		"data": gin.H{
-			"items":       pagedData,
+			"items":       channelsForReader(c, pagedData),
 			"total":       total,
 			"type_counts": typeCounts,
 		},
@@ -585,15 +647,8 @@ func GetChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if channel != nil {
-		clearChannelInfo(channel)
-	}
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    channel,
-	})
-	return
+	sensitive := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
+	common.ApiSuccess(c, channelForReader(channel, sensitive))
 }
 
 // GetChannelKey 获取渠道密钥（需要通过安全验证中间件）
@@ -1315,6 +1370,28 @@ func UpdateChannel(c *gin.Context) {
 		})
 		return
 	}
+	// 先校验客户端提交的原始字段，再校验渠道、申请站点凭据或触发任何写操作。
+	if (originChannel.Type == constant.ChannelTypeTaskPlugin || channel.Type == constant.ChannelTypeTaskPlugin) &&
+		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
+		c.JSON(http.StatusOK, gin.H{
+			"success": false,
+			"message": "task plugin channels require the task_plugin.bind permission",
+		})
+		return
+	}
+	sensitive := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
+	if !sensitive && channelHasSensitiveChanges(&channel, originChannel, requestData) {
+		common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
+		return
+	}
+	if !sensitive {
+		// 已有配置由服务端保留，禁止把裁剪后的配置或空密钥回填到数据库。
+		channel.Type, channel.Key, channel.Other, channel.OtherSettings = 0, "", "", ""
+		channel.BaseURL, channel.OpenAIOrganization, channel.Setting = nil, nil, nil
+		channel.HeaderOverride, channel.ParamOverride = nil, nil
+		delete(requestData, "key")
+		delete(requestData, "setting")
+	}
 	if _, provided := requestData["upstream_kind"]; !provided {
 		channel.UpstreamKind = originChannel.UpstreamKind
 	}
@@ -1366,15 +1443,6 @@ func UpdateChannel(c *gin.Context) {
 		platformSiteCaptureClaimToken = channel.PlatformSite.CaptureClaimToken
 	}
 
-	if channel.Type == constant.ChannelTypeTaskPlugin &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "task plugin channels require the task_plugin.bind permission",
-		})
-		return
-	}
-
 	baseURLFromPluginDefault := channel.Type == constant.ChannelTypeTaskPlugin &&
 		(channel.BaseURL == nil || strings.TrimSpace(*channel.BaseURL) == "")
 	// 使用统一的校验函数
@@ -1418,9 +1486,14 @@ func UpdateChannel(c *gin.Context) {
 			channel.Key = ""
 		}
 	}
-	originProxy := originChannel.GetSetting().Proxy
+	var originProxy string
 	proxyChanged := false
 	if _, settingProvided := requestData["setting"]; settingProvided {
+		var oldSetting dto.ChannelSettings
+		if originChannel.Setting != nil {
+			_ = common.UnmarshalJsonStr(*originChannel.Setting, &oldSetting)
+		}
+		originProxy = oldSetting.Proxy
 		newProxy, _ := service.NormalizeProxyURL(channel.GetSetting().Proxy)
 		normalizedOriginProxy, originProxyErr := service.NormalizeProxyURL(originProxy)
 		proxyChanged = originProxyErr != nil || normalizedOriginProxy != newProxy
@@ -1433,12 +1506,6 @@ func UpdateChannel(c *gin.Context) {
 	keyUpdateMode := "replace"
 	if channel.KeyMode != nil && *channel.KeyMode == "append" {
 		keyUpdateMode = "append"
-	}
-
-	if channelHasSensitiveChanges(&channel, originChannel, requestData) &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
-		common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
-		return
 	}
 
 	// If the request explicitly specifies a new MultiKeyMode, apply it on top of the original info.
@@ -1615,14 +1682,8 @@ func UpdateChannel(c *gin.Context) {
 		updateAudit["base_url_source"] = "plugin_default"
 	}
 	recordManageAudit(c, "channel.update", updateAudit)
-	channel.Key = ""
-	clearChannelInfo(&channel.Channel)
-	c.JSON(http.StatusOK, gin.H{
-		"success": true,
-		"message": "",
-		"data":    channel,
-	})
-	return
+	// PatchChannel 还包含平台站点的写入凭据，响应只允许输出渠道视图。
+	common.ApiSuccess(c, channelForReader(&channel.Channel, sensitive))
 }
 
 func UpdateChannelStatus(c *gin.Context) {
@@ -2013,7 +2074,7 @@ type KeyStatus struct {
 	Status                     int                            `json:"status"` // 1: enabled, 2: disabled
 	DisabledTime               int64                          `json:"disabled_time,omitempty"`
 	Reason                     string                         `json:"reason,omitempty"`
-	KeyPreview                 string                         `json:"key_preview"` // first 10 chars of key for identification
+	KeyPreview                 string                         `json:"key_preview"`
 	KeyPriority                int64                          `json:"key_priority"`
 	Weight                     int                            `json:"weight"`
 	AutoWeight                 int                            `json:"auto_weight"`
@@ -2036,7 +2097,7 @@ func channelKeyPreview(key *model.ChannelKey) string {
 		return ""
 	}
 	if strings.TrimSpace(key.Secret) != "" {
-		return model.MaskTokenKey(key.Secret)
+		return model.MaskChannelKey(key.Secret)
 	}
 	if key.SecretFingerprint == "" {
 		return ""
@@ -2045,6 +2106,17 @@ func channelKeyPreview(key *model.ChannelKey) string {
 		return key.SecretFingerprint[:10] + "..."
 	}
 	return key.SecretFingerprint
+}
+
+// 禁用原因可能直接来自上游响应，仅向管理端返回已知业务原因。
+func publicKeyDisabledReason(reason string) string {
+	switch reason {
+	case "manual operation", "credential_unavailable", "models_unavailable", "expired", "quota_exhausted", "upstream_disabled",
+		"上游密钥模型能力读取失败", "密钥已过期", "密钥剩余额度不足", "上游平台已禁用", "同步结果中未返回":
+		return reason
+	default:
+		return ""
+	}
 }
 
 func keyStatusFromChannelKey(key *model.ChannelKey) KeyStatus {
@@ -2070,7 +2142,7 @@ func keyStatusFromChannelKey(key *model.ChannelKey) KeyStatus {
 		KeyID:                      key.RoutingKeyID,
 		Status:                     status,
 		DisabledTime:               key.DisabledTime,
-		Reason:                     key.DisabledReason,
+		Reason:                     publicKeyDisabledReason(key.DisabledReason),
 		KeyPreview:                 channelKeyPreview(key),
 		KeyPriority:                key.KeyPriority,
 		Weight:                     key.EffectiveWeight(),
@@ -2406,14 +2478,8 @@ func ManageMultiKeys(c *gin.Context) {
 					disabledTime = channel.ChannelInfo.MultiKeyDisabledTime[i]
 				}
 				if channel.ChannelInfo.MultiKeyDisabledReason != nil {
-					reason = channel.ChannelInfo.MultiKeyDisabledReason[i]
+					reason = publicKeyDisabledReason(channel.ChannelInfo.MultiKeyDisabledReason[i])
 				}
-			}
-
-			// Create key preview (first 10 chars)
-			keyPreview := key
-			if len(key) > 10 {
-				keyPreview = key[:10] + "..."
 			}
 
 			allKeyStatusList = append(allKeyStatusList, KeyStatus{
@@ -2421,7 +2487,7 @@ func ManageMultiKeys(c *gin.Context) {
 				Status:       status,
 				DisabledTime: disabledTime,
 				Reason:       reason,
-				KeyPreview:   keyPreview,
+				KeyPreview:   model.MaskChannelKey(key),
 			})
 		}
 

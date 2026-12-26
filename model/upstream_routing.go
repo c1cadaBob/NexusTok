@@ -49,7 +49,7 @@ func channelKeySelection(channel *Channel, key *ChannelKey) *RoutingKeySelection
 		Source:            RoutingKeySourceKeyChannel,
 		SourceRefID:       key.ID,
 		Secret:            key.Secret,
-		Name:              MaskTokenKey(key.Secret),
+		Name:              MaskChannelKey(key.Secret),
 		KeyPriority:       priority,
 		EffectivePriority: effectiveRoutingKeyPriority(channel.GetPriority(), priority),
 		Weight:            key.EffectiveWeight(),

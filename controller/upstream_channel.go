@@ -767,7 +767,7 @@ func toUpstreamKeyResponse(key *model.UpstreamKey) UpstreamKeyResponse {
 		ExpiresAt:                  key.ExpiresAt,
 		ModelsSynced:               key.ModelsSynced,
 		Status:                     key.Status,
-		DisabledReason:             key.DisabledReason,
+		DisabledReason:             publicKeyDisabledReason(key.DisabledReason),
 		LastSyncAt:                 key.LastSyncAt,
 		LastUsedAt:                 key.LastUsedAt,
 		RecoveryPhase:              recovery.Phase,
@@ -838,13 +838,13 @@ func upstreamKeyPreview(key *model.UpstreamKey) string {
 		return ""
 	}
 	if key.Secret != "" {
-		return model.MaskTokenKey(key.Secret)
+		return model.MaskChannelKey(key.Secret)
 	}
 	credential, err := model.DecryptPlatformSiteCredential(key.SecretCiphertext)
 	if err != nil || credential.AccessToken == "" {
 		return ""
 	}
-	return model.MaskTokenKey(credential.AccessToken)
+	return model.MaskChannelKey(credential.AccessToken)
 }
 
 func GetUpstreamSiteStatus(c *gin.Context) {

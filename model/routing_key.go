@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/logger"
@@ -986,13 +987,25 @@ func GetChannelCredential(channel *Channel) (string, error) {
 	return "", errors.New("no channel key available")
 }
 
+// MaskChannelKey 只显示长密钥的前四个字节，避免截断多字节字符或展示短密钥。
+func MaskChannelKey(secret string) string {
+	secret = strings.TrimSpace(secret)
+	if secret == "" {
+		return ""
+	}
+	if len(secret) < 16 || !utf8.ValidString(secret[:4]) || utf8.RuneCountInString(secret) < 16 {
+		return "****"
+	}
+	return secret[:4] + "****"
+}
+
 func ChannelKeyPreviews(keys []ChannelKey) []string {
 	previews := make([]string, 0, len(keys))
 	for index := range keys {
 		key := &keys[index]
 		preview := ""
 		if key.Secret != "" {
-			preview = MaskTokenKey(key.Secret)
+			preview = MaskChannelKey(key.Secret)
 		} else if key.SecretFingerprint != "" {
 			preview = key.SecretFingerprint
 			if len(preview) > 10 {
