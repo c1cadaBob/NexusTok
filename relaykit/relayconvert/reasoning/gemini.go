@@ -54,7 +54,7 @@ func geminiCapabilitiesFor(model string) geminiCapabilities {
 		return geminiCapabilities{kind: geminiThinkingBudget, supportsDisable: true, minBudget: 512, maxBudget: 24576}
 	case strings.HasPrefix(model, "gemini-2.5-"):
 		return geminiCapabilities{kind: geminiThinkingBudget, supportsDisable: true, maxBudget: 24576}
-	case strings.HasPrefix(model, "gemini-3"):
+	case strings.HasPrefix(model, "gemini-3"), strings.HasPrefix(model, "gemini-4-"), strings.HasPrefix(model, "gemini-helium"):
 		return geminiCapabilities{kind: geminiThinkingLevel}
 	default:
 		return geminiCapabilities{}
@@ -158,6 +158,10 @@ func RenderGemini(model string, intent Intent, maxOutputTokens *uint, adapterBud
 func geminiDefaultEffort(model string) Effort {
 	model = strings.ToLower(model)
 	switch {
+	case strings.HasPrefix(model, "gemini-4-argon-cyber-permissive"):
+		return EffortHigh
+	case strings.HasPrefix(model, "gemini-4-argon"):
+		return EffortMedium
 	case model == "gemini-flash-latest",
 		strings.HasPrefix(model, "gemini-3.5-flash") && !strings.HasPrefix(model, "gemini-3.5-flash-lite"),
 		strings.HasPrefix(model, "gemini-3.6-flash"):
@@ -206,7 +210,7 @@ func ValidateGeminiThinkingConfig(model string, config *dto.GeminiThinkingConfig
 		return EffectiveEffort(intent), nil
 	}
 	if config.ThinkingBudget != nil {
-		return "", fmt.Errorf("Gemini 3 model %q requires thinkingLevel, not thinkingBudget", model)
+		return "", fmt.Errorf("模型 %q 使用 thinkingLevel 配置思考等级", model)
 	}
 	if config.ThinkingLevel != "" {
 		level, err := geminiLevelForEffort(model, intent.Effort)
@@ -330,6 +334,20 @@ func geminiLevelForEffort(model string, effort Effort) (string, error) {
 			return string(EffortLow), nil
 		}
 		return string(EffortHigh), nil
+	case strings.HasPrefix(model, "gemini-4-"):
+		switch effort {
+		case EffortMinimal:
+			return string(EffortLow), nil
+		case EffortXHigh, EffortMax:
+			if strings.HasPrefix(model, "gemini-4-neon") || strings.HasPrefix(model, "gemini-4-hydrogen") {
+				return string(EffortXHigh), nil
+			}
+			return string(EffortHigh), nil
+		}
+	case strings.HasPrefix(model, "gemini-helium"):
+		if effort == EffortXHigh || effort == EffortMax {
+			return string(EffortXHigh), nil
+		}
 	case strings.HasPrefix(model, "gemini-3.1-pro"), model == "gemini-pro-latest":
 		if effort == EffortMinimal {
 			return string(EffortLow), nil

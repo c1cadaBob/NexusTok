@@ -524,3 +524,9 @@ NewAPI 使用 `/dashboard`，已存在管理路径时不重复拼接。前端仅
 **变更前** 只有推理内容时也可能写入 Chat 正文。Chat 与 Responses 的结构化格式往返时可能多一层 type 或打乱属性顺序。
 
 **变更后** 正文提取排除推理，估算仍保留推理文本。统一解包 json_schema，外层显式值优先，原始 schema 和 strict=false 均保留。
+
+## 2026-12-26 校准 DeepSeek 角色与端点及 GPT 和 Gemini 的模型参数
+
+**变更前** DeepSeek 的端点清单缺少 Responses 和 Messages，Chat 直接透传 developer。GPT 新型号未按模型区分采样条件，Gemini 4 和 Helium 缺少思考等级映射。
+
+**变更后** DeepSeek 声明 Chat、Responses 和 Messages，Chat 将 developer 改为 system。GPT-6 Sol、Luna 默认或 none 可采样，6.1 Terra 仅显式 none 可采样，6.1 Sol、6.2 Astra 与 Sol、6.3 Astra 禁用采样，渠道测试与转发统一使用 max_completion_tokens。Gemini 4 的 minimal 映为 low，Neon、Hydrogen 与 Helium 最高为 xhigh，Argon 最高为 high，Helium 保留 minimal。未修改渠道优先级、密钥限制和价格。

@@ -39,7 +39,7 @@
 | ---: | --- | --- | --- | --- | --- |
 | 1 | 11-08 | [8faf1d45](https://github.com/QuantumNous/new-api/commit/8faf1d45e8c101974dc7483324d3d91c8a462ffe) | 界面 | 登录注册协议同意文本使用翻译 | 待核对 |
 | 2 | 11-09 | [bd6bb530](https://github.com/QuantumNous/new-api/commit/bd6bb53019fb7e21804b31ab7365c9b2097f4b6c) | 选配 | 用 HOST 指定服务监听地址 | 独立评估 |
-| 3 | 11-10 | [0409decc](https://github.com/QuantumNous/new-api/commit/0409deccfff2b0e8babc28ca552af44d526375bf) | 转发 | DeepSeek Chat 将 developer 角色转换为 system | 待核对 |
+| 3 | 11-10 | [0409decc](https://github.com/QuantumNous/new-api/commit/0409deccfff2b0e8babc28ca552af44d526375bf) | 转发 | DeepSeek Chat 将 developer 角色转换为 system | 已修复 |
 | 4 | 11-11 | [579573ac](https://github.com/QuantumNous/new-api/commit/579573ac74513736e83842b6ed243c261de16dd4) | 支付 | 易支付新增 RSA 签名方式 | 独立评估 |
 | 5 | 11-11 | [be5e3153](https://github.com/QuantumNous/new-api/commit/be5e3153d9734ac0a24220d0694fc3fad2f208d3) | 界面 | 切换渠道时清空模型重定向的同步状态 | 待核对 |
 | 6 | 11-12 | [a9932d1f](https://github.com/QuantumNous/new-api/commit/a9932d1f98276d93ff4f61e04cddfbd04de01467) | 界面 | 风险确认框在输入法组合结束和失焦时同步文字 | 待核对 |
@@ -73,8 +73,8 @@
 | 24 | 11-16 | [ce8fc49e](https://github.com/QuantumNous/new-api/commit/ce8fc49e4b1a874aa917dce4f1a8416c52ec8ec0) | 渠道 | 批量打标签在同一事务读取新渠道数据 | 已修复 |
 | 25 | 11-17 | [bb30732b](https://github.com/QuantumNous/new-api/commit/bb30732b839781aac57c4b084226d134c9d2d04b) | 界面 | 统一缓存计费类别和时长文案 | 待核对 |
 | 26 | 11-17 | [e8c6a5d9](https://github.com/QuantumNous/new-api/commit/e8c6a5d953afe874345f7b6031f6b3cf1f4d7ed3) | 转发 | Gemini 文本块按原文拼接 | 已修复 |
-| 27 | 11-17 | [669d7749](https://github.com/QuantumNous/new-api/commit/669d774976369e986f03b6e24fff1042f6f94832) | 转发 | Gemini 4 按模型映射思考等级 | 待核对 |
-| 28 | 11-18 | [3546e938](https://github.com/QuantumNous/new-api/commit/3546e93827a3ea3e97e9f5c1a90a8567830edd78) | 转发 | GPT-6.2 Astra 和 Sol 沿用 GPT-6 参数规则 | 待核对 |
+| 27 | 11-17 | [669d7749](https://github.com/QuantumNous/new-api/commit/669d774976369e986f03b6e24fff1042f6f94832) | 转发 | Gemini 4 按模型映射思考等级 | 已修复 |
+| 28 | 11-18 | [3546e938](https://github.com/QuantumNous/new-api/commit/3546e93827a3ea3e97e9f5c1a90a8567830edd78) | 转发 | GPT-6.2 Astra 和 Sol 沿用 GPT-6 参数规则 | 已修复 |
 | 29 | 11-18 | [58f786fb](https://github.com/QuantumNous/new-api/commit/58f786fbfed6fe616a8eafb1d9d4cb51bbe268ec) | 维护 | 说明 Midjourney 图片的访问范围 | 维护 |
 | 30 | 11-18 | [a1d1fb0c](https://github.com/QuantumNous/new-api/commit/a1d1fb0cca76d3a1a7f3a1995d09abd1e9804c73) | 维护 | 说明超级管理员发布的站点内容范围 | 维护 |
 | 31 | 11-18 | [3a407cc9](https://github.com/QuantumNous/new-api/commit/3a407cc9b064fe79a4ffac4146b2690c465dc929) | 账号 | 被删除账号的 API 请求统一返回 401 | 独立评估 |
@@ -83,12 +83,12 @@
 | 34 | 11-20 | [4407b847](https://github.com/QuantumNous/new-api/commit/4407b8470f4a7e286247da2b59e674639d158dec) | 任务 | 进度 100% 但未结束时继续轮询 | 已修复 |
 | 35 | 11-20 | [5cc15921](https://github.com/QuantumNous/new-api/commit/5cc159213b0df1243acebfdb18cecb6f7879ddc4) | 任务 | JSON 输入也能构造纯文本 multipart | 待核对 |
 | 36 | 11-20 | [48f9df96](https://github.com/QuantumNous/new-api/commit/48f9df96ea7c68eae04a0f3687869f232f48929f) | 任务 | 修复私有渠道任务媒体下载 | 待核对 |
-| 37 | 11-20 | [a85f7e84](https://github.com/QuantumNous/new-api/commit/a85f7e844d79e705d63d8a3ae38e05624861995e) | 转发 | Gemini 4 按模型家族前缀匹配 | 待核对 |
+| 37 | 11-20 | [a85f7e84](https://github.com/QuantumNous/new-api/commit/a85f7e844d79e705d63d8a3ae38e05624861995e) | 转发 | Gemini 4 按模型家族前缀匹配 | 已修复 |
 | 38 | 11-20 | [ac1330c5](https://github.com/QuantumNous/new-api/commit/ac1330c5c86c3dccd560068706321050de15ea16) | 选配 | 可灵 4.0 增加横竖 4 比 3 尺寸 | 独立评估 |
 | 39 | 11-20 | [8542c9d6](https://github.com/QuantumNous/new-api/commit/8542c9d6490b4330fe18160930f81ae7428bc777) | 渠道 | 模型广场只显示当前可用分组 | 已修复 |
 | 40 | 11-22 | [185e1e51](https://github.com/QuantumNous/new-api/commit/185e1e51a0110b09098f466cebbdf4633cea2855) | 异构 | 升级 moego 并统一正则引擎 | 不适用 |
 | 41 | 11-22 | [1a395c76](https://github.com/QuantumNous/new-api/commit/1a395c76a9c4111fe83080297b9fd0dfe6600025) | 支付 | 易支付 RSA 回调校验商户编号 | 独立评估 |
-| 42 | 11-22 | [51a1ceea](https://github.com/QuantumNous/new-api/commit/51a1ceeaec14ede2130ade924dcc46a6316a49a5) | 转发 | 补全 DeepSeek 支持的端点元数据 | 待核对 |
+| 42 | 11-22 | [51a1ceea](https://github.com/QuantumNous/new-api/commit/51a1ceeaec14ede2130ade924dcc46a6316a49a5) | 转发 | 补全 DeepSeek 支持的端点元数据 | 已修复 |
 | 43 | 11-23 | [ede88eb1](https://github.com/QuantumNous/new-api/commit/ede88eb1cc8383131d28b60dc86cdbe9194a84a9) | 插件 | 支持批量更新市场插件 | 独立评估 |
 | 44 | 11-23 | [cb074d31](https://github.com/QuantumNous/new-api/commit/cb074d31e296b53ce252d402a7063079cbf7f990) | 界面 | 同步价格时按阶梯展示上游表达式 | 待核对 |
 | 45 | 11-24 | [c53dcf33](https://github.com/QuantumNous/new-api/commit/c53dcf3356744bbb50fc61cb72af05053caed2f6) | 转发 | Chat 转 Gemini 时保留缓存用量 | 已修复 |
@@ -129,7 +129,7 @@
 | 75 | 12-09 | [7572c759](https://github.com/QuantumNous/new-api/commit/7572c75985e9b30d17d2a162e7acf17b256bbb16) | 维护 | 记录订阅管理权限和议题分类规则 | 维护 |
 | 76 | 12-10 | [bdad0460](https://github.com/QuantumNous/new-api/commit/bdad0460966bd8f20c3931d6d2b04f7f602b450a) | 转发 | 高级自定义渠道改写 Gemini 原生流地址 | 已修复 |
 | 77 | 12-12 | [bc4b67ac](https://github.com/QuantumNous/new-api/commit/bc4b67acf39f49ddda6133d65a90c52cb93043f6) | 插件 | 插件声明只读 GET 资源路由 | 独立评估 |
-| 78 | 12-13 | [20649adf](https://github.com/QuantumNous/new-api/commit/20649adf131345d2eb4bca20bda5eea50f06c535) | 转发 | GPT-6.3 Astra 使用 GPT-6 采样参数规则 | 待核对 |
+| 78 | 12-13 | [20649adf](https://github.com/QuantumNous/new-api/commit/20649adf131345d2eb4bca20bda5eea50f06c535) | 转发 | GPT-6.3 Astra 使用 GPT-6 采样参数规则 | 已修复 |
 | 79 | 12-13 | [fc1800b3](https://github.com/QuantumNous/new-api/commit/fc1800b3977887350a0bb7940238b9b21bafd9e0) | 运维 | 规范对外错误、诊断和日志导出的字段 | 待核对 |
 | 80 | 12-13 | [e9f1bef0](https://github.com/QuantumNous/new-api/commit/e9f1bef02d1dcf285127ce1dd41a324365537556) | 支付 | Stripe 订单关联服务端创建的结账会话 | 独立评估 |
 | 81 | 12-13 | [3e216325](https://github.com/QuantumNous/new-api/commit/3e21632584a8a8c6e193f2549922fa87df232b77) | 依赖 | 升级 Go 压缩库 klauspost/compress | 维护 |
@@ -165,7 +165,7 @@
 
 | 序号 | 日期 | 上游提交 | 类别 | 上游变更 | 本站处理 |
 | ---: | --- | --- | --- | --- | --- |
-| 109 | 12-19 | [bd900c86](https://github.com/QuantumNous/new-api/commit/bd900c868ca578dbb1316288233fa86cacea929d) | 选配 | Gemini Helium 思考等级 | 独立评估 |
+| 109 | 12-19 | [bd900c86](https://github.com/QuantumNous/new-api/commit/bd900c868ca578dbb1316288233fa86cacea929d) | 选配 | Gemini Helium 思考等级 | 已修复 |
 | 110 | 12-21 | [712452ff](https://github.com/QuantumNous/new-api/commit/712452ffe007248016bf678228210b73af3f1204) | 转发 | 兼容常用 Base64 变体并将无效媒体输入返回 400 | 待核对 |
 | 111 | 12-22 | [a301bc17](https://github.com/QuantumNous/new-api/commit/a301bc17decaecce6a2277b7c9a2f793849d5ee0) | 插件 | 百炼语音转写与字段时长限制 | 独立评估 |
 | 112 | 12-22 | [74c0c729](https://github.com/QuantumNous/new-api/commit/74c0c729fb9bd1998ea554d4f953ade3fac6b363) | 任务 | 更新 Vidu 并补水印用例 | 待核对 |

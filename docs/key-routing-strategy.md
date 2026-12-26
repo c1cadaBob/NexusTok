@@ -956,3 +956,9 @@ Origin、Capture ID 校验的失败消息。失败不调用完成接口、不创
 **变更前** 退款事务内另开连接返还额度可能与幂等标记分开提交。已交付请求补扣超过剩余额度时整笔补扣失败。
 
 **变更后** 锁定预扣记录与订阅，额度退回和 refunded 标记同事务提交。预留仍严格拒绝超额，先按剩余额度做整数边界检查。BillingSession 和异步任务结算扣至订阅上限，系统日志记录未覆盖差额，不自动从钱包补收。订阅日志按实际差额，令牌和用量仍按完整消费。
+
+## 2026-12-26 校准 DeepSeek 角色与端点及 GPT 和 Gemini 的模型参数
+
+**变更前** DeepSeek 的端点清单缺少 Responses 和 Messages，Chat 直接透传 developer。GPT 新型号未按模型区分采样条件，Gemini 4 和 Helium 缺少思考等级映射。
+
+**变更后** DeepSeek 声明 Chat、Responses 和 Messages，Chat 将 developer 改为 system。GPT-6 Sol、Luna 默认或 none 可采样，6.1 Terra 仅显式 none 可采样，6.1 Sol、6.2 Astra 与 Sol、6.3 Astra 禁用采样，渠道测试与转发统一使用 max_completion_tokens。Gemini 4 的 minimal 映为 low，Neon、Hydrogen 与 Helium 最高为 xhigh，Argon 最高为 high，Helium 保留 minimal。未修改渠道优先级、密钥限制和价格。

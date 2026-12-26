@@ -310,26 +310,23 @@ func GetOpenAIChatCapabilities(modelName, reasoningEffort string) OpenAIChatCapa
 	}
 
 	isGPT5Model := IsOpenAIGPT5Model(modelName)
-	if !isGPT5Model && !isOpenAIModelSnapshot(modelName, "gpt-6-astra") {
+	isSolLuna := isOpenAIModelSnapshot(modelName, "gpt-6-sol") || isOpenAIModelSnapshot(modelName, "gpt-6-luna")
+	isTerra := isOpenAIModelSnapshot(modelName, "gpt-6.1-terra")
+	fixedSampling := isOpenAIModelSnapshot(modelName, "gpt-6-astra") || isOpenAIModelSnapshot(modelName, "gpt-6.1-sol") ||
+		isOpenAIModelSnapshot(modelName, "gpt-6.2-astra") || isOpenAIModelSnapshot(modelName, "gpt-6.2-sol") ||
+		isOpenAIModelSnapshot(modelName, "gpt-6.3-astra")
+	if !isGPT5Model && !isSolLuna && !isTerra && !fixedSampling {
 		return capabilities
 	}
 	capabilities.UseMaxCompletionTokens = true
 	capabilities.UseDeveloperRole = true
 
-	// These standard GPT-5 models default to none and support sampling only
-	// without reasoning. Named variants (pro, codex, chat-latest, etc.) do not
-	// inherit this exception. GPT-6 Astra never supports these parameters.
-	// https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.2
-	// https://developers.openai.com/api/docs/guides/latest-model?model=gpt-5.4
-	// https://developers.openai.com/api/docs/guides/latest-model?model=gpt-6-astra
+	// 仅标准型号在关闭推理时允许采样。Terra 默认启用推理，须显式指定 none。
 	supportsSampling := false
-	if isGPT5Model && (reasoningEffort == "" || reasoningEffort == "none") {
-		for _, model := range []string{"gpt-5.1", "gpt-5.2", "gpt-5.4"} {
-			if isOpenAIModelSnapshot(modelName, model) {
-				supportsSampling = true
-				break
-			}
-		}
+	if reasoningEffort == "" || reasoningEffort == "none" {
+		supportsSampling = isSolLuna || (isTerra && reasoningEffort == "none") ||
+			isOpenAIModelSnapshot(modelName, "gpt-5.1") || isOpenAIModelSnapshot(modelName, "gpt-5.2") ||
+			isOpenAIModelSnapshot(modelName, "gpt-5.4")
 	}
 	capabilities.SupportsTemperature = supportsSampling
 	capabilities.SupportsTopP = supportsSampling

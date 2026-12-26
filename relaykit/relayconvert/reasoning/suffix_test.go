@@ -190,3 +190,28 @@ func TestParseThinkingModifier(t *testing.T) {
 func intPtr(v int) *int {
 	return &v
 }
+
+func TestGeminiFamilyThinkingLevels(t *testing.T) {
+	for model, want := range map[string]Effort{"gemini-4-argon": EffortMedium, "gemini-4-argon-cyber-permissive": EffortHigh} {
+		result, err := RenderGemini(model, Intent{Mode: ModeEnabled}, nil, 0)
+		require.NoError(t, err)
+		assert.Equal(t, want, result.EffectiveEffort, model)
+	}
+	for _, tc := range []struct {
+		model        string
+		effort, want Effort
+	}{
+		{"gemini-4-argon", EffortMax, EffortHigh},
+		{"gemini-4-neon", EffortMax, EffortXHigh},
+		{"gemini-4-hydrogen-preview", EffortXHigh, EffortXHigh},
+		{"gemini-4-hydrogen", EffortMinimal, EffortLow},
+		{"gemini-helium", EffortMax, EffortXHigh},
+		{"gemini-helium", EffortMinimal, EffortMinimal},
+	} {
+		got, err := RenderGemini(tc.model, Intent{Mode: ModeEnabled, Effort: tc.effort}, nil, 0)
+		require.NoError(t, err)
+		require.NotNil(t, got.Config)
+		assert.Equal(t, string(tc.want), got.Config.ThinkingLevel, tc.model)
+		assert.Equal(t, tc.want, got.EffectiveEffort, tc.model)
+	}
+}
