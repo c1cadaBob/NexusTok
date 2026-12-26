@@ -17,9 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@c1cadabob.dev
 */
 import type { StatusBadgeProps } from '@/components/status-badge'
-import { formatTimestampToDate } from '@/lib/format'
+import {
+  formatCurrencyFromUSD,
+  formatQuotaWithCurrency,
+  getCurrencyDisplay,
+} from '@/lib/currency'
+import { formatNumber, formatTimestampToDate } from '@/lib/format'
 
-import type { TopupStatus } from '../types'
+import type { TopupRecord, TopupStatus } from '../types'
 
 // ============================================================================
 // Billing Utility Functions
@@ -42,6 +47,10 @@ export const STATUS_CONFIG: Record<TopupStatus, StatusConfig> = {
     variant: 'warning',
     label: 'Pending',
   },
+  failed: {
+    variant: 'danger',
+    label: 'Failed',
+  },
   expired: {
     variant: 'danger',
     label: 'Expired',
@@ -63,6 +72,8 @@ export const PAYMENT_METHOD_NAMES: Record<string, string> = {
   alipay: 'Alipay',
   wxpay: 'WeChat Pay',
   waffo: 'Waffo',
+  waffo_pancake: 'Waffo Pancake',
+  creem: 'Creem',
 }
 
 /**
@@ -81,4 +92,34 @@ export function getPaymentMethodName(
  */
 export function formatTimestamp(timestamp: number): string {
   return formatTimestampToDate(timestamp)
+}
+
+// 购买量和网关结账金额分开显示。订阅的关联记录没有钱包到账额度。
+export function formatBillingAmounts(record: TopupRecord): {
+  credited: string
+  payment: string
+} {
+  const provider =
+    record.payment_provider ||
+    (record.trade_no.startsWith('ref_') ? record.payment_method : '')
+  const payment = [
+    formatNumber(record.checkout_money ?? record.money),
+    record.checkout_currency,
+  ]
+    .filter(Boolean)
+    .join(' ')
+  const quota =
+    record.credit_quota ?? (provider === 'creem' ? record.amount : undefined)
+  if (quota != null && getCurrencyDisplay().meta.kind === 'tokens') {
+    return { credited: formatNumber(quota), payment }
+  }
+  const options = { digitsLarge: 2, digitsSmall: 6, abbreviate: false }
+  if (provider === 'creem') {
+    return { credited: formatQuotaWithCurrency(quota, options), payment }
+  }
+  let units = record.fractional_units ?? record.amount
+  if (provider === 'stripe' && (record.checkout_money != null || units > 0)) {
+    units = record.money
+  }
+  return { credited: formatCurrencyFromUSD(units, options), payment }
 }

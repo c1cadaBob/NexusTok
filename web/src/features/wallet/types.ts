@@ -256,7 +256,7 @@ export interface UserWalletData {
 /**
  * Topup record status
  */
-export type TopupStatus = 'success' | 'pending' | 'expired'
+export type TopupStatus = 'success' | 'pending' | 'expired' | 'failed'
 
 /**
  * Topup billing record
@@ -266,9 +266,15 @@ export interface TopupRecord {
   id: number
   /** User ID */
   user_id: number
-  /** Topup amount (quota) */
+  /** 整数购买量，Creem 保存的是原始额度。 */
   amount: number
-  /** Payment amount (actual money paid) */
+  /** 下单时确定的整数额度。 */
+  credit_quota?: number
+  fractional_units?: number
+  checkout_money?: number
+  checkout_currency?: string
+  payment_provider?: string
+  /** Stripe 使用此字段保存分组倍率调整后的计价单位。 */
   money: number
   /** Trade/order number */
   trade_no: string

@@ -18,7 +18,16 @@ For commercial licensing, please contact support@c1cadabob.dev
 */
 import { describe, expect, test } from 'vitest'
 
+import { formatCurrencyFromUSD } from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
+import {
+  useSystemConfigStore,
+  DEFAULT_CURRENCY_CONFIG,
+} from '@/stores/system-config-store'
+
 import { PAYMENT_TYPES } from '../constants'
+import type { TopupRecord } from '../types'
+import { formatBillingAmounts, getStatusConfig } from './billing'
 import {
   dispatchSelectedPayment,
   isStripePayment,
@@ -82,4 +91,69 @@ describe('payment dispatch', () => {
     expect(success).toBe(false)
     expect(called).toBe(false)
   })
+})
+
+test('历史记录区分购买量、精确到账与网关小计，失败订单不显示为待支付', () => {
+  const { config, setConfig } = useSystemConfigStore.getState()
+  const order: TopupRecord = {
+    id: 1,
+    user_id: 1,
+    trade_no: 'stripe_order',
+    payment_method: 'stripe',
+    payment_provider: 'stripe',
+    amount: 0,
+    fractional_units: 1.5,
+    money: 2.25,
+    checkout_money: 1.8,
+    checkout_currency: 'USD',
+    credit_quota: 1125000,
+    create_time: 1,
+    status: 'success',
+  }
+  try {
+    setConfig({ currency: DEFAULT_CURRENCY_CONFIG })
+    expect(formatBillingAmounts(order)).toEqual({
+      credited: formatCurrencyFromUSD(2.25),
+      payment: `${formatNumber(1.8)} USD`,
+    })
+    expect(
+      formatBillingAmounts({ ...order, payment_provider: 'waffo' }).credited
+    ).toBe(formatCurrencyFromUSD(1.5))
+    const legacy = {
+      ...order,
+      trade_no: 'ref_legacy',
+      payment_provider: '',
+      payment_method: 'creem',
+      amount: 500000,
+      credit_quota: undefined,
+      checkout_money: undefined,
+      checkout_currency: undefined,
+      fractional_units: undefined,
+      money: 9.99,
+    }
+    expect(formatBillingAmounts(legacy)).toEqual({
+      credited: formatCurrencyFromUSD(1),
+      payment: formatNumber(9.99),
+    })
+    expect(
+      formatBillingAmounts({
+        ...legacy,
+        trade_no: 'sub_ref_plan',
+        amount: 0,
+        payment_provider: 'stripe',
+      }).credited
+    ).toBe(formatCurrencyFromUSD(0))
+    setConfig({
+      currency: {
+        ...DEFAULT_CURRENCY_CONFIG,
+        quotaDisplayType: 'TOKENS',
+        quotaPerUnit: 1000,
+      },
+    })
+    expect(formatBillingAmounts(order).credited).toBe(formatNumber(1125000))
+    expect(formatBillingAmounts(legacy).credited).toBe(formatNumber(500000))
+    expect(getStatusConfig('failed').label).toBe('Failed')
+  } finally {
+    setConfig(config)
+  }
 })
