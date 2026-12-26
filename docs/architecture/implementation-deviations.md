@@ -530,3 +530,9 @@ NewAPI 使用 `/dashboard`，已存在管理路径时不重复拼接。前端仅
 **变更前** DeepSeek 的端点清单缺少 Responses 和 Messages，Chat 直接透传 developer。GPT 新型号未按模型区分采样条件，Gemini 4 和 Helium 缺少思考等级映射。
 
 **变更后** DeepSeek 声明 Chat、Responses 和 Messages，Chat 将 developer 改为 system。GPT-6 Sol、Luna 默认或 none 可采样，6.1 Terra 仅显式 none 可采样，6.1 Sol、6.2 Astra 与 Sol、6.3 Astra 禁用采样，渠道测试与转发统一使用 max_completion_tokens。Gemini 4 的 minimal 映为 low，Neon、Hydrogen 与 Helium 最高为 xhigh，Argon 最高为 high，Helium 保留 minimal。未修改渠道优先级、密钥限制和价格。
+
+## 2026-12-26 同步两项上游压缩库更新并校正依赖清单
+
+**变更前** 服务使用 Brotli 1.2.0 和 klauspost/compress 1.18.7，许可清单的版本和条目未跟上模块依赖。
+
+**变更后** 服务依赖对齐 Brotli 1.2.7 和 klauspost/compress 1.20.2，更新校验和及许可清单。未变更提供商能力。

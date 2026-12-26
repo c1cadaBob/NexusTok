@@ -132,7 +132,7 @@
 | 78 | 12-13 | [20649adf](https://github.com/QuantumNous/new-api/commit/20649adf131345d2eb4bca20bda5eea50f06c535) | 转发 | GPT-6.3 Astra 使用 GPT-6 采样参数规则 | 已修复 |
 | 79 | 12-13 | [fc1800b3](https://github.com/QuantumNous/new-api/commit/fc1800b3977887350a0bb7940238b9b21bafd9e0) | 运维 | 规范对外错误、诊断和日志导出的字段 | 待核对 |
 | 80 | 12-13 | [e9f1bef0](https://github.com/QuantumNous/new-api/commit/e9f1bef02d1dcf285127ce1dd41a324365537556) | 支付 | Stripe 订单关联服务端创建的结账会话 | 独立评估 |
-| 81 | 12-13 | [3e216325](https://github.com/QuantumNous/new-api/commit/3e21632584a8a8c6e193f2549922fa87df232b77) | 依赖 | 升级 Go 压缩库 klauspost/compress | 维护 |
+| 81 | 12-13 | [3e216325](https://github.com/QuantumNous/new-api/commit/3e21632584a8a8c6e193f2549922fa87df232b77) | 依赖 | 升级 Go 压缩库 klauspost/compress | 已修复 |
 | 82 | 12-13 | [74e8edc8](https://github.com/QuantumNous/new-api/commit/74e8edc8dbeb991ee7f18a6c852df96311c80e7c) | 依赖 | 更新 Electron 的 cross-spawn | 维护 |
 | 83 | 12-13 | [fc58d962](https://github.com/QuantumNous/new-api/commit/fc58d962e93f5510b589873e7bd515519f0aa24d) | 依赖 | 更新 Rsbuild React 插件 | 维护 |
 | 84 | 12-13 | [9ae91353](https://github.com/QuantumNous/new-api/commit/9ae913537dd1b739702cc148ef27e3855d2042bd) | 依赖 | 更新 oxlint | 维护 |
@@ -144,7 +144,7 @@
 | 90 | 12-13 | [f165fba6](https://github.com/QuantumNous/new-api/commit/f165fba68efae4ba8e9dfcb0f904c5dd0e418eea) | 转发 | Chat 和 Responses 支持自定义工具双向转换 | 待核对 |
 | 91 | 12-13 | [464c5899](https://github.com/QuantumNous/new-api/commit/464c589982263194e1cd1a80d375861707abbc5c) | 计费 | 低额度通知按实际结算后的余额判断 | 待核对 |
 | 92 | 12-13 | [abb94811](https://github.com/QuantumNous/new-api/commit/abb94811a6128699c556f08e9614557f77820f32) | 任务 | 声明豆包草稿对视频协议的依赖 | 待核对 |
-| 93 | 12-13 | [8a84f11a](https://github.com/QuantumNous/new-api/commit/8a84f11a2906e57c0412347c8b6ff3072ef23d1a) | 依赖 | 更新 Brotli 至 1.2.7 | 维护 |
+| 93 | 12-13 | [8a84f11a](https://github.com/QuantumNous/new-api/commit/8a84f11a2906e57c0412347c8b6ff3072ef23d1a) | 依赖 | 更新 Brotli 至 1.2.7 | 已修复 |
 | 94 | 12-13 | [4efdd213](https://github.com/QuantumNous/new-api/commit/4efdd213f195f871e15b2754c4efd0c6c812ab1e) | 依赖 | 更新 Go、Web 和 Electron 依赖并稳定 SQLite 测试 | 维护 |
 | 95 | 12-13 | [233c4de4](https://github.com/QuantumNous/new-api/commit/233c4de4ac0ebba83b2092c1558fd6270f5cc824) | 界面 | 俄语和越南语区分时间与耗时 | 待核对 |
 | 96 | 12-13 | [a99e6f9d](https://github.com/QuantumNous/new-api/commit/a99e6f9df903aeb56102285daf7f6843028a1c9f) | 界面 | 校正简繁中文和日语的图像词条 | 待核对 |

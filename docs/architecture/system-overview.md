@@ -354,3 +354,9 @@ DSN、密码、Token、Cookie、API Key、Authorization 和上游 URL。定向�
 **变更前** 渠道模型发现已有后台任务，模型管理的资料和价格更新需要手动发起。
 
 **变更后** 超级管理员从模型管理的更多菜单或系统设置进入 `/system-settings/models/auto-sync`。读取和保存复用 `RootAuth()` 保护的 `GET /api/option/` 和 `PUT /api/option/`，主节点负责调度。原管理员资料预览及应用接口 `GET /api/models/sync_upstream/preview` 和 `POST /api/models/sync_upstream` 仍由 `AdminAuth()` 保护。手动取价和改价仍需超级管理员权限。
+
+## 2026-12-26 同步两项上游压缩库更新并校正依赖清单
+
+**变更前** 服务使用 Brotli 1.2.0 和 klauspost/compress 1.18.7，许可清单的版本和条目未跟上模块依赖。
+
+**变更后** 服务依赖对齐 Brotli 1.2.7 和 klauspost/compress 1.20.2，更新校验和及许可清单。未变更提供商能力。
