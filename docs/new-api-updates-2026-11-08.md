@@ -118,7 +118,7 @@
 | 序号 | 日期 | 上游提交 | 类别 | 上游变更 | 本站处理 |
 | ---: | --- | --- | --- | --- | --- |
 | 66 | 12-02 | [f0c94957](https://github.com/QuantumNous/new-api/commit/f0c94957fda7c60da9d3a354875cfdf4e7a45e6a) | 渠道 | 恢复火山方舟上游模型发现 | 已修复 |
-| 67 | 12-02 | [b6977863](https://github.com/QuantumNous/new-api/commit/b6977863258161e6f8e3a574c39d55920a2034ac) | 转发 | OpenAI 首次响应时间按有效输出记录 | 待核对 |
+| 67 | 12-02 | [b6977863](https://github.com/QuantumNous/new-api/commit/b6977863258161e6f8e3a574c39d55920a2034ac) | 转发 | OpenAI 首次响应时间按有效输出记录 | 已修复 |
 | 68 | 12-02 | [0d0d396f](https://github.com/QuantumNous/new-api/commit/0d0d396f487206da2170436dd80e9353208562da) | 任务 | 使用已有状态索引筛选未完成任务 | 已修复 |
 | 69 | 12-02 | [1c0b4d64](https://github.com/QuantumNous/new-api/commit/1c0b4d64714184408403fa8c9b7ff584575386cd) | 计费 | 订阅补扣超额时扣到上限并记录差额 | 已修复 |
 | 70 | 12-02 | [16369071](https://github.com/QuantumNous/new-api/commit/16369071a17e9a34615d5fb6068a215ef25bd6c6) | 转发 | 统一游乐场路径后再匹配渠道路由 | 已修复 |

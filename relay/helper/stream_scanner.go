@@ -75,6 +75,11 @@ func ExtendWriteDeadline(c *gin.Context) {
 }
 
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
+	StreamScannerWithFirstResponse(c, resp, info, nil, dataHandler)
+}
+
+// StreamScannerWithFirstResponse 允许按协议判断首个有效输出，不影响帧的转发与计数。
+func StreamScannerWithFirstResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, hasOutput func(string) bool, dataHandler func(data string, sr *StreamResult)) {
 
 	if resp == nil || dataHandler == nil {
 		return
@@ -263,7 +268,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				continue
 			}
 			if !strings.HasPrefix(data, "[DONE]") {
-				info.SetFirstResponseTime()
+				if info.IsFirstResponsePending() && (hasOutput == nil || hasOutput(data)) {
+					info.SetFirstResponseTime()
+				}
 				info.ReceivedResponseCount++
 
 				select {
