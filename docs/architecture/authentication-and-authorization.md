@@ -497,3 +497,9 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 **变更前** 结账订单依据客户端关联字段定位，回调打印完整签名及载荷。
 
 **变更后** 登录用户创建充值、订阅时保存服务端结账会话摘要，支付回调保留原请求体限制与 Stripe SDK 签名及时效校验，验签后仅使用原会话摘要查单，不记录签名和载荷。重复投递通过主库锁和订单状态去重。未变更用户登录、会话及管理员权限。依据 OWASP [认证](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[第三方支付](https://cheatsheetseries.owasp.org/cheatsheets/Third_Party_Payment_Gateway_Integration_Cheat_Sheet.html)核对服务端校验、幂等和日志最小化。测试使用本地签名与模拟服务，未验证实际商户配置。
+
+## 2026-12-26 Pancake 回调核对
+
+**变更前** 回调日志包含原始签名及载荷，订单查询错误与永久不匹配共用响应。
+
+**变更后** 继续使用 SDK 验签和路径环境检查。日志只保留事件或订单标识及处理结果，订阅只保存对账所需字段。查单异常返回 503，身份和订单不符不履约。测试从已解析事件进入，未使用商户签名或实际支付。

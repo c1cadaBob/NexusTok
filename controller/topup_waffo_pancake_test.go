@@ -1,7 +1,14 @@
 package controller
 
 import (
+	"context"
+	"github.com/c1cadaBob/NexusTok/service"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"gorm.io/gorm"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/c1cadaBob/NexusTok/common"
@@ -99,4 +106,61 @@ func TestGetWaffoPancakePayMoney(t *testing.T) {
 			require.InDelta(t, tc.expected, actual, 0.000001)
 		})
 	}
+}
+
+func TestPancakeOrderLookupRetry(t *testing.T) {
+	db, user := setupPaymentOrders(t)
+	plan := model.SubscriptionPlan{Title: "Pancake", PriceAmount: 2, Enabled: true, DurationUnit: "day", DurationValue: 1, TotalAmount: 5000}
+	require.NoError(t, db.Create(&plan).Error)
+	model.InvalidateSubscriptionPlanCache(plan.Id)
+	t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
+	const topup = "WAFFO_PANCAKE-retry"
+	const subscription = "WAFFO_PANCAKE_SUB-retry"
+	walletOrder := model.TopUp{
+		UserId: user.Id, TradeNo: topup, Money: 2, CreditQuota: common.GetPointer(10000),
+		PaymentProvider: model.PaymentProviderWaffoPancake, PaymentMethod: model.PaymentMethodWaffoPancake, Status: common.TopUpStatusPending,
+	}
+	planOrder := model.SubscriptionOrder{
+		UserId: user.Id, PlanId: plan.Id, TradeNo: subscription, Money: 2,
+		PaymentProvider: model.PaymentProviderWaffoPancake, PaymentMethod: model.PaymentMethodWaffoPancake, Status: common.TopUpStatusPending,
+	}
+	require.NoError(t, walletOrder.Insert())
+	require.NoError(t, planOrder.Insert())
+
+	buyer := service.WaffoPancakeBuyerIdentityFromUserID(user.Id)
+	deliver := func(tradeNo, identity, subtotal string) int {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		event := &service.WaffoPancakeWebhookEvent{
+			EventType: "order.completed",
+			Data:      service.WaffoPancakeWebhookData{OrderMerchantExternalID: tradeNo, MerchantProvidedBuyerIdentity: identity, Amount: "2.20", Subtotal: &subtotal, Currency: "usd"},
+		}
+		handleWaffoPancakeOrderCompleted(c, event)
+		return w.Code
+	}
+	for _, order := range []struct {
+		tradeNo string
+		table   any
+	}{{topup, &model.TopUp{}}, {subscription, &model.SubscriptionOrder{}}} {
+		assert.Equal(t, http.StatusOK, deliver(order.tradeNo+"-missing", buyer, "2.00"))
+		assert.Equal(t, http.StatusOK, deliver(order.tradeNo, "wrong-buyer", "2.00"))
+		assert.Equal(t, http.StatusOK, deliver(order.tradeNo, buyer, "1.99"))
+		const hook = "pancake:lookup_timeout"
+		require.NoError(t, db.Callback().Query().Before("gorm:query").Register(hook, func(tx *gorm.DB) { tx.AddError(context.DeadlineExceeded) }))
+		status := deliver(order.tradeNo, buyer, "2.00")
+		require.NoError(t, db.Callback().Query().Remove(hook))
+		assert.Equal(t, http.StatusServiceUnavailable, status, order.tradeNo)
+		var state string
+		require.NoError(t, db.Model(order.table).Where("trade_no = ?", order.tradeNo).Select("status").Scan(&state).Error)
+		require.Equal(t, common.TopUpStatusPending, state)
+		for range 2 {
+			require.Equal(t, http.StatusOK, deliver(order.tradeNo, buyer, "2.00"))
+		}
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 10003, user.Quota)
+	var count int64
+	require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ? AND plan_id = ?", user.Id, plan.Id).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
 }

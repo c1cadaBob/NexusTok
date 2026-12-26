@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"github.com/shopspring/decimal"
 	"strings"
 
 	"github.com/c1cadaBob/NexusTok/model"
@@ -56,6 +58,8 @@ type WaffoPancakeWebhookData struct {
 	// OrderID = Pancake ORD_* (logs); OrderMerchantExternalID = our trade_no (lookup).
 	OrderID                       string
 	OrderMerchantExternalID       string
+	Subtotal                      *string
+	PaymentStatus                 *string
 	BuyerEmail                    string
 	Currency                      string
 	Amount                        string
@@ -182,9 +186,10 @@ func VerifyConfiguredWaffoPancakeWebhook(payload string, signatureHeader string)
 		StoreID:   evt.StoreID,
 		Mode:      string(evt.Mode),
 		Data: WaffoPancakeWebhookData{
-			OrderID:                       evt.Data.OrderID,
-			OrderMerchantExternalID:       externalID,
-			BuyerEmail:                    evt.Data.BuyerEmail,
+			OrderID:                 evt.Data.OrderID,
+			OrderMerchantExternalID: externalID,
+			BuyerEmail:              evt.Data.BuyerEmail,
+			Subtotal:                evt.Data.Subtotal, PaymentStatus: evt.Data.PaymentStatus,
 			Currency:                      evt.Data.Currency,
 			Amount:                        evt.Data.Amount,
 			TaxAmount:                     evt.Data.TaxAmount,
@@ -192,6 +197,24 @@ func VerifyConfiguredWaffoPancakeWebhook(payload string, signatureHeader string)
 			MerchantProvidedBuyerIdentity: identity,
 		},
 	}, nil
+}
+
+var ErrWaffoPancakeOrderLookup = errors.New("Pancake 订单查询失败")
+
+// 订阅与充值都以美元发起，税费单列时按税前小计核对。
+func (data WaffoPancakeWebhookData) matchesPayment(money float64) bool {
+	if data.PaymentStatus != nil && *data.PaymentStatus != "succeeded" {
+		return false
+	}
+	if !strings.EqualFold(data.Currency, "USD") {
+		return false
+	}
+	amount := data.Amount
+	if data.Subtotal != nil {
+		amount = *data.Subtotal
+	}
+	paid, err := decimal.NewFromString(amount)
+	return err == nil && paid.IsPositive() && paid.Equal(decimal.NewFromFloat(money).Round(2))
 }
 
 // ResolveWaffoPancakeTradeNo maps a verified webhook event to a local TopUp
@@ -204,9 +227,15 @@ func ResolveWaffoPancakeTradeNo(event *WaffoPancakeWebhookEvent) (string, error)
 	if tradeNo == "" {
 		return "", fmt.Errorf("missing webhook orderMerchantExternalId")
 	}
-	topUp := model.GetTopUpByTradeNo(tradeNo)
+	topUp, err := model.FindTopUpByTradeNo(tradeNo)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrWaffoPancakeOrderLookup, err)
+	}
 	if topUp == nil || topUp.PaymentProvider != model.PaymentProviderWaffoPancake {
 		return "", fmt.Errorf("waffo pancake order not found for tradeNo=%s", tradeNo)
+	}
+	if !event.Data.matchesPayment(topUp.PaymentAmount()) {
+		return "", errors.New("Pancake 金额、币种或付款状态不匹配")
 	}
 	expectedIdentity := WaffoPancakeBuyerIdentityFromUserID(topUp.UserId)
 	actualIdentity := strings.TrimSpace(event.Data.MerchantProvidedBuyerIdentity)
@@ -231,9 +260,15 @@ func ResolveWaffoPancakeSubscriptionTradeNo(event *WaffoPancakeWebhookEvent) (st
 	if tradeNo == "" {
 		return "", fmt.Errorf("missing webhook orderMerchantExternalId")
 	}
-	order := model.GetSubscriptionOrderByTradeNo(tradeNo)
+	order, err := model.FindSubscriptionOrderByTradeNo(tradeNo)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrWaffoPancakeOrderLookup, err)
+	}
 	if order == nil || order.PaymentProvider != model.PaymentProviderWaffoPancake {
 		return "", fmt.Errorf("waffo pancake subscription order not found for tradeNo=%s", tradeNo)
+	}
+	if !event.Data.matchesPayment(order.Money) {
+		return "", errors.New("Pancake 金额、币种或付款状态不匹配")
 	}
 	expectedIdentity := WaffoPancakeBuyerIdentityFromUserID(order.UserId)
 	actualIdentity := strings.TrimSpace(event.Data.MerchantProvidedBuyerIdentity)
