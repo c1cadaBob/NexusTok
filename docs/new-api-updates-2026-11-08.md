@@ -37,7 +37,7 @@
 
 | 序号 | 日期 | 上游提交 | 类别 | 上游变更 | 本站处理 |
 | ---: | --- | --- | --- | --- | --- |
-| 1 | 11-08 | [8faf1d45](https://github.com/QuantumNous/new-api/commit/8faf1d45e8c101974dc7483324d3d91c8a462ffe) | 界面 | 登录注册协议同意文本使用翻译 | 待核对 |
+| 1 | 11-08 | [8faf1d45](https://github.com/QuantumNous/new-api/commit/8faf1d45e8c101974dc7483324d3d91c8a462ffe) | 界面 | 登录注册协议同意文本使用翻译 | 已修复 |
 | 2 | 11-09 | [bd6bb530](https://github.com/QuantumNous/new-api/commit/bd6bb53019fb7e21804b31ab7365c9b2097f4b6c) | 选配 | 用 HOST 指定服务监听地址 | 独立评估 |
 | 3 | 11-10 | [0409decc](https://github.com/QuantumNous/new-api/commit/0409deccfff2b0e8babc28ca552af44d526375bf) | 转发 | DeepSeek Chat 将 developer 角色转换为 system | 已修复 |
 | 4 | 11-11 | [579573ac](https://github.com/QuantumNous/new-api/commit/579573ac74513736e83842b6ed243c261de16dd4) | 支付 | 易支付新增 RSA 签名方式 | 独立评估 |
@@ -53,7 +53,7 @@
 | ---: | --- | --- | --- | --- | --- |
 | 10 | 11-12 | [0bda086f](https://github.com/QuantumNous/new-api/commit/0bda086fb4c2f83ac0397e4a60d90686578d67ad) | 依赖 | 前端依赖整体升级 | 维护 |
 | 11 | 11-13 | [6ef123cd](https://github.com/QuantumNous/new-api/commit/6ef123cd5bad027b1aa7627e473b9910c05be346) | 账号 | 优化密码校验与提示 | 独立评估 |
-| 12 | 11-13 | [87c8848f](https://github.com/QuantumNous/new-api/commit/87c8848f3c441c72553eefa3fa0f4963c6c8d632) | 界面 | 合规锁定提示指明超级管理员 | 待核对 |
+| 12 | 11-13 | [87c8848f](https://github.com/QuantumNous/new-api/commit/87c8848f3c441c72553eefa3fa0f4963c6c8d632) | 界面 | 合规锁定提示指明超级管理员 | 已修复 |
 | 13 | 11-13 | [b20e0566](https://github.com/QuantumNous/new-api/commit/b20e0566b235716383da42450c6c536689de9b43) | 依赖 | 对齐 TanStack 路由开发工具与核心版本 | 维护 |
 | 14 | 11-13 | [1122e0f7](https://github.com/QuantumNous/new-api/commit/1122e0f78371ed6b98752ea0ed92cf80eaf75d23) | 插件 | 渠道插件设置限制在抽屉内 | 独立评估 |
 | 15 | 11-13 | [c9c6da27](https://github.com/QuantumNous/new-api/commit/c9c6da2786b6a0912215127e78e28fbc6650c85f) | 异构 | moego 修复无 AVX 处理器的 SIGILL | 不适用 |
@@ -146,7 +146,7 @@
 | 92 | 12-13 | [abb94811](https://github.com/QuantumNous/new-api/commit/abb94811a6128699c556f08e9614557f77820f32) | 任务 | 声明豆包草稿对视频协议的依赖 | 待核对 |
 | 93 | 12-13 | [8a84f11a](https://github.com/QuantumNous/new-api/commit/8a84f11a2906e57c0412347c8b6ff3072ef23d1a) | 依赖 | 更新 Brotli 至 1.2.7 | 已修复 |
 | 94 | 12-13 | [4efdd213](https://github.com/QuantumNous/new-api/commit/4efdd213f195f871e15b2754c4efd0c6c812ab1e) | 依赖 | 更新 Go、Web 和 Electron 依赖并稳定 SQLite 测试 | 维护 |
-| 95 | 12-13 | [233c4de4](https://github.com/QuantumNous/new-api/commit/233c4de4ac0ebba83b2092c1558fd6270f5cc824) | 界面 | 俄语和越南语区分时间与耗时 | 待核对 |
+| 95 | 12-13 | [233c4de4](https://github.com/QuantumNous/new-api/commit/233c4de4ac0ebba83b2092c1558fd6270f5cc824) | 界面 | 俄语和越南语区分时间与耗时 | 已修复 |
 | 96 | 12-13 | [a99e6f9d](https://github.com/QuantumNous/new-api/commit/a99e6f9df903aeb56102285daf7f6843028a1c9f) | 界面 | 校正简繁中文和日语的图像词条 | 待核对 |
 | 97 | 12-13 | [eb34206a](https://github.com/QuantumNous/new-api/commit/eb34206a16231ab7ba2ad86c1f9390fd446b0ead) | 界面 | 保留价格同步分页并说明控制台选项 | 待核对 |
 | 98 | 12-13 | [d05ada25](https://github.com/QuantumNous/new-api/commit/d05ada256055c95403791fd32c3916fba6cfd6e8) | 选配 | 渠道可选择无输出失败免扣费 | 独立评估 |

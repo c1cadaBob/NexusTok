@@ -479,3 +479,9 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 **变更后** GET `/api/pricing` 和 `/api/perf-metrics`（含 `/summary`）先禁止缓存，再按原导航权限取得登录分组，逐项筛选分组，保留价格中的 `all`。匿名 `/api/user/groups` 跳过用户查询。全站汇总单独使用 GET `/api/data/perf-metrics/summary?hours=24`，经 `DisableCache`、`AdminAuth` 后查询，管理看板使用独立缓存键。该接口不新增 Relay 能力。
 
 本次授权边界核对采用 [OWASP ASVS 5.0.0 V8](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x17-V8-Authorization.md) 8.2.1、8.2.2、8.2.3、8.3.1、[认证指南](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)和[会话管理指南](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)。验证本人统计不受改名或外部用户参数影响，模型分组按访问者隔离，匿名访问全站汇总返回 401。未改变登录和会话签发方式。
+
+## 2026-12-26 补齐协议提示翻译并区分日志的时间和耗时
+
+**变更前** 登录注册页保留英文协议提示，部分合规提示混用外语，俄语和越南语使用日志的时间和耗时同名。
+
+**变更后** 协议提示、链接及连接词均由 i18next 翻译，合规提示指明超级管理员，七种语言的日志时间和耗时各有独立标题。仅调整显示，不改变登录和授权流程。
