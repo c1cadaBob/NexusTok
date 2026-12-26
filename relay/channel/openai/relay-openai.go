@@ -82,7 +82,9 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 				response.Choices[j].Delta.Reasoning = nil
 			}
 			info.ThinkingContentInfo.SendLastThinkingContent = true
-			helper.ObjectData(c, response)
+			if err := helper.ObjectData(c, response); err != nil {
+				return err
+			}
 		}
 
 		// Convert reasoning content to regular content if any
@@ -120,28 +122,68 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	var secondLastStreamData string // 保留倒数第二个stream data；部分兼容网关把完整usage放在倒数第二个事件
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
+	var deliveredToolCount, deliveredNames int
 
+	failed := false
 	helper.StreamScannerWithFirstResponse(c, resp, info, hasOpenAIStreamOutput, func(data string, sr *helper.StreamResult) {
 		if lastStreamData != "" {
-			if err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
-				common.SysLog("error handling stream format: " + err.Error())
+			before := c.GetInt("stream_frames_sent")
+			err := HandleStreamFormat(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+			if err != nil {
+				if helper.DownstreamClosed(c) {
+					failed = true
+					sr.Stop(err)
+					return
+				}
 				sr.Error(err)
+			} else if before < c.GetInt("stream_frames_sent") && hasOpenAIStreamOutput(lastStreamData) {
+				info.StreamOutputDelivered = true
+				info.StreamDeliveredTextBytes = responseTextBuilder.Len()
+				deliveredToolCount, deliveredNames = toolCount, len(streamFunctionCallNames)
 			}
 		}
-		if len(data) > 0 {
-			if lastStreamData != "" {
-				secondLastStreamData = lastStreamData
-			}
-
-			lastStreamData = data
-			collectStreamFunctionCallNames(data, seenStreamToolCalls, &streamFunctionCallNames)
-			if err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount); err != nil {
-				logger.LogError(c, "error processing stream token data: "+err.Error())
-				sr.Error(err)
-			}
+		isError, finished, decodeErr := chatStreamStatus(data)
+		if decodeErr != nil && lastStreamData == "" {
+			// 兼容少数网关发送的非 JSON 前导帧，不能把损坏的正文或尾帧当成正常完成。
+			sr.Error(decodeErr)
+			return
+		}
+		if isError || decodeErr != nil {
+			failed = true
+			sr.Stop(nil)
+			return
+		}
+		if finished {
+			info.StreamTerminal = true
+		}
+		secondLastStreamData = lastStreamData
+		lastStreamData = data
+		collectStreamFunctionCallNames(data, seenStreamToolCalls, &streamFunctionCallNames)
+		if err := processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount); err != nil {
+			sr.Error(err)
 		}
 	})
-
+	if failed || helper.DownstreamClosed(c) {
+		partial := service.ResponseText2Usage(c, responseTextBuilder.String()[:info.StreamDeliveredTextBytes], info.UpstreamModelName, info.GetEstimatePromptTokens())
+		var last struct {
+			Usage *dto.Usage `json:"usage"`
+		}
+		if common.UnmarshalJsonStr(lastStreamData, &last) == nil && service.ValidUsage(last.Usage) {
+			partial = last.Usage
+			applyUsagePostProcessing(info, partial, common.StringToByteSlice(lastStreamData))
+		} else {
+			partial.CompletionTokens += deliveredToolCount * 7
+			partial.TotalTokens = partial.PromptTokens + partial.CompletionTokens
+		}
+		for _, name := range streamFunctionCallNames[:deliveredNames] {
+			info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
+		}
+		failure := helper.StreamFailure(c, info, true, partial)
+		return info.PartialStreamUsage, failure
+	}
+	if lastStreamData == "" {
+		return nil, helper.StreamFailure(c, info, true, nil)
+	}
 	// 处理最后的响应
 	shouldSendLastResp := true
 	if err := handleLastResponse(lastStreamData, &responseId, &createAt, &systemFingerprint, &model, &usage,
@@ -174,13 +216,28 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	if info.RelayFormat == types.RelayFormatOpenAI {
 		if shouldSendLastResp {
-			_ = sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent)
+			if err := sendStreamData(c, info, lastStreamData, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent); err != nil {
+				failed = true
+			} else if hasOpenAIStreamOutput(lastStreamData) {
+				info.StreamOutputDelivered = true
+				info.StreamDeliveredTextBytes = responseTextBuilder.Len()
+				deliveredToolCount, deliveredNames = toolCount, len(streamFunctionCallNames)
+			}
 		}
 	}
 
+	if failed {
+		toolCount = deliveredToolCount
+		streamFunctionCallNames = streamFunctionCallNames[:deliveredNames]
+	}
 	if !containStreamUsage {
-		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		text := responseTextBuilder.String()
+		if failed {
+			text = text[:info.StreamDeliveredTextBytes]
+		}
+		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
 		usage.CompletionTokens += toolCount * 7
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
 
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageFrame))
@@ -189,7 +246,13 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
 
-	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	if failure := helper.StreamFailure(c, info, failed || (!info.StreamTerminal && info.StreamStatus.EndReason != relaycommon.StreamEndReasonDone), usage); failure != nil {
+		return info.PartialStreamUsage, failure
+	}
+	finalErr := HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	if failure := helper.StreamFailure(c, info, finalErr != nil, usage); failure != nil {
+		return info.PartialStreamUsage, failure
+	}
 
 	return usage, nil
 }

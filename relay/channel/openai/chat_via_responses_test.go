@@ -10,6 +10,8 @@ import (
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
+	relayconstant "github.com/c1cadaBob/NexusTok/relay/constant"
+	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
@@ -314,4 +316,83 @@ func requireOrderedSubstrings(t *testing.T, s string, parts ...string) {
 		require.NotEqualf(t, -1, idx, "missing %q after byte offset %d", part, offset)
 		offset += idx + len(part)
 	}
+}
+
+func TestStreamDeliveryAndErrorSettlement(t *testing.T) {
+	service.InitTokenEncoders()
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const text = `data: {"type":"response.output_text.delta","delta":"partial"}`
+	const failure = `data: {"type":"response.failed","response":{"status":"failed","error":{"message":"private-upstream-detail"},"usage":{"input_tokens":17,"output_tokens":4,"total_tokens":21}}}`
+	const chatText = `data: {"id":"chat-1","model":"gpt-test","choices":[{"index":0,"delta":{"content":"partial"}}]}`
+	const chatError = `data: {"error":{"type":"server_error","message":"private-upstream-detail"}}`
+	for _, tc := range []struct {
+		name                       string
+		handle                     func(*gin.Context, *relaycommon.RelayInfo, *http.Response) (*dto.Usage, *types.NewAPIError)
+		frames                     []string
+		started, partial, reported bool
+	}{
+		{"上游首帧报错", OaiResponsesStreamHandler, []string{failure}, false, false, false},
+		{"顶层错误", OaiResponsesToChatStreamHandler, []string{`data: {"type":"error","message":"private-upstream-detail"}`}, false, false, false},
+		{"完成事件含失败状态", OaiResponsesStreamHandler, []string{`data: {"type":"response.completed","response":{"status":"failed"}}`}, false, false, false},
+		{"只有创建事件", OaiResponsesStreamHandler, []string{`data: {"type":"response.created","response":{"id":"r"}}`, failure}, true, false, false},
+		{"正文后失败保留用量", OaiResponsesStreamHandler, []string{text, failure}, true, true, true},
+		{"转换流失败", OaiResponsesToChatStreamHandler, []string{text, failure}, true, true, true},
+		{"正文后直接断流", OaiResponsesStreamHandler, []string{text}, true, true, false},
+		{"缓冲流无终帧", OaiResponsesToChatBufferedStreamHandler, []string{text}, false, false, false},
+		{"聊天转响应后失败", OaiChatToResponsesStreamHandler, []string{chatText, chatError}, true, true, false},
+		{"聊天部分交付", OaiStreamHandler, []string{chatText, chatError}, true, true, false},
+		{"聊天直接断流", OaiStreamHandler, []string{chatText}, true, true, false},
+		{"聊天损坏尾帧", OaiStreamHandler, []string{chatText, "data: {", "data: [DONE]"}, true, true, false},
+		{"响应无类型错误", OaiResponsesStreamHandler, []string{chatError}, false, false, false},
+		{"聊天首帧失败", OaiStreamHandler, []string{chatError}, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w, resp, info := newResponsesChatTestContext(t, strings.Join(tc.frames, "\n\n")+"\n\n", true)
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+			info.SetEstimatePromptTokens(8)
+			usage, err := tc.handle(c, info, resp)
+			require.NotNil(t, err)
+			assert.Equal(t, tc.started, types.IsSkipRetryError(err))
+			assert.Equal(t, tc.started, c.Writer.Written())
+			if tc.partial {
+				require.NotNil(t, info.PartialStreamUsage)
+				require.NotNil(t, usage)
+				if tc.reported {
+					assert.Equal(t, 17, usage.PromptTokens)
+					assert.Equal(t, 4, usage.CompletionTokens)
+				} else {
+					assert.Positive(t, usage.CompletionTokens)
+				}
+			} else {
+				assert.Nil(t, info.PartialStreamUsage)
+			}
+			if tc.started {
+				helper.StreamErrorEvent(c, types.RelayFormatOpenAIResponses)
+				assert.Equal(t, 1, strings.Count(w.Body.String(), "event: error"))
+			}
+			assert.NotContains(t, w.Body.String(), "private-upstream-detail")
+			assert.NotContains(t, w.Body.String(), "[DONE]")
+			assert.NotContains(t, w.Body.String(), "response.completed")
+		})
+	}
+}
+
+type failedStreamWriter struct{ gin.ResponseWriter }
+
+func (w failedStreamWriter) Write(data []byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestFailedFirstWriteDoesNotChargeOrRetry(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	defer func() { constant.StreamingTimeout = old }()
+	c, _, resp, info := newResponsesChatTestContext(t, `data: {"type":"response.output_text.delta","delta":"not delivered"}`+"\n\n", true)
+	c.Writer = failedStreamWriter{c.Writer}
+	usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
+	require.NotNil(t, apiErr)
+	assert.Equal(t, 499, apiErr.StatusCode)
+	assert.True(t, types.IsSkipRetryError(apiErr))
+	assert.Nil(t, usage)
+	assert.Nil(t, info.PartialStreamUsage)
 }
