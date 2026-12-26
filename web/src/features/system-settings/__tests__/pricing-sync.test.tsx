@@ -104,6 +104,20 @@ function TableFixture(props: { prices: PricingSyncModels }) {
 afterEach(cleanup)
 
 describe('pricing synchronization', () => {
+  it('刷新价格后保留当前页，数据缩减时回到最后一页', async () => {
+    const candidates = Object.fromEntries(
+      Array.from({ length: 11 }, (_, index) => [`m${index + 10}`, prices.m])
+    )
+    const { rerender } = render(<TableFixture prices={candidates} />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Go to next page' }))
+    expect(screen.getByText('m20')).toBeVisible()
+    rerender(<TableFixture prices={{ ...candidates }} />)
+    expect(screen.getByText('m20')).toBeVisible()
+    rerender(<TableFixture prices={prices} />)
+    expect(await screen.findByText('m')).toBeVisible()
+  })
+
   it('shows every dollar price inline, including explicit zero cache and audio prices', () => {
     render(<TableFixture prices={prices} />)
     expect(screen.queryAllByText('Model ratio')).toHaveLength(0)

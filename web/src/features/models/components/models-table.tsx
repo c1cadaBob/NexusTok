@@ -278,6 +278,7 @@ export function ModelsTable() {
             columnId: 'vendor_id',
             title: t('Vendor'),
             options: vendorFilterOptions,
+            translateLabels: false,
             singleSelect: true,
           },
           {
