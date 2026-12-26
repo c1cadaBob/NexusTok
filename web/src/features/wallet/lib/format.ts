@@ -16,6 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@c1cadabob.dev
 */
+import {
+  formatCurrencyFromUSD,
+  formatQuotaWithCurrency,
+  getCurrencyDisplay,
+} from '@/lib/currency'
+import { formatNumber } from '@/lib/format'
+
 import { DEFAULT_DISCOUNT_RATE } from '../constants'
 
 // ============================================================================
@@ -47,8 +54,7 @@ export function formatQuotaShort(quota: number): string {
 }
 
 /**
- * Format currency amount that is already in local currency.
- * This is used for payment amounts that have been calculated via priceRatio.
+ * 按结账金额显示，不再换算汇率。
  */
 export function formatCurrency(amount: number | string): string {
   const numeric =
@@ -62,36 +68,22 @@ export function formatCurrency(amount: number | string): string {
 }
 
 /**
- * Get discount label for display (e.g., "20% OFF")
+ * 按优惠比例显示折扣。
  */
 export function getDiscountLabel(discount: number): string {
   if (discount >= DEFAULT_DISCOUNT_RATE) {
     return ''
   }
   const off = Math.round((1 - discount) * 100)
-  return `${off}% OFF`
+  return `−${off}%`
 }
 
-/**
- * Calculate pricing details for a preset amount
- */
-export function calculatePresetPricing(
-  presetValue: number,
-  priceRatio: number,
-  discount: number,
-  usdExchangeRate: number = 1
-) {
-  const originalPrice = presetValue * priceRatio
-  const actualPrice = originalPrice * discount
-  const savedAmount = originalPrice - actualPrice
-  const hasDiscount = discount < 1.0
-  const displayValue = presetValue * usdExchangeRate
-
-  return {
-    displayValue,
-    originalPrice,
-    actualPrice,
-    savedAmount,
-    hasDiscount,
+// 数量输入在 Token 模式已经是整数额度，不能再次乘汇率。
+export function formatTopupAmount(units: number, creditQuota?: number): string {
+  if (getCurrencyDisplay().meta.kind === 'tokens') {
+    return formatNumber(creditQuota ?? units)
   }
+  const options = { digitsLarge: 2, digitsSmall: 6, abbreviate: false }
+  if (creditQuota != null) return formatQuotaWithCurrency(creditQuota, options)
+  return formatCurrencyFromUSD(units, options)
 }

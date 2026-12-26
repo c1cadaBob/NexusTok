@@ -16,10 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@c1cadabob.dev
 */
-import { describe, expect, test } from 'vitest'
+import { act, renderHook } from '@testing-library/react'
+import { describe, expect, test, vi } from 'vitest'
+
+import { api } from '@/lib/api'
 
 import { PAYMENT_TYPES } from '../constants'
-import { requestPaymentAmount } from './use-payment'
+import { requestPaymentAmount, usePayment } from './use-payment'
 
 describe('payment amount routing', () => {
   test('uses the dedicated Waffo amount calculator', async () => {
@@ -35,7 +38,12 @@ describe('payment amount routing', () => {
       },
       waffo: async (request) => {
         calls.push(`waffo:${request.amount}`)
-        return { success: true, data: '18.75' }
+        return {
+          success: true,
+          data: '18.75',
+          credit_quota: 120,
+          checkout_currency: 'USD',
+        }
       },
       waffoPancake: async () => {
         calls.push('pancake')
@@ -43,7 +51,76 @@ describe('payment amount routing', () => {
       },
     })
 
-    expect(amount).toBe(18.75)
+    expect(amount).toEqual({ amount: 18.75, creditQuota: 120, currency: 'USD' })
     expect(calls).toEqual(['waffo:120'])
   })
 })
+
+test.each(['success', 'failure'])(
+  '新网关报价生效后忽略旧请求的 %s',
+  async (outcome) => {
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.spyOn(api, 'post')
+      .mockImplementationOnce(async () => {
+        await pending
+        if (outcome === 'failure') throw new Error('旧请求失败')
+        return { data: { success: true, data: '12.00' } }
+      })
+      .mockResolvedValueOnce({ data: { success: true, data: '1.50' } })
+    const { result } = renderHook(usePayment)
+    let first!: Promise<number>
+    await act(async () => {
+      first = result.current.calculatePaymentAmount(
+        2500000,
+        PAYMENT_TYPES.ALIPAY
+      )
+      await result.current.calculatePaymentAmount(
+        750000,
+        PAYMENT_TYPES.WAFFO_PANCAKE
+      )
+    })
+    expect(result.current.amount).toBe(1.5)
+    await act(async () => {
+      release()
+      expect(await first).toBe(0)
+    })
+    expect(result.current.amount).toBe(1.5)
+    expect(result.current.calculating).toBe(false)
+  }
+)
+
+test('低于所有网关下限时清空预览并停止询价', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValueOnce({
+    data: { success: true, data: '1.50' },
+  })
+  const { result } = renderHook(usePayment)
+  await act(async () => {
+    await result.current.calculatePaymentAmount(750000, PAYMENT_TYPES.ALIPAY)
+  })
+  expect(result.current.amount).toBe(1.5)
+  await act(async () => {
+    await result.current.calculatePaymentAmount(1, undefined)
+  })
+  expect(result.current.amount).toBe(0)
+  expect(post).toHaveBeenCalledTimes(1)
+})
+
+test.each(['0', 'NaN', '-1', '12.50x'])(
+  '无效应付金额 %s 不能用于确认付款',
+  async (data) => {
+    vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: { success: true, data },
+    })
+    const { result } = renderHook(usePayment)
+    await act(async () => {
+      expect(
+        await result.current.calculatePaymentAmount(500, PAYMENT_TYPES.STRIPE)
+      ).toBe(0)
+    })
+    expect(result.current.amount).toBe(0)
+    expect(result.current.creditQuota).toBeUndefined()
+  }
+)
