@@ -4,22 +4,22 @@
 
 ## 适配结论
 
-截至 2026-12-26，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**两阶段共 40 个代码提交涉及 62 条上游记录**。其中 50 条已修复、7 条按本站接口适配、5 条仅修复部分内容。其余 101 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
+截至 2026-12-26，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**三阶段共 49 个代码提交涉及 69 条上游记录**。其中 54 条已修复、10 条按本站接口适配、5 条仅修复部分内容。其余 94 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
 
 | 处理结果 | 数量 | 如何阅读 |
 | --- | ---: | --- |
-| 已修复 | 50 | 本站对应路径已修改并验证，详情见下方本地提交 |
-| 已适配 | 7 | 按本站已有接口和资金、错误处理规则落地，涉及第 73、96、116、127、129、143、150 项 |
+| 已修复 | 54 | 本站对应路径已修改并验证，详情见下方本地提交 |
+| 已适配 | 10 | 按本站已有接口和资金、错误处理规则落地，涉及第 73、80、96、116、127、129、135、142、143、150 项 |
 | 部分修复 | 5 | 第 7、8、97、105、145 项只覆盖表中注明的部分 |
 | 已具备 | 2 | 第 23、74 项已由原有组件处理，无需重复修改 |
-| 后续优先 | 17 | 涉及支付、授权、媒体和路由等关键路径，验收条件见下文，尚未移植 |
+| 后续优先 | 10 | 涉及账号、授权、媒体和路由等关键路径，验收条件见下文，尚未移植 |
 | 专项迁移 | 27 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
 | 可选功能 | 13 | 需要增加部署选项、模型、渠道或改变产品策略，未开启 |
 | 不适用 | 17 | 缺少前置模块、配置或界面，直接套用补丁没有对应入口 |
 | 维护 | 23 | 上游自有文档、工作流、版本号或依赖组合，未同步 |
 | 已撤回 | 2 | 第 60、61 项相互抵消 |
 
-[查看第二阶段结果](#第二阶段资金一致性和流式请求异常) · [查看本站提交](#本站代码提交对照) · [查看后续优先事项](#后续优先事项与验收条件) · [按版本查看全部记录](#逐项清单) · [查看测试和复现命令](#验证记录)
+[查看第三阶段结果](#第三阶段支付一致性和订单履约) · [查看第二阶段结果](#第二阶段资金一致性和流式请求异常) · [查看本站提交](#本站代码提交对照) · [查看后续优先事项](#后续优先事项与验收条件) · [按版本查看全部记录](#逐项清单) · [查看测试和复现命令](#验证记录)
 
 ## 范围与复核方法
 
@@ -107,7 +107,7 @@
 - 普通钱包请求保留信任额度免预扣、追加预留和最终结算允许欠费的原有规则。实时语音按量计费时每轮只补足累计预留的差额，追加时严格检查可用额度，余额不足就停止下一轮，已发生用量仍需结算。按次计费不逐轮扣款。订阅预留严格检查套餐上限，已交付后超出上限的部分不再从钱包补扣，令牌和用量仍按实际消费记录。
 - 普通用户可见 `other.stream_status.partial_output`。管理员另可查看 `other.admin_info.stream_interrupted` 及结算失败时的 `settlement_failure`，后者含 `expected_quota`、`pre_consumed_quota`、`commit_unknown`。预扣和退款失败还需核对服务端日志。主库资金、独立日志库和统计之间没有分布式事务。
 - 低余额提醒在 Redis 开启时使用 30 天去重标记。Redis 不可用时跳过本次提醒，关闭 Redis 时仅进程内去重。退出阶段默认 HTTP 等待 120 秒，处理器和系统任务另共享 15 秒，用量和看板写回另共享 30 秒。强制终止或持续故障仍可能丢失未写回统计。
-- 本次将成功写入并刷新作为 SSE 交付依据，无法证明客户端已读。Gemini 保留有效帧后自然 EOF 的兼容性。第 145 项其余路径和第 149、152、153、157 项的多段思考、历史工具、补帧与跨协议终态仍需专项验证。支付订单与履约见下方后续优先事项。
+- 本次将成功写入并刷新作为 SSE 交付依据，无法证明客户端已读。Gemini 保留有效帧后自然 EOF 的兼容性。第 145 项其余路径和第 149、152、153、157 项的多段思考、历史工具、补帧与跨协议终态仍需专项验证。支付订单与履约见下方第三阶段记录。
 
 | 本站提交 | 上游序号 | 本站实际变更 |
 | --- | --- | --- |
@@ -125,6 +125,33 @@
 | [1435bb06](https://github.com/c1cadaBob/NexusTok/commit/1435bb064caeb7c8d40628cfa4476a123ed2b636) | 91 | 补齐邀请奖励转入后的缓存刷新、提醒恢复和余额上限校验 |
 | [59ceacf0](https://github.com/c1cadaBob/NexusTok/commit/59ceacf02e2a8ed5c587f5f0a91dda040595af08) | 101、145 | 在请求返回前采集性能样本，排除客户端取消和写入失败 |
 
+### 第三阶段支付一致性和订单履约
+
+2026-12-26 从 [7c031128](https://github.com/c1cadaBob/NexusTok/commit/7c031128b8212ca15fe0896fffc57ae3729ec4e7) 继续核对。9 个代码提交覆盖 7 条上游记录，其中最后一笔提交处理核查第 128 项时在本站复现的跨订单限购问题。
+
+**变更前** 询价、创建支付链接和补单各自换算金额。小数购买量可能被截断，Creem 的额度可能被再次换算。Stripe 和 Pancake 查单或履约失败可能被当成成功。不同订单同时付款时，限购次数也可能读到旧值。
+
+**变更后** 充值以创建订单时保存的整数额度为准，回调与管理员补单使用相同的主库事务。订单状态与钱包一起提交。首次成功提交后才刷新缓存、记录充值日志。订阅开通、关联流水和订阅订单在同一事务里更新，关联流水不增加钱包余额。主库和独立日志库之间没有分布式事务。
+
+| 本站提交 | 上游序号 | 本站实际变更 |
+| --- | --- | --- |
+| [1b1c8356](https://github.com/c1cadaBob/NexusTok/commit/1b1c835611aae7d5141e33896913f8e4250833e1) | 123、128、135 | 五个网关和人工补单共用订单锁、待支付条件、钱包上限检查及额度快照 |
+| [14f1a629](https://github.com/c1cadaBob/NexusTok/commit/14f1a62974aef08db713eca06a5eb8081e6dc9cf) | 135、142 | 易支付、Waffo、Pancake 共用询价和下单计算，按各自币种精度处理 |
+| [fbee4daa](https://github.com/c1cadaBob/NexusTok/commit/fbee4daa86ee71cc6d454b74d223b051107276e2) | 80、128、136 | Stripe 充值和订阅绑定结账会话，按付款状态处理重投，充值复核币种和折扣小计 |
+| [101ecb2e](https://github.com/c1cadaBob/NexusTok/commit/101ecb2e2b84a4e64dff62790157bd63aad6894b) | 138 | Pancake 区分临时故障和永久不匹配，核对买家、币种和付款小计 |
+| [438c064f](https://github.com/c1cadaBob/NexusTok/commit/438c064fb3687c36c46b29374c4830b213d8866b) | 123、128、142 | 易支付核对金额，Creem 核对商品，Waffo 保留授权中和支付中状态，缩减回调日志 |
+| [cc692a9b](https://github.com/c1cadaBob/NexusTok/commit/cc692a9bcf16ba8506bb7be4133ab47b1a638ad3) | 142 | 钱包接口按网关配置筛选入口，金额响应保留原字段并增加预计到账额度和已知币种 |
+| [e7bdbb4c](https://github.com/c1cadaBob/NexusTok/commit/e7bdbb4ce6321eec403351b140aa5b244ff2a320) | 135、142 | 复用钱包充值卡、确认框和支付逻辑，分方式判断下限，切换后丢弃迟到的报价和错误 |
+| [16d47a52](https://github.com/c1cadaBob/NexusTok/commit/16d47a5206d8046cd46d611b1d47432f80760516) | 80、123、135、136 | 充值记录分别展示购买量和结账金额，区分失败状态，补单前可核对完整单号 |
+| [100d29cc](https://github.com/c1cadaBob/NexusTok/commit/100d29cc903bfd5e22eaec7af8781fe6827949f6) | 128 | 在线付款与余额购买先锁用户再读取套餐，防止两笔不同订单突破同一套餐的限购次数 |
+
+**升级和对账**
+
+1. 升级前按支付网关筛选 Stripe 的旧 `ref_`、`sub_ref_` 在途订单。旧订单缺少服务端会话绑定，新回调不会按 `client_reference_id` 自动匹配。确认实际付款且尚未履约后，旧充值可由管理员补单，旧订阅需单独核对开通。Creem 也使用类似前缀，不能只看单号。
+2. 主库先通过原有迁移入口给 `top_ups` 增加五个可空字段。旧记录不回填。统一升级处理订单的节点，避免旧节点忽略新快照。询价之后配置仍可变，下单时重新计算，创建后的充值按订单履约。
+3. 核对支付回调配置。Stripe、Creem 和 Pancake 的订阅入口依赖已有回调开关及对应的充值配置。Stripe 直接按原价购买整数单位可沿用原 Price，调整价格时需要 Prices 读取权限。Stripe 分组倍率同时影响收费和到账，预设折扣仅影响收费。记录的结账小计已含本站折扣，未扣除用户在 Stripe 输入的优惠码，也不含另计税费。实际收款以支付方账单为准。
+4. 付款重试依靠支付方再次投递，没有增加主动查单、历史补发或自动退款。若不同订单均已收款且超出限购，后到订单保持待处理，需人工核对。网关响应与旧单规则见[计费与额度](architecture/billing-and-quota.md)，回调验签和日志范围见[认证与授权](architecture/authentication-and-authorization.md)，数据库变化见[缓存与后台任务](architecture/data-cache-and-background-jobs.md)。
+
 ### 对现有使用方式的影响
 
 - **密钥优先级为 0 时仍跨渠道同档调度**。其他密钥的排序和权重、平台映射及可用模型限制保持原样。普通中继的本地转换错误和下游断开不计入密钥失败窗口。已识别的上游中断计入失败，已写出响应时停止重试。手动测试和自动恢复策略保持原样。详见[密钥调度策略](key-routing-strategy.md)。
@@ -137,14 +164,13 @@
 
 ## 后续优先事项与验收条件
 
-下表列出剩余 17 项优先事项。其余需要成组迁移或独立选择是否启用的内容，在逐项清单中说明。这里列出的测试条件用于后续实施，本次未对这些改造给出通过结论。
+下表列出剩余 10 项优先事项。其余需要成组迁移或独立选择是否启用的内容，在逐项清单中说明。这里列出的测试条件用于后续实施，本次未对这些改造给出通过结论。
 
 | 建议顺序 | 上游序号 | 需要确认的结果 |
 | --- | --- | --- |
-| 1. 支付与履约 | 80、123、128、135、136、138、142 | 分别验证 Stripe、Creem、Pancake 等渠道报价、折扣、货币精度和实际入账。对历史订单、重复回调、临时查询失败、付款后重试及人工补单逐笔核对，确保同一订单只履约一次 |
-| 2. 账号和渠道权限 | 11、31、51、102、118、120 | 按匿名、普通用户、操作员、具有敏感写入权限的管理员分别验证。覆盖软删除、缓存、验证码用途与过期、邮件失败，以及渠道列表和详情的可见字段 |
-| 3. 媒体和诊断 | 36、79、100 | 分开验证公共与私有媒体下载、目标及重定向限制、外部错误、诊断存储和不同角色导出的字段 |
-| 4. 路由状态码 | 62 | 本站 `model/ability.go` 跳过平台站点的普通能力写入，`model/upstream_routing.go` 另有平台映射，`model/channel_cache.go` 还会筛选密钥健康。验证缓存开关、自动分组、模型未配置、渠道禁用、临时无可用密钥和查询失败后，才能可靠区分 404 与 503 |
+| 1. 账号和渠道权限 | 11、31、51、102、118、120 | 按匿名、普通用户、操作员、具有敏感写入权限的管理员分别验证。覆盖软删除、缓存、验证码用途与过期、邮件失败，以及渠道列表和详情的可见字段 |
+| 2. 媒体和诊断 | 36、79、100 | 分开验证公共与私有媒体下载、目标及重定向限制、外部错误、诊断存储和不同角色导出的字段 |
+| 3. 路由状态码 | 62 | 本站 `model/ability.go` 跳过平台站点的普通能力写入，`model/upstream_routing.go` 另有平台映射，`model/channel_cache.go` 还会筛选密钥健康。验证缓存开关、自动分组、模型未配置、渠道禁用、临时无可用密钥和查询失败后，才能可靠区分 404 与 503 |
 
 ## 逐项清单
 
@@ -248,7 +274,7 @@
 | 77 | 12-12 | [bc4b67ac](https://github.com/QuantumNous/new-api/commit/bc4b67acf39f49ddda6133d65a90c52cb93043f6) | 插件 | 插件声明只读 GET 资源路由 | 不适用（未引入上游插件声明的资源路由，保留既有宿主权限检查） |
 | 78 | 12-13 | [20649adf](https://github.com/QuantumNous/new-api/commit/20649adf131345d2eb4bca20bda5eea50f06c535) | 转发 | GPT-6.3 Astra 使用 GPT-6 采样参数规则 | 已修复 |
 | 79 | 12-13 | [fc1800b3](https://github.com/QuantumNous/new-api/commit/fc1800b3977887350a0bb7940238b9b21bafd9e0) | 运维 | 规范对外错误、诊断和日志导出的字段 | 后续优先（本站区分管理员诊断与个人日志，需联测请求报错、导出和日志持久化） |
-| 80 | 12-13 | [e9f1bef0](https://github.com/QuantumNous/new-api/commit/e9f1bef02d1dcf285127ce1dd41a324365537556) | 支付 | Stripe 订单关联服务端创建的结账会话 | 后续优先（Stripe 充值及订阅需共同核对服务端会话与历史订单的对应关系） |
+| 80 | 12-13 | [e9f1bef0](https://github.com/QuantumNous/new-api/commit/e9f1bef02d1dcf285127ce1dd41a324365537556) | 支付 | Stripe 订单关联服务端创建的结账会话 | 已适配（充值和订阅按服务端结账会话摘要定位，旧编号在途订单须独立核对） |
 | 81 | 12-13 | [3e216325](https://github.com/QuantumNous/new-api/commit/3e21632584a8a8c6e193f2549922fa87df232b77) | 依赖 | 升级 Go 压缩库 klauspost/compress | 已修复 |
 | 82 | 12-13 | [74e8edc8](https://github.com/QuantumNous/new-api/commit/74e8edc8dbeb991ee7f18a6c852df96311c80e7c) | 依赖 | 更新 Electron 的 cross-spawn | 维护（需按本站 Electron 锁文件独立验证桌面打包） |
 | 83 | 12-13 | [fc58d962](https://github.com/QuantumNous/new-api/commit/fc58d962e93f5510b589873e7bd515519f0aa24d) | 依赖 | 更新 Rsbuild React 插件 | 维护（需与本站 Rsbuild 版本共同升级验证） |
@@ -296,26 +322,26 @@
 | 120 | 12-22 | [69b6fd00](https://github.com/QuantumNous/new-api/commit/69b6fd004ef6e0c797f743c9f1bd46fd31763fa1) | 渠道 | 按管理权限返回渠道配置并隐藏短密钥 | 后续优先（本站区分管理、操作与敏感写入权限，需覆盖列表、详情、多密钥以及保存回填） |
 | 121 | 12-23 | [fe1d2e19](https://github.com/QuantumNous/new-api/commit/fe1d2e19c1148e2d03d8e1f8855935895a770b56) | 计费 | Gemini 断流时保留已预留图片费用 | 专项迁移（断流保留预扣会改变实际收费，需区分已交付、无输出与用量缺失） |
 | 122 | 12-23 | [eacc5ef5](https://github.com/QuantumNous/new-api/commit/eacc5ef508b531382dd467b252e5d58c45b81007) | 计费 | 音频按次计价传入实际模型价格 | 已修复 |
-| 123 | 12-23 | [cfa2d8fc](https://github.com/QuantumNous/new-api/commit/cfa2d8fc33430fc14babd5072d5d2e871ace283c) | 支付 | 各渠道充值入账统一计算，修复 Creem 金额换算 | 后续优先（需同时核对 Creem 订单金额、币种精度、回调与实际入账，避免历史订单被重复换算） |
+| 123 | 12-23 | [cfa2d8fc](https://github.com/QuantumNous/new-api/commit/cfa2d8fc33430fc14babd5072d5d2e871ace283c) | 支付 | 各渠道充值入账统一计算，修复 Creem 金额换算 | 已修复（五个网关与人工补单共用事务。旧 Creem 使用原始额度，不再二次换算） |
 | 124 | 12-23 | [48b80d5d](https://github.com/QuantumNous/new-api/commit/48b80d5d8f5b2e35078aeed47ab73275863b48d0) | 转发 | 非透传 Gemini 规范化内联 Base64 | 专项迁移（需与第 110 项共用解码规则，保证透传请求的原始字节保持不变） |
 | 125 | 12-23 | [850ada42](https://github.com/QuantumNous/new-api/commit/850ada42c0aca2285a00153a76ee152a87c2affc) | 计费 | 钱包直接预扣按数据库余额判断并处理缓存竞态 | 已修复（预扣以主库余额和令牌条件更新为准，覆盖并发竞争、Redis 不可用、过期快照与到账后回填） |
 | 126 | 12-23 | [8ee27c64](https://github.com/QuantumNous/new-api/commit/8ee27c64a8dcabe08f591b20249bdb7ad4874130) | 插件 | 插件内联媒体规范化及实例级读取限制 | 专项迁移（媒体规范化需与 Sobek 的实例读限额、任务输入和回收机制一起验证） |
 | 127 | 12-23 | [8f7a9d3f](https://github.com/QuantumNous/new-api/commit/8f7a9d3f3ad32af906f6359849ffb1b58926e509) | 运维 | 退出前写回待处理批量账务变更 | 已适配（余额变动不再排队，退出前等待请求及任务收尾后写回用量统计） |
-| 128 | 12-23 | [ad1988f7](https://github.com/QuantumNous/new-api/commit/ad1988f70283bc7893d3d69147a789177ac8a55a) | 支付 | Stripe 已支付订单可重试履约并防重复入账 | 后续优先（Stripe 需联测已付款未履约、重复回调、人工补单与订阅开通） |
+| 128 | 12-23 | [ad1988f7](https://github.com/QuantumNous/new-api/commit/ad1988f70283bc7893d3d69147a789177ac8a55a) | 支付 | Stripe 已支付订单可重试履约并防重复入账 | 已修复（已付款回调查询或履约异常返回 503，重投和补单不重复入账或开通订阅） |
 | 129 | 12-23 | [9e6e9e77](https://github.com/QuantumNous/new-api/commit/9e6e9e77ea40a2e61a12aab0e96ebd460d3a73cc) | 选配 | Claude Opus 和 Sonnet 5.6 思考能力 | 已适配（Opus 与 Sonnet 5.6 默认强度、禁用回退及跨协议转换。本站 DTO 无 block_binding） |
 | 130 | 12-23 | [96fbc6bb](https://github.com/QuantumNous/new-api/commit/96fbc6bb1aac76bfc5677e59088afd33668bdbf8) | 插件 | 请求插件共享模型匹配并支持正则 | 不适用（本站没有上游请求插件匹配器，现有渠道正则逻辑保留） |
 | 131 | 12-23 | [7a6baa0c](https://github.com/QuantumNous/new-api/commit/7a6baa0cba5becf8c76ab0352ee3ade0086570d0) | 界面 | 用户抽屉的订阅表格保持宽度 | 已修复 |
 | 132 | 12-23 | [1e4ca0b2](https://github.com/QuantumNous/new-api/commit/1e4ca0b24e2972a2c53047923d12b58dcc2c0563) | 维护 | 登录流程过期测试使用保留期常量 | 维护（仅调整上游登录流程的测试样本时间） |
 | 133 | 12-23 | [159636f1](https://github.com/QuantumNous/new-api/commit/159636f1da5191f1ee8e2fea1f051d1557097555) | 任务 | Google Veo 使用 sampleCount 传视频数量 | 已修复 |
 | 134 | 12-23 | [e45011db](https://github.com/QuantumNous/new-api/commit/e45011db171a61ca6e83926cb47c88f86016d36f) | 选配 | 令牌分组允许恢复为跟随用户分组 | 已修复 |
-| 135 | 12-23 | [73d610e3](https://github.com/QuantumNous/new-api/commit/73d610e319117529c33c7f3c751cb878591183b3) | 支付 | 保留结账与手工履约的精确充值数量 | 后续优先（需验证旧订单数量、折扣后金额和人工履约与自动入账一致） |
-| 136 | 12-23 | [ba83a025](https://github.com/QuantumNous/new-api/commit/ba83a025c253a3d213ff355591094857a140983d) | 支付 | Stripe 结账使用实际折扣与数量 | 后续优先（与第 135 项联测 Stripe 报价、创建会话和入账使用的金额） |
+| 135 | 12-23 | [73d610e3](https://github.com/QuantumNous/new-api/commit/73d610e319117529c33c7f3c751cb878591183b3) | 支付 | 保留结账与手工履约的精确充值数量 | 已适配（固化整数到账额度，小数购买量单独保存，旧记录按原网关规则处理） |
+| 136 | 12-23 | [ba83a025](https://github.com/QuantumNous/new-api/commit/ba83a025c253a3d213ff355591094857a140983d) | 支付 | Stripe 结账使用实际折扣与数量 | 已修复（Stripe 结账按分组、折扣和数量计算，核对币种最小单位及会话小计） |
 | 137 | 12-23 | [eeed74f5](https://github.com/QuantumNous/new-api/commit/eeed74f5f06ab150c11d6b69f034a904b857b692) | 运维 | Compose 增加三分钟优雅停机期 | 已修复 |
-| 138 | 12-23 | [e608ed09](https://github.com/QuantumNous/new-api/commit/e608ed091293e2a3871a91fafc05de06fe127527) | 支付 | Pancake 查询订单暂时失败时触发回调重试 | 后续优先（需用 Pancake 回调样本区分临时查询失败、永久失败与已完成订单） |
+| 138 | 12-23 | [e608ed09](https://github.com/QuantumNous/new-api/commit/e608ed091293e2a3871a91fafc05de06fe127527) | 支付 | Pancake 查询订单暂时失败时触发回调重试 | 已修复（Pancake 充值和订阅查询故障返回 503，履约失败返回 500，订单不符不发放） |
 | 139 | 12-23 | [97eef98d](https://github.com/QuantumNous/new-api/commit/97eef98d8faba96203a11c0f8ac6be4bb1ac5c51) | 计费 | Responses 按工具用量统计搜索次数 | 专项迁移（本站无上游的供应商用量覆盖接口，需同时实现有效零值、计数上界和动作筛选） |
 | 140 | 12-23 | [b373c5fe](https://github.com/QuantumNous/new-api/commit/b373c5feed4867f920b82c325d2a5cbe8bea603e) | 计费 | Imagen 和即梦按交付图片数结算 | 专项迁移（需核对 Imagen、即梦部分成功与重复图片的判定，避免仅改变结算一侧） |
 | 141 | 12-24 | [bce0802e](https://github.com/QuantumNous/new-api/commit/bce0802e6b02de1c062065ae7a0284d184977898) | 计费 | 统一 Responses JSON 和 SSE 搜索计数 | 专项迁移（依赖第 139 项，需验证 JSON 和 SSE 终帧相同，区分 Azure 与其他提供商） |
-| 142 | 12-24 | [11976406](https://github.com/QuantumNous/new-api/commit/11976406b1851d6738819a501d01deb458555499) | 支付 | 统一多种支付提供方的报价和下单金额 | 后续优先（需分支付提供方验证报价、折扣、最低金额、支付币种、回调和对账） |
+| 142 | 12-24 | [11976406](https://github.com/QuantumNous/new-api/commit/11976406b1851d6738819a501d01deb458555499) | 支付 | 统一多种支付提供方的报价和下单金额 | 已适配（按网关共用询价和下单计算，保留原响应并附带预计到账额度和已知币种，钱包丢弃过期报价） |
 | 143 | 12-24 | [3ed5604e](https://github.com/QuantumNous/new-api/commit/3ed5604e31c6f1275f904b11a0fb4f4cf76a9024) | 运维 | 隔离批量写入失败并在关闭前写回 | 已适配（用量和次数按行提交，已回滚行回队，提交结果不明告警对账，关闭时重试可确定回滚的行） |
 | 144 | 12-24 | [bd43861a](https://github.com/QuantumNous/new-api/commit/bd43861af9771240c5a09d288f9306a276a152d5) | 选配 | 新增 OpenCode 渠道 | 可选功能（新渠道需独立接入端点、请求转换、模型发现和计价规则） |
 | 145 | 12-24 | [d59561fd](https://github.com/QuantumNous/new-api/commit/d59561fd6c62ca09f014fd2ac44639be5fe28762) | 计费 | 结合上游用量与输出结果结算失败请求 | 部分修复（Claude、Bedrock、OpenAI、Gemini 的主要流式路径和实时语音已处理。未统一非流式、其他适配器和所有仅输入失败的收费政策） |
@@ -339,6 +365,182 @@
 | 163 | 12-26 | [6a39352e](https://github.com/QuantumNous/new-api/commit/6a39352e3877376fc2b833503d34a0217c18b3e4) | 选配 | 从 Claude 会话派生 OpenAI 提示缓存键，可选启用 | 可选功能（从会话派生提示缓存键会改变跨请求关联，未启用，需独立验证用户与渠道隔离） |
 
 ## 验证记录
+
+### 第三阶段验证记录
+
+2026-12-26，核对至本站 [100d29cc](https://github.com/c1cadaBob/NexusTok/commit/100d29cc903bfd5e22eaec7af8781fe6827949f6)。使用 Go 1.26.6、Bun 1.3.14 和 Vitest 4.1.11。Stripe 使用真实 SDK 请求本地测试服务，Stripe、易支付和 Creem 使用本地签名样本，Waffo 和 Pancake 从解析后的通知进入。没有接入真实商户、收款、退款或改写生产订单。
+
+| 验证范围 | 实测结果 |
+| --- | --- |
+| SQLite 3.50.4、MySQL 8.2.0、PostgreSQL 15.19 | 各自使用同库日志、同类型独立日志库和 ClickHouse 24.8.14.39 独立日志库，共 9 种组合。每组 26 个顶层测试全部通过，无跳过。覆盖报价、历史换算、余额上限、同一笔订单补单与回调并发、支付凭据不符、查询超时、履约回滚和重投 |
+| 限购与回滚 | MySQL 8.2.0 默认 REPEATABLE READ 下，修复前在线订单和余额购买均可超购。修复后 MySQL 和 PostgreSQL 用第二个连接提交首笔，SQLite 按顺序写入。每组只创建一份订阅和一笔关联流水，余额保持 1,500,000 |
+| 建库与升级 | 每种主库各跑新建两次、v0.2.11 初始化两次并升级后再启动两次，共 18 次通过。核对余额、历史充值与订阅状态、充值订单号和用户索引、两种订单号的唯一性、旧记录的五个空字段以及新快照重启后保持一致。日志表结构未变 |
+| 构建与回归 | 主模块 43 个有测试的包与独立 relaykit 10 个有测试的包通过，两边构建通过。控制器、模型和服务三个包的支付定向竞态检查通过。前端 133 个文件共 1,300 项通过，其中钱包 4 个文件 17 项通过。12 个变更文件的格式、静态检查和前端类型检查、生产构建均通过。测试环境仍有页面跳转、滚动及计时器提示 |
+
+**支付与日志库复现命令**
+
+在仓库根目录执行，提前导出三个指向本机回环测试实例的连接变量。测试会创建和删除隔离库。ClickHouse 24.8 的测试连接带 `allow_experimental_json_type=1`。SQLite 由测试创建临时文件。
+
+```bash
+set -e
+: "${TEST_MYSQL_DSN:?}" "${TEST_POSTGRES_DSN:?}" "${TEST_CLICKHOUSE_DSN:?}"
+work=$(mktemp -d)
+go test -c -o "$work/test-controller" ./controller
+tests='TestPayment|TestStripe|TestPancakeOrderLookupRetry|TestEpay|TestCreem|TestWaffo|TestTopUp|TestRequestAmount|TestValidateTopUp|TestValidateCredited|TestFormatWaffo|TestGetWaffo'
+(
+  cd controller
+  for kind in sqlite mysql postgres
+  do
+    export TEST_MANAGE_USER_DIALECT="$kind"
+    for mode in 0 1
+    do
+      TEST_MANAGE_USER_SEPARATE_LOG_DB="$mode" TEST_MANAGE_USER_CLICKHOUSE=0 \
+        "$work/test-controller" -test.run "$tests" -test.v -test.timeout 100s
+    done
+    TEST_MANAGE_USER_SEPARATE_LOG_DB=0 TEST_MANAGE_USER_CLICKHOUSE=1 \
+      "$work/test-controller" -test.run "$tests" -test.v -test.timeout 160s
+  done
+)
+rm "$work/test-controller"
+rmdir "$work"
+```
+
+<details>
+<summary>展开查看新库与 v0.2.11 升级验证程序和命令</summary>
+
+将下方程序保存到仓库外的临时文件 `migrate.go`。它只使用两个版本共有的 Go 字段，用数据库列名核对新增快照。重复插入订单号的语句预期报唯一约束错误。仅对专用空库执行。
+
+```go
+package main
+
+import (
+	"fmt"
+	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/model"
+	"os"
+)
+
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func main() {
+	common.IsMasterNode = true
+	common.SQLitePath = os.Getenv("TEST_SQLITE_PATH")
+	check(model.InitDB())
+	check(model.InitLogDB())
+	db := model.DB
+	if os.Args[1] == "init" {
+		check(db.Create(&model.User{Username: "order-migration", Quota: 29}).Error)
+		check(db.Create(&model.TopUp{UserId: 1, TradeNo: "ref_legacy", PaymentMethod: "creem", PaymentProvider: "creem", Amount: 500000, Money: 9.99, Status: "pending"}).Error)
+		check(db.Create(&model.SubscriptionOrder{TradeNo: "sub_old", UserId: 1, PlanId: 1, Money: 12, Status: "success"}).Error)
+	}
+	var top model.TopUp
+	check(db.Where("trade_no = ?", "ref_legacy").First(&top).Error)
+	if top.Amount != 500000 || top.Money != 9.99 || top.Status != "pending" || top.PaymentProvider != "creem" {
+		panic("历史数据不一致")
+	}
+	var u model.User
+	check(db.Where("username=?", "order-migration").First(&u).Error)
+	if u.Quota != 29 {
+		panic("余额不一致")
+	}
+	var sub model.SubscriptionOrder
+	check(db.Where("trade_no=?", "sub_old").First(&sub).Error)
+	if sub.Status != "success" || sub.Money != 12 {
+		panic("订阅不一致")
+	}
+	for _, idx := range []string{"TradeNo", "UserId"} {
+		if !db.Migrator().HasIndex(&top, idx) {
+			panic("索引缺失" + idx)
+		}
+	}
+	if db.Create(&model.TopUp{TradeNo: top.TradeNo}).Error == nil {
+		panic("订单号可重复")
+	}
+	if db.Create(&model.SubscriptionOrder{TradeNo: sub.TradeNo}).Error == nil {
+		panic("订阅订单号可重复")
+	}
+	if os.Args[2] == "new" {
+		var count int64
+		check(db.Model(&top).Where("credit_quota IS NULL AND fractional_units IS NULL AND checkout_money IS NULL AND checkout_currency IS NULL AND checkout_product IS NULL").Count(&count).Error)
+		if count != 1 {
+			panic("旧订单错误回填")
+		}
+		if os.Args[1] != "again" {
+			row := model.TopUp{UserId: u.Id, TradeNo: "order_snapshot", PaymentProvider: "stripe", Money: 1.25, Status: "pending"}
+			check(db.Create(&row).Error)
+			check(db.Model(&row).Updates(map[string]any{"credit_quota": 625000, "fractional_units": 1.25, "checkout_money": 1.17, "checkout_currency": "USD", "checkout_product": "price_demo"}).Error)
+		}
+		count = 0
+		check(db.Model(&model.TopUp{}).Where("trade_no=? AND credit_quota=? AND fractional_units=? AND checkout_money=? AND checkout_currency=? AND checkout_product=?", "order_snapshot", 625000, 1.25, 1.17, "USD", "price_demo").Count(&count).Error)
+		if count != 1 {
+			panic("新订单快照不一致")
+		}
+	}
+	fmt.Println("已验证", common.MainDatabaseType(), os.Args[1], os.Args[2])
+}
+```
+
+在仓库根目录将 `MIGRATE_GO` 设为上述文件的绝对路径。MySQL 和 PostgreSQL 各准备两个独立空库，分别导出下列升级和新库连接变量。SQLite 使用新临时目录内的不同文件。每次重新执行需更换空库。
+
+```bash
+set -e
+: "${MIGRATE_GO:?}" "${MYSQL_UPGRADE_DSN:?}" "${MYSQL_FRESH_DSN:?}"
+: "${PG_UPGRADE_DSN:?}" "${PG_FRESH_DSN:?}"
+work=$(mktemp -d)
+mkdir "$work/baseline"
+git archive v0.2.11 | tar -x -C "$work/baseline"
+(cd "$work/baseline" && go build -o "$work/migrate-old" "$MIGRATE_GO")
+go build -o "$work/migrate-new" "$MIGRATE_GO"
+(
+  cd "$work"
+  unset LOG_SQL_DSN
+  for dsn in '' "$MYSQL_UPGRADE_DSN" "$PG_UPGRADE_DSN"
+  do
+    export SQL_DSN="$dsn" TEST_SQLITE_PATH="$work/upgrade.sqlite"
+    ./migrate-old init old
+    ./migrate-old again old
+    ./migrate-new upgrade new
+    ./migrate-new again new
+  done
+  for dsn in '' "$MYSQL_FRESH_DSN" "$PG_FRESH_DSN"
+  do
+    export SQL_DSN="$dsn" TEST_SQLITE_PATH="$work/fresh.sqlite"
+    ./migrate-new init new
+    ./migrate-new again new
+  done
+)
+```
+
+</details>
+
+**独立回归命令**
+
+在没有外部数据库变量的终端中运行。前端依赖已安装。主模块构建会嵌入前端产物。
+
+```bash
+set -e
+(
+  cd web
+  files=$(git diff --name-only --relative 7c031128..100d29cc -- src/features/wallet)
+  bunx oxfmt --check $files
+  bunx oxlint $files
+  bun run typecheck
+  bunx vitest run src/features/wallet
+  bunx vitest run --maxWorkers=3
+  bun run build
+)
+export GOMAXPROCS=4
+go test -race -p 1 ./controller ./model ./service -count=1 -run 'TestPayment|TestStripe|TestPancake|TestEpay|TestCreem|TestWaffo|TestTopUp|TestRecharge|TestCompleteSubscriptionOrder|TestExpireSubscriptionOrder'
+go test -p 1 ./... -count=1
+work=$(mktemp -d)
+go build -o "$work/gateway" .
+rm "$work/gateway"
+rmdir "$work"
+(cd relaykit && GOWORK=off go build ./... && GOWORK=off go test ./... -count=1)
+```
 
 ### 第二阶段验证记录
 
