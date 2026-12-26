@@ -1297,6 +1297,11 @@ func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, pl
 
 // PreConsumeUserSubscription pre-consumes from any active subscription total quota.
 func PreConsumeUserSubscription(requestId string, userId int, modelName string, quotaType int, amount int64) (*SubscriptionPreConsumeResult, error) {
+	return (QuotaAccount{UserID: userId}).ReserveSubscription(requestId, amount)
+}
+
+func (a QuotaAccount) ReserveSubscription(requestId string, amount int64) (*SubscriptionPreConsumeResult, error) {
+	userId := a.UserID
 	if userId <= 0 {
 		return nil, errors.New("invalid userId")
 	}
@@ -1310,13 +1315,16 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 
 	returnValue := &SubscriptionPreConsumeResult{}
 
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := a.transaction(func(tx *gorm.DB) error {
 		var existing SubscriptionPreConsumeRecord
 		query := tx.Where("request_id = ?", requestId).Limit(1).Find(&existing)
 		if query.Error != nil {
 			return query.Error
 		}
 		if query.RowsAffected > 0 {
+			if existing.UserId != userId || existing.PreConsumed != amount || a.TokenID > 0 {
+				return errors.New("订阅预扣请求重复或参数不一致")
+			}
 			if existing.Status == "refunded" {
 				return errors.New("subscription pre-consume already refunded")
 			}
@@ -1337,7 +1345,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			Where("user_id = ? AND status = ? AND end_time > ?", userId, "active", now).
 			Order("end_time asc, id asc").
 			Find(&subs).Error; err != nil {
-			return errors.New("no active subscription")
+			return err
 		}
 		if len(subs) == 0 {
 			return errors.New("no active subscription")
@@ -1363,18 +1371,9 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 				Status:             "consumed",
 			}
 			if err := tx.Create(record).Error; err != nil {
-				var dup SubscriptionPreConsumeRecord
-				if err2 := tx.Where("request_id = ?", requestId).First(&dup).Error; err2 == nil {
-					if dup.Status == "refunded" {
-						return errors.New("subscription pre-consume already refunded")
-					}
-					returnValue.UserSubscriptionId = sub.Id
-					returnValue.PreConsumed = dup.PreConsumed
-					returnValue.AmountTotal = sub.AmountTotal
-					returnValue.AmountUsedBefore = sub.AmountUsed
-					returnValue.AmountUsedAfter = sub.AmountUsed
-					return nil
-				}
+				return err
+			}
+			if err := a.applyToken(tx, int(amount), true); err != nil {
 				return err
 			}
 			sub.AmountUsed += amount
@@ -1398,10 +1397,14 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 
 // RefundSubscriptionPreConsume is idempotent and refunds pre-consumed subscription quota by requestId.
 func RefundSubscriptionPreConsume(requestId string) error {
+	return (QuotaAccount{}).RefundSubscription(requestId, 0)
+}
+
+func (a QuotaAccount) RefundSubscription(requestId string, extra int) error {
 	if strings.TrimSpace(requestId) == "" {
 		return errors.New("requestId is empty")
 	}
-	return DB.Transaction(func(tx *gorm.DB) error {
+	return a.transaction(func(tx *gorm.DB) error {
 		var record SubscriptionPreConsumeRecord
 		if err := lockForUpdate(tx).
 			Where("request_id = ?", requestId).First(&record).Error; err != nil {
@@ -1411,10 +1414,20 @@ func RefundSubscriptionPreConsume(requestId string) error {
 			return nil
 		}
 		// 额度返还与幂等标记必须一起提交，避免写入标记失败后再次退款。
-		if record.PreConsumed > 0 {
-			if _, err := applySubscriptionDelta(tx, record.UserSubscriptionId, -record.PreConsumed, false); err != nil {
+		if a.SubscriptionID > 0 && (record.UserSubscriptionId != a.SubscriptionID || record.UserId != a.UserID) {
+			return errors.New("订阅退款与预扣记录不符")
+		}
+		if extra < 0 || record.PreConsumed < 0 || record.PreConsumed > math.MaxInt64-int64(extra) {
+			return errors.New("订阅退款额度异常")
+		}
+		total := record.PreConsumed + int64(extra)
+		if total > 0 {
+			if _, err := applySubscriptionDelta(tx, record.UserSubscriptionId, -total, false); err != nil {
 				return err
 			}
+		}
+		if err := a.applyToken(tx, -int(total), false); err != nil {
+			return err
 		}
 		record.Status = "refunded"
 		return tx.Save(&record).Error

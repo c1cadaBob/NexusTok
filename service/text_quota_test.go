@@ -73,6 +73,14 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			var version string
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Logf("database: %s", version)
+			for _, batch := range []bool{false, true} {
+				t.Run(fmt.Sprintf("联合结算_批量%t", batch), func(t *testing.T) {
+					old := common.BatchUpdateEnabled
+					common.BatchUpdateEnabled = batch
+					t.Cleanup(func() { common.BatchUpdateEnabled = old })
+					testAtomicSettlement(t, db)
+				})
+			}
 			runFixedPriceAccountingCases(t, db)
 			t.Run("音频按次计价", func(t *testing.T) { testAudioPerRequestSettlement(t, db, false) })
 			t.Run("实时语音按次计价", func(t *testing.T) { testAudioPerRequestSettlement(t, db, true) })
@@ -1490,4 +1498,54 @@ func TestAppendToolSurchargeLogInfoWritesOnlyStructuredFields(t *testing.T) {
 	assert.NotContains(t, fields, "file_search")
 	assert.NotContains(t, fields, "image_generation_call")
 	assert.NotContains(t, fields, "image_generation_call_price")
+}
+
+func testAtomicSettlement(t *testing.T, db *gorm.DB) {
+	require.NoError(t, db.AutoMigrate(&model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}))
+	user := model.User{Username: "atomic_test", Quota: 100}
+	require.NoError(t, db.Create(&user).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&user).Error) })
+	token := model.Token{UserId: user.Id, Key: "atomic-test", RemainQuota: 50}
+	require.NoError(t, db.Create(&token).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&token).Error) })
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ForcePreConsume: true}
+	info.UserSetting.BillingPreference = "wallet_only"
+	require.NotNil(t, PreConsumeBilling(ctx, 60, info))
+	assert.Equal(t, 100, getUserQuota(t, user.Id))
+	require.Nil(t, PreConsumeBilling(ctx, 20, info))
+	require.Error(t, info.Billing.Reserve(60))
+	assert.Equal(t, 80, getUserQuota(t, user.Id))
+	assert.Equal(t, 30, getTokenRemainQuota(t, token.Id))
+	failure := errors.New("模拟令牌写入失败")
+	const callback = "test:atomic_token"
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "tokens" {
+			tx.AddError(failure)
+		}
+	}))
+	require.ErrorIs(t, info.Billing.Settle(35), failure)
+	info.Billing.Refund(ctx)
+	assert.Equal(t, 80, getUserQuota(t, user.Id))
+	assert.Equal(t, 30, getTokenRemainQuota(t, token.Id))
+	sub := model.UserSubscription{UserId: user.Id, AmountTotal: 100, AmountUsed: 20, Status: "active"}
+	require.NoError(t, db.Create(&sub).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Delete(&sub).Error) })
+	a := model.QuotaAccount{UserID: user.Id, TokenID: token.Id, TokenKey: token.Key, SubscriptionID: sub.Id}
+	_, err := a.Settle(12)
+	require.ErrorIs(t, err, failure)
+	assert.EqualValues(t, 20, getSubscriptionUsed(t, sub.Id))
+	require.NoError(t, db.Callback().Update().Remove(callback))
+	require.Error(t, info.Billing.Settle(36))
+	require.NoError(t, info.Billing.Settle(35))
+	require.NoError(t, info.Billing.Settle(35))
+	assert.Equal(t, 65, getUserQuota(t, user.Id))
+	assert.Equal(t, 15, getTokenRemainQuota(t, token.Id))
+	require.Nil(t, PreConsumeBilling(ctx, 10, info))
+	info.Billing.Refund(ctx)
+	info.Billing.Refund(ctx)
+	require.Error(t, info.Billing.Settle(10))
+	assert.Equal(t, 65, getUserQuota(t, user.Id))
+	assert.Equal(t, 15, getTokenRemainQuota(t, token.Id))
 }

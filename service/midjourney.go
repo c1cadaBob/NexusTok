@@ -73,6 +73,9 @@ func SettleMidjourneyTaskBilling(relayInfo *relaycommon.RelayInfo, task *model.M
 	}
 
 	result, billingErr := postConsumeQuotaWithResult(relayInfo, task.Quota, 0, true)
+	if errors.Is(billingErr, model.ErrSettlementCommitUnknown) {
+		return false, billingErr
+	}
 	if !result.FundingApplied {
 		task.Quota = 0
 		task.TokenId = 0

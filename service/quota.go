@@ -224,16 +224,8 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logContent += "（可能是上游超时）"
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, "+
 			"tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
-
-	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
-	} else if shouldTouchSelectedUpstreamKey {
-		TouchSelectedUpstreamKeyLastUsed(ctx, relayInfo)
-	}
+	quota, failure := settleUsageQuota(ctx, relayInfo, quota, shouldTouchSelectedUpstreamKey)
 
 	logModel := modelName
 	if extraContent != "" {
@@ -243,6 +235,9 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
+	}
+	if failure != nil {
+		other.SetAdmin("settlement_failure", failure)
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
 	ResolvePlatformSiteUsageCostForLog(ctx, relayInfo.ChannelId, logModel, quota, other, false)
@@ -362,16 +357,8 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logContent += "（可能是上游超时）"
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, "+
 			"tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, billingModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, quota)
 	}
-
-	if err := SettleBilling(ctx, relayInfo, quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
-	} else if shouldTouchSelectedUpstreamKey {
-		TouchSelectedUpstreamKeyLastUsed(ctx, relayInfo)
-	}
+	quota, failure := settleUsageQuota(ctx, relayInfo, quota, shouldTouchSelectedUpstreamKey)
 
 	logModel := billingModelName
 	if extraContent != "" {
@@ -381,6 +368,9 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		completionRatio.InexactFloat64(), audioRatio.InexactFloat64(), audioCompletionRatio.InexactFloat64(), modelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	if tieredResult != nil {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)
+	}
+	if failure != nil {
+		other.SetAdmin("settlement_failure", failure)
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
 	ResolvePlatformSiteUsageCostForLog(ctx, relayInfo.ChannelId, billingModelName, quota, other, false)
@@ -437,42 +427,19 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 
 func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (result postConsumeQuotaResult, err error) {
 
-	// 1) Consume from wallet quota OR subscription item
-	if relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription {
-		if relayInfo.SubscriptionId == 0 {
-			return result, errors.New("subscription id is missing")
-		}
-		delta := int64(quota)
-		if delta != 0 {
-			if err := model.PostConsumeUserSubscriptionDelta(relayInfo.SubscriptionId, delta); err != nil {
-				return result, err
-			}
-			relayInfo.SubscriptionPostDelta += delta
-		}
-	} else {
-		// Wallet
-		if quota > 0 {
-			err = model.DecreaseUserQuota(relayInfo.UserId, quota, false)
-		} else {
-			err = model.IncreaseUserQuota(relayInfo.UserId, -quota, false)
-		}
-		if err != nil {
-			return result, err
-		}
+	if relayInfo == nil || (relayInfo.BillingSource == BillingSourceSubscription && relayInfo.SubscriptionId <= 0) {
+		return result, errors.New("缺少计费账户")
+	}
+	account := quotaAccount(relayInfo)
+	applied, err := account.Settle(quota)
+	if err != nil {
+		return result, err
+	}
+	if account.SubscriptionID > 0 {
+		relayInfo.SubscriptionPostDelta += applied
 	}
 	result.FundingApplied = true
-
-	if !relayInfo.IsPlayground {
-		if quota > 0 {
-			err = model.DecreaseTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, quota)
-		} else {
-			err = model.IncreaseTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, -quota)
-		}
-		if err != nil {
-			return result, err
-		}
-		result.TokenApplied = true
-	}
+	result.TokenApplied = account.TokenID > 0
 
 	if sendEmail {
 		if (quota + preConsumedQuota) != 0 {

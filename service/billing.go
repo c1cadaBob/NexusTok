@@ -1,7 +1,9 @@
 package service
 
 import (
+	"errors"
 	"fmt"
+	"github.com/c1cadaBob/NexusTok/model"
 	"net/http"
 
 	"github.com/c1cadaBob/NexusTok/logger"
@@ -49,6 +51,9 @@ func PreConsumeBilling(c *gin.Context, preConsumedQuota int, relayInfo *relaycom
 // SettleBilling 执行计费结算。如果 RelayInfo 上有 BillingSession 则通过 session 结算，
 // 否则回退到旧的 PostConsumeQuota 路径（兼容按次计费等场景）。
 func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuota int) error {
+	if actualQuota < 0 {
+		return errors.New("结算额度不能为负数")
+	}
 	if relayInfo.Billing != nil {
 		preConsumed := relayInfo.Billing.GetPreConsumedQuota()
 		delta := actualQuota - preConsumed
@@ -92,4 +97,25 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 		return PostConsumeQuota(relayInfo, quotaDelta, relayInfo.FinalPreConsumedQuota, true)
 	}
 	return nil
+}
+
+// 结算回滚时用量按已确认的预扣额记录，提交回执未知时同时保留预期金额供管理员对账。
+func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, billable bool) (int, map[string]any) {
+	var failure map[string]any
+	if err := SettleBilling(ctx, info, quota); err != nil {
+		reserved := info.FinalPreConsumedQuota
+		if info.Billing != nil {
+			reserved = info.Billing.GetPreConsumedQuota()
+		}
+		failure = map[string]any{"expected_quota": quota, "pre_consumed_quota": reserved, "commit_unknown": errors.Is(err, model.ErrSettlementCommitUnknown)}
+		logger.LogError(ctx, fmt.Sprintf("额度结算异常，用户 %d，预扣 %d，应扣 %d，需对账 %v", info.UserId, reserved, quota, err))
+		quota = reserved
+	} else if billable {
+		TouchSelectedUpstreamKeyLastUsed(ctx, info)
+	}
+	if billable || quota > 0 {
+		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, quota)
+		model.UpdateChannelUsedQuota(info.ChannelId, quota)
+	}
+	return quota, failure
 }

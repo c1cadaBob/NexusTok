@@ -17,19 +17,6 @@ const (
 	cacheQuotaMiss
 )
 
-const userQuotaReserveScript = `
-if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
-  or tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') ~= tonumber(ARGV[3])
-  or redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
-  return -1
-end
-local quota = tonumber(redis.call('HGET', KEYS[1], 'Quota'))
-if quota == nil or quota < tonumber(ARGV[1]) then
-  return 0
-end
-redis.call('HINCRBY', KEYS[1], 'Quota', -tonumber(ARGV[1]))
-return 1`
-
 const userQuotaDeltaScript = `
 if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   or tonumber(redis.call('HGET', KEYS[1], 'CacheSchema') or '0') ~= tonumber(ARGV[3])
@@ -37,21 +24,6 @@ if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
   return -1
 end
 redis.call('HINCRBY', KEYS[1], 'Quota', ARGV[1])
-return 1`
-
-const tokenQuotaReserveScript = `
-if tonumber(redis.call('HGET', KEYS[1], 'Id') or '0') ~= tonumber(ARGV[2])
-  or redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 0
-  or redis.call('HEXISTS', KEYS[1], 'UsedQuota') == 0 then
-  return -1
-end
-local remain = tonumber(redis.call('HGET', KEYS[1], 'RemainQuota'))
-if remain == nil or remain < tonumber(ARGV[1]) then
-  return 0
-end
-redis.call('HINCRBY', KEYS[1], 'RemainQuota', -tonumber(ARGV[1]))
-redis.call('HINCRBY', KEYS[1], 'UsedQuota', tonumber(ARGV[1]))
-redis.call('HSET', KEYS[1], 'AccessedTime', ARGV[3])
 return 1`
 
 const tokenQuotaDeltaScript = `
@@ -79,21 +51,9 @@ func quotaResultFromLua(result int, err error) (cacheQuotaResult, error) {
 	}
 }
 
-func cacheTryReserveUserQuota(userID int, amount int64) (cacheQuotaResult, error) {
-	result, err := common.RDB.Eval(context.Background(), userQuotaReserveScript,
-		[]string{getUserCacheKey(userID)}, amount, userID, userCacheSchemaVersion).Int()
-	return quotaResultFromLua(result, err)
-}
-
 func cacheApplyUserQuotaDelta(userID int, delta int64) (cacheQuotaResult, error) {
 	result, err := common.RDB.Eval(context.Background(), userQuotaDeltaScript,
 		[]string{getUserCacheKey(userID)}, delta, userID, userCacheSchemaVersion).Int()
-	return quotaResultFromLua(result, err)
-}
-
-func cacheTryReserveTokenQuota(id int, key string, amount int64) (cacheQuotaResult, error) {
-	result, err := common.RDB.Eval(context.Background(), tokenQuotaReserveScript,
-		[]string{getTokenCacheKey(key)}, amount, id, common.GetTimestamp()).Int()
 	return quotaResultFromLua(result, err)
 }
 
@@ -103,138 +63,171 @@ func cacheApplyTokenQuotaDelta(id int, key string, delta int64) (cacheQuotaResul
 	return quotaResultFromLua(result, err)
 }
 
-// persistUserQuotaDelta 把已在缓存侧预扣成功的增量落库；批量模式下入队，
-// 直写模式下要求行存在（用户已删除时报错，交由调用方补偿缓存）。
-func persistUserQuotaDelta(id int, delta int) error {
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeUserQuota, id, delta)
+// QuotaAccount 统一描述同一次扣费涉及的资金来源和令牌。正差额扣款，负差额返还。
+type QuotaAccount struct {
+	UserID         int
+	SubscriptionID int
+	TokenID        int
+	TokenKey       string
+}
+
+var (
+	ErrWalletInsufficient      = errors.New("钱包额度不足")
+	ErrTokenInsufficient       = errors.New("令牌额度不足")
+	ErrSettlementCommitUnknown = errors.New("额度事务提交结果未知，请对账")
+)
+
+// 仅在提交后失效缓存。即使缓存失效失败，下一次预扣仍由数据库条件更新裁决。
+func (a QuotaAccount) transaction(apply func(*gorm.DB) error) error {
+	committing := false
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := apply(tx); err != nil {
+			return err
+		}
+		committing = true
 		return nil
+	})
+	if err != nil && !committing {
+		return err
 	}
-	result := DB.Model(&User{}).Where("id = ?", id).Update("quota", gorm.Expr("quota + ?", delta))
-	if result.Error != nil {
-		return result.Error
+	if common.RedisEnabled {
+		if a.SubscriptionID == 0 && a.UserID > 0 {
+			if cacheErr := invalidateUserCache(a.UserID); cacheErr != nil {
+				common.SysError(fmt.Sprintf("用户 %d 余额缓存失效失败", a.UserID))
+			}
+		}
+		if a.TokenID > 0 && a.TokenKey != "" {
+			if cacheErr := common.RedisDelKey(getTokenCacheKey(a.TokenKey)); cacheErr != nil {
+				common.SysError(fmt.Sprintf("令牌 %d 额度缓存失效失败", a.TokenID))
+			}
+		}
 	}
-	if result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrSettlementCommitUnknown, err)
 	}
 	return nil
 }
 
-func persistTokenQuotaDelta(id int, delta int) error {
-	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeTokenQuota, id, delta)
+func (a QuotaAccount) applyToken(tx *gorm.DB, delta int, reserve bool) error {
+	if a.TokenID == 0 || delta == 0 {
 		return nil
 	}
-	result := DB.Model(&Token{}).Where("id = ?", id).Updates(
-		map[string]any{
-			"remain_quota":  gorm.Expr("remain_quota + ?", delta),
-			"used_quota":    gorm.Expr("used_quota - ?", delta),
-			"accessed_time": common.GetTimestamp(),
-		},
-	)
+	q := tx.Model(&Token{}).Where("id = ?", a.TokenID)
+	if a.UserID > 0 {
+		q = q.Where("user_id = ?", a.UserID)
+	}
+	if reserve {
+		q = q.Where("(unlimited_quota = ? OR remain_quota >= ?)", true, delta)
+	}
+	result := q.Updates(map[string]any{
+		"remain_quota":  gorm.Expr("remain_quota - ?", delta),
+		"used_quota":    gorm.Expr("used_quota + ?", delta),
+		"accessed_time": common.GetTimestamp(),
+	})
 	if result.Error != nil {
 		return result.Error
 	}
-	if result.RowsAffected != 1 {
-		return gorm.ErrRecordNotFound
+	if result.RowsAffected == 1 {
+		return nil
 	}
-	return nil
-}
-
-func reserveUserQuotaDB(id int, quota int) (bool, error) {
-	result := DB.Model(&User{}).
-		Where("id = ? AND quota >= ?", id, quota).
-		Update("quota", gorm.Expr("quota - ?", quota))
-	return result.RowsAffected == 1, result.Error
-}
-
-func reserveTokenQuotaDB(id int, quota int) (bool, error) {
-	result := DB.Model(&Token{}).
-		Where("id = ? AND remain_quota >= ?", id, quota).
-		Updates(map[string]any{
-			"remain_quota":  gorm.Expr("remain_quota - ?", quota),
-			"used_quota":    gorm.Expr("used_quota + ?", quota),
-			"accessed_time": common.GetTimestamp(),
-		})
-	return result.RowsAffected == 1, result.Error
-}
-
-// TryReserveUserQuota atomically checks and deducts a user's wallet quota.
-// 缓存命中时以缓存余额为准（避免批量模式下过期的数据库余额放大并发超扣）；
-// Redis 异常或水合失败时降级为数据库条件更新，保证服务可用。
-func TryReserveUserQuota(id int, quota int) (bool, error) {
-	if quota < 0 {
-		return false, errors.New("quota 不能为负数！")
-	}
-	if quota == 0 {
-		return true, nil
-	}
-	if !common.RedisEnabled {
-		return reserveUserQuotaDB(id, quota)
-	}
-
-	result, err := cacheTryReserveUserQuota(id, int64(quota))
-	if err == nil && result == cacheQuotaMiss {
-		if _, hydrateErr := GetUserCache(id); hydrateErr == nil {
-			result, err = cacheTryReserveUserQuota(id, int64(quota))
+	if reserve {
+		var token Token
+		if err := tx.Select("id").First(&token, a.TokenID).Error; err != nil {
+			return err
 		}
+		return ErrTokenInsufficient
 	}
-	if err != nil || result == cacheQuotaMiss {
-		if err != nil {
-			common.SysLog("user quota cache reserve unavailable, falling back to database: " + err.Error())
+	return gorm.ErrRecordNotFound
+}
+
+func (a QuotaAccount) applyWallet(tx *gorm.DB, delta int, reserve bool) error {
+	if delta < 0 {
+		return increaseUserQuota(tx, a.UserID, -delta)
+	}
+	q := tx.Model(&User{}).Where("id = ?", a.UserID)
+	if reserve {
+		q = q.Where("quota >= ?", delta)
+	}
+	result := q.Update("quota", gorm.Expr("quota - ?", delta))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 1 {
+		return nil
+	}
+	var user User
+	if err := tx.Select("id").First(&user, a.UserID).Error; err != nil {
+		return err
+	}
+	return ErrWalletInsufficient
+}
+
+// Reserve 对初次钱包预扣和追加预留分别执行原有余额规则。订阅追加始终严格检查套餐上限。
+func (a QuotaAccount) Reserve(amount int, additional bool) error {
+	if amount < 0 || amount > common.MaxQuota {
+		return errors.New("预扣额度越界")
+	}
+	if amount == 0 {
+		return nil
+	}
+	return a.transaction(func(tx *gorm.DB) error {
+		if a.SubscriptionID > 0 {
+			if _, err := applySubscriptionDelta(tx, a.SubscriptionID, int64(amount), false); err != nil {
+				return err
+			}
+		} else if err := a.applyWallet(tx, amount, !additional); err != nil {
+			return err
 		}
-		return reserveUserQuotaDB(id, quota)
+		return a.applyToken(tx, amount, true)
+	})
+}
+
+// Settle 资金和令牌始终同事务写入。订阅超限只限制资金来源，令牌仍计入完整用量。
+func (a QuotaAccount) Settle(delta int) (int64, error) {
+	if delta == 0 {
+		return 0, nil
 	}
-	if result == cacheQuotaInsufficient {
+	if delta < -common.MaxWalletQuota || delta > common.MaxWalletQuota {
+		return 0, ErrWalletQuotaLimitExceeded
+	}
+	applied := int64(delta)
+	err := a.transaction(func(tx *gorm.DB) error {
+		if a.SubscriptionID > 0 {
+			var err error
+			applied, err = applySubscriptionDelta(tx, a.SubscriptionID, int64(delta), true)
+			if err != nil {
+				return err
+			}
+		} else if err := a.applyWallet(tx, delta, false); err != nil {
+			return err
+		}
+		return a.applyToken(tx, delta, false)
+	})
+	if err != nil {
+		return 0, err
+	}
+	if int64(delta) > applied {
+		common.SysLog(fmt.Sprintf("订阅 %d 结算时额度已用尽，未覆盖额度 %d", a.SubscriptionID, int64(delta)-applied))
+	}
+	return applied, nil
+}
+
+func TryReserveUserQuota(id, quota int) (bool, error) {
+	err := (QuotaAccount{UserID: id}).Reserve(quota, false)
+	if errors.Is(err, ErrWalletInsufficient) {
 		return false, nil
 	}
-	if err = persistUserQuotaDelta(id, -quota); err != nil {
-		compensated, compensateErr := cacheApplyUserQuotaDelta(id, int64(quota))
-		if compensateErr != nil || compensated != cacheQuotaOK {
-			common.SysError(fmt.Sprintf("failed to compensate reserved user quota: result=%d error=%v", compensated, compensateErr))
-		}
-		return false, err
-	}
-	return true, nil
+	return err == nil, err
 }
 
-// TryReserveTokenQuota atomically checks and deducts a token quota. Unlimited
-// tokens skip the balance check but still update remain/used accounting.
 func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, error) {
-	if quota < 0 {
-		return false, errors.New("quota 不能为负数！")
+	if quota < 0 || id <= 0 {
+		return false, errors.New("令牌预扣参数无效")
 	}
-	if quota == 0 {
-		return true, nil
-	}
-	if unlimited {
-		return true, DecreaseTokenQuota(id, key, quota)
-	}
-	if !common.RedisEnabled {
-		return reserveTokenQuotaDB(id, quota)
-	}
-
-	result, err := cacheTryReserveTokenQuota(id, key, int64(quota))
-	if err == nil && result == cacheQuotaMiss {
-		if _, hydrateErr := GetTokenByKey(key, true); hydrateErr == nil {
-			result, err = cacheTryReserveTokenQuota(id, key, int64(quota))
-		}
-	}
-	if err != nil || result == cacheQuotaMiss {
-		if err != nil {
-			common.SysLog("token quota cache reserve unavailable, falling back to database: " + err.Error())
-		}
-		return reserveTokenQuotaDB(id, quota)
-	}
-	if result == cacheQuotaInsufficient {
+	account := QuotaAccount{TokenID: id, TokenKey: key}
+	err := account.transaction(func(tx *gorm.DB) error { return account.applyToken(tx, quota, !unlimited) })
+	if errors.Is(err, ErrTokenInsufficient) {
 		return false, nil
 	}
-	if err = persistTokenQuotaDelta(id, -quota); err != nil {
-		compensated, compensateErr := cacheApplyTokenQuotaDelta(id, key, int64(quota))
-		if compensateErr != nil || compensated != cacheQuotaOK {
-			common.SysError(fmt.Sprintf("failed to compensate reserved token quota: result=%d error=%v", compensated, compensateErr))
-		}
-		return false, err
-	}
-	return true, nil
+	return err == nil, err
 }

@@ -466,7 +466,7 @@ func TestPrepareTieredBillingForSelectedGroupTopUpArrearsAllowsNegativeBalance(t
 	}
 	session := &BillingSession{
 		relayInfo:        relayInfo,
-		funding:          &WalletFunding{userId: userID, consumed: 50_000},
+		funding:          &WalletFunding{},
 		preConsumedQuota: 50_000,
 	}
 	relayInfo.Billing = session
@@ -501,7 +501,7 @@ func TestBillingSessionReserveWalletTopUpDecrementsBalance(t *testing.T) {
 	}
 	session := &BillingSession{
 		relayInfo:        relayInfo,
-		funding:          &WalletFunding{userId: userID, consumed: 50_000},
+		funding:          &WalletFunding{},
 		preConsumedQuota: 50_000,
 	}
 
