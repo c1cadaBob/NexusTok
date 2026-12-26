@@ -128,8 +128,7 @@ func GetLogsStat(c *gin.Context) {
 
 func GetLogsSelfStat(c *gin.Context) {
 	filter := logFilterFromQuery(c)
-	filter.Username = c.GetString("username")
-	stat, err := filter.SumUsedQuota()
+	stat, err := filter.SumUserUsedQuota(c.GetInt("id"))
 	if err != nil {
 		common.ApiError(c, err)
 		return

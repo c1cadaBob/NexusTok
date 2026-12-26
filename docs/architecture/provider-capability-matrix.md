@@ -424,3 +424,9 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 **变更前** 公开模型资料与价格预设用于手动同步。
 
 **变更后** 增加两个默认关闭的主节点任务，分别读取 llm-metadata 模型及厂商目录和 models.dev 价格。两者仅维护本站资料与定价。公开目录命中不能证明渠道支持模型、端点或流式调用。所有渠道的 Adaptor、Relay Format、请求协议及逐密钥模型探测方式保持原状。
+
+## 2026-12-26 模型广场与管理看板的分组范围
+
+**变更前** 共享模型只检查是否存在可用分组，广场性能汇总与管理看板共用全站数据。公开分组接口访问用户表。
+
+**变更后** GET `/api/pricing` 和 `/api/perf-metrics`（含 `/summary`）先禁止缓存，再按原导航权限取得登录分组，逐项筛选分组，保留价格中的 `all`。匿名 `/api/user/groups` 跳过用户查询。全站汇总单独使用 GET `/api/data/perf-metrics/summary?hours=24`，经 `DisableCache`、`AdminAuth` 后查询，管理看板使用独立缓存键。该接口不新增 Relay 能力。

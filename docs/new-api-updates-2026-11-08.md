@@ -85,7 +85,7 @@
 | 36 | 11-20 | [48f9df96](https://github.com/QuantumNous/new-api/commit/48f9df96ea7c68eae04a0f3687869f232f48929f) | 任务 | 修复私有渠道任务媒体下载 | 待核对 |
 | 37 | 11-20 | [a85f7e84](https://github.com/QuantumNous/new-api/commit/a85f7e844d79e705d63d8a3ae38e05624861995e) | 转发 | Gemini 4 按模型家族前缀匹配 | 待核对 |
 | 38 | 11-20 | [ac1330c5](https://github.com/QuantumNous/new-api/commit/ac1330c5c86c3dccd560068706321050de15ea16) | 选配 | 可灵 4.0 增加横竖 4 比 3 尺寸 | 独立评估 |
-| 39 | 11-20 | [8542c9d6](https://github.com/QuantumNous/new-api/commit/8542c9d6490b4330fe18160930f81ae7428bc777) | 渠道 | 模型广场只显示当前可用分组 | 待核对 |
+| 39 | 11-20 | [8542c9d6](https://github.com/QuantumNous/new-api/commit/8542c9d6490b4330fe18160930f81ae7428bc777) | 渠道 | 模型广场只显示当前可用分组 | 已修复 |
 | 40 | 11-22 | [185e1e51](https://github.com/QuantumNous/new-api/commit/185e1e51a0110b09098f466cebbdf4633cea2855) | 异构 | 升级 moego 并统一正则引擎 | 不适用 |
 | 41 | 11-22 | [1a395c76](https://github.com/QuantumNous/new-api/commit/1a395c76a9c4111fe83080297b9fd0dfe6600025) | 支付 | 易支付 RSA 回调校验商户编号 | 独立评估 |
 | 42 | 11-22 | [51a1ceea](https://github.com/QuantumNous/new-api/commit/51a1ceeaec14ede2130ade924dcc46a6316a49a5) | 转发 | 补全 DeepSeek 支持的端点元数据 | 待核对 |
@@ -96,7 +96,7 @@
 | 47 | 11-25 | [def76a60](https://github.com/QuantumNous/new-api/commit/def76a60d6453525c11cbb03cae3d279a826e6f0) | 插件 | 放宽插件响应与 JSON 克隆大小限制 | 独立评估 |
 | 48 | 11-25 | [c27abf36](https://github.com/QuantumNous/new-api/commit/c27abf36268001ebfcf4f478ba0f7bae1c19de22) | 选配 | 模型广场增加推荐与用量排序 | 独立评估 |
 | 49 | 11-26 | [81c1fd20](https://github.com/QuantumNous/new-api/commit/81c1fd20efade39a5d5692c8018dfef4cfb30e1d) | 异构 | 打开模型排序对话框时才读取选项 | 不适用 |
-| 50 | 11-27 | [fde819b0](https://github.com/QuantumNous/new-api/commit/fde819b05adfb057059f5efddf24b74fbdf97160) | 渠道 | 匿名访问分组接口跳过用户查询 | 待核对 |
+| 50 | 11-27 | [fde819b0](https://github.com/QuantumNous/new-api/commit/fde819b05adfb057059f5efddf24b74fbdf97160) | 渠道 | 匿名访问分组接口跳过用户查询 | 已修复 |
 | 51 | 11-27 | [00056f5d](https://github.com/QuantumNous/new-api/commit/00056f5db7cc672155eec76d22623c78a16ce6ef) | 账号 | 密码重置按存储地址精确匹配并一次性消费验证码 | 独立评估 |
 | 52 | 11-27 | [5f8525d8](https://github.com/QuantumNous/new-api/commit/5f8525d83ce2d0bd5ca339be9f22d792bf20160f) | 转发 | Claude 思考用量映射为推理令牌 | 待核对 |
 | 53 | 11-27 | [3333fc67](https://github.com/QuantumNous/new-api/commit/3333fc67661f35eed392e3e8cb2bc9fe7277c638) | 计费 | Gemini 缺少用量时内联音频按时长估算 | 待核对 |
@@ -150,7 +150,7 @@
 | 96 | 12-13 | [a99e6f9d](https://github.com/QuantumNous/new-api/commit/a99e6f9df903aeb56102285daf7f6843028a1c9f) | 界面 | 校正简繁中文和日语的图像词条 | 待核对 |
 | 97 | 12-13 | [eb34206a](https://github.com/QuantumNous/new-api/commit/eb34206a16231ab7ba2ad86c1f9390fd446b0ead) | 界面 | 保留价格同步分页并说明控制台选项 | 待核对 |
 | 98 | 12-13 | [d05ada25](https://github.com/QuantumNous/new-api/commit/d05ada256055c95403791fd32c3916fba6cfd6e8) | 选配 | 渠道可选择无输出失败免扣费 | 独立评估 |
-| 99 | 12-13 | [db1ea6e9](https://github.com/QuantumNous/new-api/commit/db1ea6e9681286687f7ae7956c616fdb4ccbb9d7) | 日志 | 本人用量、RPM 和 TPM 按用户 ID 统计 | 待核对 |
+| 99 | 12-13 | [db1ea6e9](https://github.com/QuantumNous/new-api/commit/db1ea6e9681286687f7ae7956c616fdb4ccbb9d7) | 日志 | 本人用量、RPM 和 TPM 按用户 ID 统计 | 已修复 |
 | 100 | 12-13 | [2802c7a9](https://github.com/QuantumNous/new-api/commit/2802c7a9e924d09c6fe3d2551d6ec6f6f8b45ba1) | 运维 | 对外错误与存储诊断隐藏网络细节 | 待核对 |
 | 101 | 12-13 | [f895c2e7](https://github.com/QuantumNous/new-api/commit/f895c2e77b98c7f59f2016d9a478a37183cdd03c) | 转发 | Claude 和 Bedrock 按实际送达输出判断重试与结算 | 待核对 |
 | 102 | 12-13 | [1e7d0932](https://github.com/QuantumNous/new-api/commit/1e7d0932f4406ec169a805eb2d8ca2f8201eb4ff) | 账号 | 统一账户邮件的发送条件和外部响应 | 独立评估 |

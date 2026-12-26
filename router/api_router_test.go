@@ -96,3 +96,12 @@ func TestAuthenticationRoutesUseIndependentRateLimitScopes(t *testing.T) {
 	assert.True(t, redisServer.Exists("rateLimit:v2:ip:CT:auth-refresh:192.0.2.80"))
 	assert.False(t, redisServer.Exists("rateLimit:v2:ip:CT:192.0.2.80"))
 }
+
+func TestDashboardPerfMetricsRejectsAnonymousRequests(t *testing.T) {
+	engine := gin.New()
+	SetApiRouter(engine)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/data/perf-metrics/summary", nil))
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Contains(t, rec.Header().Get("Cache-Control"), "no-store")
+}

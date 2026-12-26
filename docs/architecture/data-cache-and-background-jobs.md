@@ -646,3 +646,15 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 **变更前** 主库成本仅在分页读取时附加到日志。
 
 **变更后** 管理员日志统计同库用请求 ID 和渠道 ID 的子查询聚合。分库时从日志库（含 ClickHouse）流式读取去重后的匹配对，每 400 对在主库汇总。失败不影响用量、RPM 和 TPM。
+
+## 2026-12-26 本人用量按账号归属统计
+
+**变更前** 本人用量和速率按用户名过滤，改名会漏掉历史记录。
+
+**变更后** GET `/api/log/self/stat` 经 `UserAuth` 后由 `LogFilter.SumUserUsedQuota` 使用登录账号 ID，忽略外部用户名和用户 ID，拒绝无效身份。用量统计所选时段内的消费，RPM、TPM 统计最近 60 秒。管理员 `/api/log/stat` 仍支持用户名检索和上游成本。
+
+## 2026-12-26 模型广场与管理看板的分组范围
+
+**变更前** 共享模型只检查是否存在可用分组，广场性能汇总与管理看板共用全站数据。公开分组接口访问用户表。
+
+**变更后** GET `/api/pricing` 和 `/api/perf-metrics`（含 `/summary`）先禁止缓存，再按原导航权限取得登录分组，逐项筛选分组，保留价格中的 `all`。匿名 `/api/user/groups` 跳过用户查询。全站汇总单独使用 GET `/api/data/perf-metrics/summary?hours=24`，经 `DisableCache`、`AdminAuth` 后查询，管理看板使用独立缓存键。该接口不新增 Relay 能力。

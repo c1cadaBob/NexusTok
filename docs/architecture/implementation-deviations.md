@@ -470,3 +470,15 @@ NewAPI 使用 `/dashboard`，已存在管理路径时不重复拼接。前端仅
 **变更前** 模型编辑提示没有自动同步，管理端也没有周期配置。表达式文档沿用旧名称 `ModelBillingMode` 和 `ModelBillingExpr`。
 
 **变更后** 已实现两个可独立启用的主节点任务，模型编辑提示及系统设置已同步，表达式文档改用实际选项名。资料和价格的目录覆盖范围独立。缺少匹配时保留原值，任务成功可包含跳过项。自动价格按配置版本保护人工改价，相同值的人工输入无法从配置版本中识别。验证入口为 `TestModelAutoSyncDatabaseMatrix` 和 `model-auto-sync-section.test.tsx`。
+
+## 2026-12-26 本人用量按账号归属统计
+
+**变更前** 本人用量和速率按用户名过滤，改名会漏掉历史记录。
+
+**变更后** GET `/api/log/self/stat` 经 `UserAuth` 后由 `LogFilter.SumUserUsedQuota` 使用登录账号 ID，忽略外部用户名和用户 ID，拒绝无效身份。用量统计所选时段内的消费，RPM、TPM 统计最近 60 秒。管理员 `/api/log/stat` 仍支持用户名检索和上游成本。
+
+## 2026-12-26 模型广场与管理看板的分组范围
+
+**变更前** 共享模型只检查是否存在可用分组，广场性能汇总与管理看板共用全站数据。公开分组接口访问用户表。
+
+**变更后** GET `/api/pricing` 和 `/api/perf-metrics`（含 `/summary`）先禁止缓存，再按原导航权限取得登录分组，逐项筛选分组，保留价格中的 `all`。匿名 `/api/user/groups` 跳过用户查询。全站汇总单独使用 GET `/api/data/perf-metrics/summary?hours=24`，经 `DisableCache`、`AdminAuth` 后查询，管理看板使用独立缓存键。该接口不新增 Relay 能力。

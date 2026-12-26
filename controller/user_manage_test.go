@@ -347,11 +347,11 @@ func TestAdminUpstreamCostStats(t *testing.T) {
 		t.Cleanup(func() { _ = conn.Close() })
 	}
 	now := time.Now().Unix()
-	log := model.Log{Type: model.LogTypeConsume, CreatedAt: now, RequestId: "one", ChannelId: 9, Username: "tester", ModelName: "model-1", Quota: 90}
+	log := model.Log{UserId: 17, PromptTokens: 4, CompletionTokens: 3, Type: model.LogTypeConsume, CreatedAt: now, RequestId: "one", ChannelId: 9, Username: "tester", ModelName: "model-1", Quota: 90}
 	for _, entry := range []model.Log{
 		log,
 		{Type: model.LogTypeError, CreatedAt: now, RequestId: "one", ChannelId: 9, Username: "tester", ModelName: "model-1"},
-		{Type: model.LogTypeConsume, CreatedAt: now, RequestId: "two", ChannelId: 9, Username: "tester", ModelName: "model-2", UpstreamRequestId: "remote", Quota: 10},
+		{UserId: 17, PromptTokens: 5, Type: model.LogTypeConsume, CreatedAt: now, RequestId: "two", ChannelId: 9, Username: "tester", ModelName: "model-2", UpstreamRequestId: "remote", Quota: 10},
 		{Type: model.LogTypeConsume, CreatedAt: now, RequestId: "wrong-channel", ChannelId: 7, Username: "tester"},
 		{Type: model.LogTypeConsume, CreatedAt: now, RequestId: "zero", ChannelId: 9, Username: "tester"},
 		{Type: model.LogTypeTopup, CreatedAt: now, RequestId: "topup", ChannelId: 9, Username: "tester"},
@@ -382,13 +382,25 @@ func TestAdminUpstreamCostStats(t *testing.T) {
 		GetLogsStat(c)
 		assert.Contains(t, rec.Body.String(), `"upstream_cost":`+tc.cost, tc.query)
 	}
+	require.NoError(t, model.LOG_DB.Create(&model.Log{
+		UserId: 18, Username: "renamed", CreatedAt: now, Type: model.LogTypeConsume, Quota: 77, PromptTokens: 16,
+	}).Error)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
-	c.Set("username", "tester")
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/log/self/stat?username=other", nil)
+	c.Set("id", 17)
+	c.Set("username", "renamed")
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/log/self/stat?username=renamed&user_id=18", nil)
 	GetLogsSelfStat(c)
-	assert.Contains(t, rec.Body.String(), `"quota":100`)
+	var response struct {
+		Data model.Stat `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+	assert.Equal(t, model.Stat{Quota: 100, Rpm: 2, Tpm: 12}, response.Data)
 	assert.NotContains(t, rec.Body.String(), "upstream_cost")
+	for _, id := range []int{0, -1} {
+		_, err := (model.LogFilter{}).SumUserUsedQuota(id)
+		require.Error(t, err)
+	}
 }
 
 func TestManageUserQuotaRecordsTopupAndAudit(t *testing.T) {

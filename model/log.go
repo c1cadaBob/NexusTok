@@ -462,6 +462,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 }
 
 type LogFilter struct {
+	userID                              int
 	Type                                int
 	StartTimestamp, EndTimestamp        int64
 	ModelName, Username, TokenName      string
@@ -471,6 +472,9 @@ type LogFilter struct {
 
 func (f LogFilter) query() (*gorm.DB, error) {
 	tx := LOG_DB.Model(&Log{})
+	if f.userID > 0 {
+		tx = tx.Where("user_id = ?", f.userID)
+	}
 	if f.Type != LogTypeUnknown {
 		tx = tx.Where("type = ?", f.Type)
 	}
@@ -624,6 +628,16 @@ type Stat struct {
 	Quota int `json:"quota"`
 	Rpm   int `json:"rpm"`
 	Tpm   int `json:"tpm"`
+}
+
+// SumUserUsedQuota 将查询限定到登录账号，改名后也能统计原有消费记录。
+func (f LogFilter) SumUserUsedQuota(userID int) (Stat, error) {
+	if userID <= 0 {
+		return Stat{}, errors.New("无效的用户 ID")
+	}
+	f.userID = userID
+	f.Username = ""
+	return f.SumUsedQuota()
 }
 
 func (f LogFilter) SumUsedQuota() (stat Stat, err error) {
