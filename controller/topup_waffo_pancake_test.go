@@ -2,10 +2,6 @@ package controller
 
 import (
 	"context"
-	"github.com/c1cadaBob/NexusTok/service"
-	"github.com/gin-gonic/gin"
-	"github.com/stretchr/testify/assert"
-	"gorm.io/gorm"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -13,9 +9,13 @@ import (
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/model"
+	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/c1cadaBob/NexusTok/setting"
 	"github.com/c1cadaBob/NexusTok/setting/operation_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestFormatWaffoPancakeAmount_UsesDisplayPriceString(t *testing.T) {

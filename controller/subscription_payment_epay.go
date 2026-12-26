@@ -2,9 +2,9 @@ package controller
 
 import (
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/Calcium-Ion/go-epay/epay"
@@ -14,6 +14,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
+	"github.com/shopspring/decimal"
 )
 
 type SubscriptionEpayPayRequest struct {
@@ -41,7 +42,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		common.ApiErrorMsg(c, "套餐未启用")
 		return
 	}
-	if plan.PriceAmount < 0.01 {
+	if !(plan.PriceAmount >= 0.01) || math.IsInf(plan.PriceAmount, 0) {
 		common.ApiErrorMsg(c, "套餐金额过低")
 		return
 	}
@@ -84,10 +85,11 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		return
 	}
 
+	amount := decimal.NewFromFloat(plan.PriceAmount).Round(2)
 	order := &model.SubscriptionOrder{
 		UserId:          userId,
 		PlanId:          plan.Id,
-		Money:           plan.PriceAmount,
+		Money:           amount.InexactFloat64(),
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
 		PaymentProvider: model.PaymentProviderEpay,
@@ -102,7 +104,7 @@ func SubscriptionRequestEpay(c *gin.Context) {
 		Type:           req.PaymentMethod,
 		ServiceTradeNo: tradeNo,
 		Name:           fmt.Sprintf("SUB:%s", plan.Title),
-		Money:          strconv.FormatFloat(plan.PriceAmount, 'f', 2, 64),
+		Money:          amount.StringFixed(2),
 		Device:         epay.PC,
 		NotifyUrl:      notifyUrl,
 		ReturnUrl:      returnUrl,
@@ -160,7 +162,7 @@ func SubscriptionEpayNotify(c *gin.Context) {
 	LockOrder(verifyInfo.ServiceTradeNo)
 	defer UnlockOrder(verifyInfo.ServiceTradeNo)
 
-	if err := model.CompleteSubscriptionOrder(verifyInfo.ServiceTradeNo, common.GetJsonString(verifyInfo), model.PaymentProviderEpay, verifyInfo.Type); err != nil {
+	if err := completeEpaySubscription(verifyInfo); err != nil {
 		_, _ = c.Writer.Write([]byte("fail"))
 		return
 	}
@@ -209,7 +211,7 @@ func SubscriptionEpayReturn(c *gin.Context) {
 	if verifyInfo.TradeStatus == epay.StatusTradeSuccess {
 		LockOrder(verifyInfo.ServiceTradeNo)
 		defer UnlockOrder(verifyInfo.ServiceTradeNo)
-		if err := model.CompleteSubscriptionOrder(verifyInfo.ServiceTradeNo, common.GetJsonString(verifyInfo), model.PaymentProviderEpay, verifyInfo.Type); err != nil {
+		if err := completeEpaySubscription(verifyInfo); err != nil {
 			c.Redirect(http.StatusFound, paymentReturnPath("/wallet?pay=fail"))
 			return
 		}
@@ -217,4 +219,18 @@ func SubscriptionEpayReturn(c *gin.Context) {
 		return
 	}
 	c.Redirect(http.StatusFound, paymentReturnPath("/wallet?pay=pending"))
+}
+
+func completeEpaySubscription(payment *epay.VerifyRes) error {
+	order, err := model.FindSubscriptionOrderByTradeNo(payment.ServiceTradeNo)
+	if err != nil {
+		return err
+	}
+	if order == nil {
+		return model.ErrSubscriptionOrderNotFound
+	}
+	if !paymentAmountMatches(payment.Money, order.Money, 2) {
+		return fmt.Errorf("易支付订阅金额不匹配")
+	}
+	return model.CompleteSubscriptionOrder(payment.ServiceTradeNo, common.GetJsonString(payment), model.PaymentProviderEpay, payment.Type)
 }

@@ -332,9 +332,8 @@ func TestPlatformSiteUsageCostIsOnlyAddedToAdminLogs(t *testing.T) {
 	assert.NotContains(t, tokenRecorder.Body.String(), "upstream_cost")
 }
 
-func TestAdminUpstreamCostStats(t *testing.T) {
-	db := setupManageUserTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.PlatformSiteUsageCost{}))
+func setupOptionalClickHouseLogs(t *testing.T) {
+	t.Helper()
 	if dsn := os.Getenv("TEST_CLICKHOUSE_DSN"); dsn != "" && os.Getenv("TEST_MANAGE_USER_CLICKHOUSE") == "1" {
 		_, isolated := newAuditTestDatabase(t, "clickhouse", dsn)
 		previousMaster := common.IsMasterNode
@@ -346,6 +345,12 @@ func TestAdminUpstreamCostStats(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = conn.Close() })
 	}
+}
+
+func TestAdminUpstreamCostStats(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.PlatformSiteUsageCost{}))
+	setupOptionalClickHouseLogs(t)
 	now := time.Now().Unix()
 	log := model.Log{UserId: 17, PromptTokens: 4, CompletionTokens: 3, Type: model.LogTypeConsume, CreatedAt: now, RequestId: "one", ChannelId: 9, Username: "tester", ModelName: "model-1", Quota: 90}
 	for _, entry := range []model.Log{

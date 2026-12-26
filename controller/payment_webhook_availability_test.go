@@ -5,9 +5,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sync"
 	"testing"
 
+	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/model"
 	"github.com/c1cadaBob/NexusTok/setting"
@@ -16,6 +18,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/stripe/stripe-go/v81/webhook"
+	"github.com/waffo-com/waffo-go/config"
+	"github.com/waffo-com/waffo-go/core"
 	"gorm.io/gorm"
 )
 
@@ -182,6 +186,7 @@ func TestEpayWebhookEnabledRequiresTopUpAndWebhookConfig(t *testing.T) {
 func setupPaymentOrders(t *testing.T) (*gorm.DB, model.User) {
 	t.Helper()
 	db := setupManageUserTestDB(t)
+	setupOptionalClickHouseLogs(t)
 	require.NoError(t, db.AutoMigrate(&model.TopUp{}, &model.SubscriptionPlan{}, &model.SubscriptionOrder{}, &model.UserSubscription{}))
 	old := common.QuotaPerUnit
 	common.QuotaPerUnit = 500000
@@ -353,4 +358,116 @@ func TestStripePaidWebhookRetries(t *testing.T) {
 		require.Equal(t, 200, deliver(tc.id, tc.event, "unpaid", 200, true))
 		assert.Equal(t, tc.want, model.GetSubscriptionOrderByTradeNo(sub.TradeNo).Status)
 	}
+}
+
+func TestEpayOrderAmount(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	db, user := setupPaymentOrders(t)
+	addr, id, key, methods := operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey, operation_setting.PayMethods
+	t.Cleanup(func() {
+		operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey, operation_setting.PayMethods = addr, id, key, methods
+	})
+	operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey = "https://pay.example.com", "local", "fixture"
+	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
+	order := model.TopUp{UserId: user.Id, TradeNo: "epay", PaymentProvider: model.PaymentProviderEpay, Status: common.TopUpStatusPending, Money: 9.90, CreditQuota: new(501)}
+	require.NoError(t, order.Insert())
+	for _, tc := range []struct {
+		paid, response string
+		balance        int
+	}{
+		{"9.89", "fail", 3}, {"", "fail", 3}, {"9.90", "success", 504}, {"9.9", "success", 504},
+	} {
+		params := epay.GenerateParams(map[string]string{"out_trade_no": order.TradeNo, "money": tc.paid, "trade_status": epay.StatusTradeSuccess, "type": "alipay"}, operation_setting.EpayKey)
+		query := url.Values{}
+		for k, v := range params {
+			query.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/user/epay/notify?"+query.Encode(), nil)
+		EpayNotify(c)
+		assert.Equal(t, tc.response, rec.Body.String())
+		require.NoError(t, db.First(&user, user.Id).Error)
+		assert.Equal(t, tc.balance, user.Quota)
+	}
+	sub := model.SubscriptionOrder{UserId: user.Id, TradeNo: "epay_sub", PaymentProvider: model.PaymentProviderEpay, Money: 9.99, Status: common.TopUpStatusPending}
+	require.NoError(t, sub.Insert())
+	require.ErrorContains(t, completeEpaySubscription(&epay.VerifyRes{ServiceTradeNo: sub.TradeNo, Money: "9.90"}), "金额不匹配")
+	assert.Equal(t, common.TopUpStatusPending, model.GetSubscriptionOrderByTradeNo(sub.TradeNo).Status)
+}
+
+func TestCreemCheckoutProduct(t *testing.T) {
+	confirmPaymentComplianceForTest(t)
+	db, user := setupPaymentOrders(t)
+	key, secret, products := setting.CreemApiKey, setting.CreemWebhookSecret, setting.CreemProducts
+	t.Cleanup(func() { setting.CreemApiKey, setting.CreemWebhookSecret, setting.CreemProducts = key, secret, products })
+	setting.CreemApiKey, setting.CreemWebhookSecret, setting.CreemProducts = "local", "fixture", `[{"productId":"prod"}]`
+	order := model.TopUp{UserId: user.Id, TradeNo: "ref_creem", PaymentProvider: model.PaymentProviderCreem, Status: common.TopUpStatusPending, Money: 9.99, CreditQuota: new(501), CheckoutCurrency: new("USD"), CheckoutProduct: new("prod")}
+	require.NoError(t, order.Insert())
+	event := CreemWebhookEvent{EventType: "checkout.completed"}
+	event.Object.RequestId = order.TradeNo
+	event.Object.Order.Status = "paid"
+	event.Object.Order.Type = "onetime"
+	event.Object.Order.Product = "prod"
+	event.Object.Order.Currency = "USD"
+	event.Object.Order.AmountPaid = 899
+	event.Object.Customer.Name = "测试买家"
+	deliver := func(product, currency string, price int) int {
+		event.Object.Product.Id, event.Object.Product.Currency, event.Object.Product.Price = product, currency, price
+		body, err := common.Marshal(event)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/creem/webhook", bytes.NewReader(body))
+		c.Request.Header.Set(CreemSignatureHeader, generateCreemSignature(string(body), setting.CreemWebhookSecret))
+		CreemWebhook(c)
+		return rec.Code
+	}
+	assert.Equal(t, 400, deliver("other", "USD", 999))
+	assert.Equal(t, 400, deliver("prod", "EUR", 999))
+	assert.Equal(t, 400, deliver("prod", "USD", 899))
+	assert.Equal(t, common.TopUpStatusPending, model.GetTopUpByTradeNo(order.TradeNo).Status)
+	for range 2 {
+		require.Equal(t, 200, deliver("prod", "USD", 999))
+	}
+	plan := model.SubscriptionPlan{Title: "测试套餐", DurationUnit: "day", DurationValue: 1, Enabled: true, TotalAmount: 10}
+	require.NoError(t, db.Create(&plan).Error)
+	sub := model.SubscriptionOrder{UserId: user.Id, PlanId: plan.Id, TradeNo: "sub_ref_creem", PaymentProvider: model.PaymentProviderCreem, Status: common.TopUpStatusPending, ProviderPayload: `{"product_id":"prod"}`}
+	require.NoError(t, sub.Insert())
+	event.Object.RequestId = sub.TradeNo
+	assert.Equal(t, 400, deliver("other", "USD", 999))
+	for range 2 {
+		require.Equal(t, 200, deliver("prod", "USD", 999))
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 504, user.Quota)
+	var count int64
+	require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ?", user.Id).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+	assert.NotContains(t, model.GetSubscriptionOrderByTradeNo(sub.TradeNo).ProviderPayload, event.Object.Customer.Name)
+}
+
+func TestWaffoOrderNotifications(t *testing.T) {
+	db, user := setupPaymentOrders(t)
+	order := model.TopUp{UserId: user.Id, TradeNo: "waffo", PaymentProvider: model.PaymentProviderWaffo, Money: 123, CheckoutCurrency: new("JPY"), CreditQuota: new(501), Status: common.TopUpStatusPending}
+	require.NoError(t, order.Insert())
+	wh := core.NewWebhookHandler(&config.WaffoConfig{})
+	for _, tc := range []struct{ status, currency, amount, want, response string }{
+		{core.OrderStatusPayInProgress, "JPY", "123", "pending", "success"},
+		{core.OrderStatusAuthorizationRequired, "JPY", "123", "pending", "success"},
+		{core.OrderStatusPaySuccess, "USD", "123", "pending", "failed"},
+		{core.OrderStatusPaySuccess, "JPY", "123.01", "pending", "failed"},
+		{core.OrderStatusPaySuccess, "JPY", "123", "success", "success"},
+		{core.OrderStatusPaySuccess, "JPY", "123", "success", "success"},
+		{core.OrderStatusOrderClose, "JPY", "123", "success", "success"},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/waffo/webhook", nil)
+		handleWaffoPayment(c, wh, &core.PaymentNotificationResult{MerchantOrderID: order.TradeNo, OrderStatus: tc.status, OrderCurrency: tc.currency, OrderAmount: tc.amount})
+		assert.JSONEq(t, `{"message":"`+tc.response+`"}`, rec.Body.String())
+		assert.Equal(t, tc.want, model.GetTopUpByTradeNo(order.TradeNo).Status)
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 504, user.Quota)
 }
