@@ -686,9 +686,12 @@ func UpdateAllChannelsBalance(c *gin.Context) {
 	return
 }
 
-func AutomaticallyUpdateChannels(frequency int) {
+func AutomaticallyUpdateChannels(interval time.Duration) {
+	if interval <= 0 {
+		return
+	}
 	for {
-		time.Sleep(time.Duration(frequency) * time.Minute)
+		time.Sleep(interval)
 		common.SysLog("updating all channels")
 		_ = updateAllChannelsBalance()
 		common.SysLog("channels update done")

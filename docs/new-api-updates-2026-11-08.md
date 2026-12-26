@@ -44,7 +44,7 @@
 | 5 | 11-11 | [be5e3153](https://github.com/QuantumNous/new-api/commit/be5e3153d9734ac0a24220d0694fc3fad2f208d3) | 界面 | 切换渠道时清空模型重定向的同步状态 | 不适用（本站无该批量重定向面板和同步引用） |
 | 6 | 11-12 | [a9932d1f](https://github.com/QuantumNous/new-api/commit/a9932d1f98276d93ff4f61e04cddfbd04de01467) | 界面 | 风险确认框在输入法组合结束和失焦时同步文字 | 已修复 |
 | 7 | 11-12 | [f3d8b737](https://github.com/QuantumNous/new-api/commit/f3d8b737b64842df0365c2a6696c276fbc409193) | 部分 | 按需读取请求体、独立透传重试读游标，切换 JSON 和正则运行库 | 部分修复（独立发送及重试读游标，保留原解析器） |
-| 8 | 11-12 | [7b857f5a](https://github.com/QuantumNous/new-api/commit/7b857f5a1e91a1109189d06f1fc1abca50d53f96) | 部分 | 引入提供商及请求插件、市场、跨节点刷新、任务清理、余额后台更新和图像计费改造 | 独立评估 |
+| 8 | 11-12 | [7b857f5a](https://github.com/QuantumNous/new-api/commit/7b857f5a1e91a1109189d06f1fc1abca50d53f96) | 部分 | 引入提供商及请求插件、市场、跨节点刷新、任务清理、余额后台更新和图像计费改造 | 部分修复（仅渠道余额刷新间隔，未替换任务架构、增加自动清理或迁移插件市场） |
 | 9 | 11-12 | [f2aa9123](https://github.com/QuantumNous/new-api/commit/f2aa91232ed3e5878a614762ace6736a2b74257f) | 插件 | Vertex AI 插件升级至 1.3.1 并使用部署地区 | 独立评估 |
 
 ### v1.0.0-rc.51（6 项）

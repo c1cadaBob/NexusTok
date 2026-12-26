@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -45,6 +46,24 @@ var buildFS embed.FS
 
 //go:embed web/dist/index.html
 var indexPage []byte
+
+// 未配置或非正数时关闭定时刷新，先校验分钟数再转换，避免溢出后无间隔轮询。
+func channelBalanceInterval(raw string) (time.Duration, error) {
+	if raw == "" {
+		return 0, nil
+	}
+	minutes, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil {
+		return 0, err
+	}
+	if minutes <= 0 {
+		return 0, nil
+	}
+	if minutes > math.MaxInt64/int64(time.Minute) {
+		return 0, errors.New("刷新间隔超出支持范围")
+	}
+	return time.Duration(minutes) * time.Minute, nil
+}
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "system-update-helper" {
@@ -123,12 +142,12 @@ func main() {
 	// 数据看板
 	go model.UpdateQuotaData()
 
-	if os.Getenv("CHANNEL_UPDATE_FREQUENCY") != "" {
-		frequency, err := strconv.Atoi(os.Getenv("CHANNEL_UPDATE_FREQUENCY"))
-		if err != nil {
-			common.FatalLog("failed to parse CHANNEL_UPDATE_FREQUENCY: " + err.Error())
-		}
-		go controller.AutomaticallyUpdateChannels(frequency)
+	balanceInterval, err := channelBalanceInterval(os.Getenv("CHANNEL_UPDATE_FREQUENCY"))
+	if err != nil {
+		common.FatalLog("解析 CHANNEL_UPDATE_FREQUENCY 失败 " + err.Error())
+	}
+	if balanceInterval > 0 {
+		go controller.AutomaticallyUpdateChannels(balanceInterval)
 	}
 
 	// Codex credential auto-refresh check every 10 minutes, refresh when expires within 1 day
