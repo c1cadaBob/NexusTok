@@ -1,11 +1,13 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -81,6 +83,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 					testAtomicSettlement(t, db)
 				})
 			}
+			t.Run("停机写回与并发预扣", func(t *testing.T) { testUsageShutdown(t, db) })
 			runFixedPriceAccountingCases(t, db)
 			t.Run("音频按次计价", func(t *testing.T) { testAudioPerRequestSettlement(t, db, false) })
 			t.Run("实时语音按次计价", func(t *testing.T) { testAudioPerRequestSettlement(t, db, true) })
@@ -1578,4 +1581,68 @@ func testAtomicSettlement(t *testing.T, db *gorm.DB) {
 	require.NotNil(t, reminder)
 	assert.Equal(t, 80, reminder.Balance)
 	require.NoError(t, reminder.Release())
+}
+
+func testUsageShutdown(t *testing.T, db *gorm.DB) {
+	require.NoError(t, db.AutoMigrate(&model.QuotaData{}))
+	user := model.User{Username: "usage_exit", Quota: 100}
+	require.NoError(t, db.Create(&user).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&user).Error) })
+	token := model.Token{UserId: user.Id, Key: "usage-exit", RemainQuota: 100}
+	require.NoError(t, db.Create(&token).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&token).Error) })
+	channel := model.Channel{Name: "usage-exit"}
+	require.NoError(t, db.Create(&channel).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Delete(&channel).Error) })
+	old, oldExport := common.BatchUpdateEnabled, common.DataExportEnabled
+	common.BatchUpdateEnabled = true
+	common.DataExportEnabled = false
+	t.Cleanup(func() { common.BatchUpdateEnabled = old; common.DataExportEnabled = oldExport })
+	account := model.QuotaAccount{UserID: user.Id, TokenID: token.Id, TokenKey: token.Key}
+	pool, err := db.DB()
+	require.NoError(t, err)
+	if db.Dialector.Name() != "sqlite" {
+		pool.SetMaxOpenConns(2)
+		defer pool.SetMaxOpenConns(1)
+	}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() { <-start; results <- account.Reserve(70, false) })
+	}
+	close(start)
+	wg.Wait()
+	outcomes := []error{<-results, <-results}
+	assert.ElementsMatch(t, []error{nil, model.ErrWalletInsufficient}, outcomes)
+	assert.Equal(t, 30, getUserQuota(t, user.Id))
+	assert.Equal(t, 30, getTokenRemainQuota(t, token.Id))
+	var failed bool
+	const hook = "test:usage_failure"
+	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(hook, func(tx *gorm.DB) {
+		if tx.Statement.Table == "users" && !failed {
+			failed = true
+			tx.AddError(errors.New("模拟用户统计写入失败"))
+		}
+	}))
+	stop := model.StartUsageWriters()
+	model.UpdateUserUsedQuotaAndRequestCount(user.Id, 70)
+	model.UpdateChannelUsedQuota(channel.Id, 70)
+	data := model.QuotaDataLogParams{UserID: user.Id, ChannelID: channel.Id, CreatedAt: 4000, Username: user.Username, ModelName: "test", Quota: 70}
+	model.LogQuotaData(data)
+	require.NoError(t, stop(context.Background()))
+	require.NoError(t, db.Callback().Update().Remove(hook))
+	require.True(t, failed)
+	used, count := getUserUsageAccounting(t, user.Id)
+	assert.Equal(t, 70, used)
+	assert.Equal(t, 1, count)
+	assert.EqualValues(t, 70, getChannelUsedQuota(t, channel.Id))
+	stop = model.StartUsageWriters()
+	model.LogQuotaData(data)
+	require.NoError(t, stop(context.Background()))
+	var row model.QuotaData
+	require.NoError(t, db.Where("user_id = ? AND username = ?", user.Id, user.Username).First(&row).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Delete(&row).Error) })
+	assert.Equal(t, 140, row.Quota)
+	assert.Equal(t, 2, row.Count)
 }

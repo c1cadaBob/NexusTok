@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -21,4 +24,19 @@ func TestChannelBalanceInterval(t *testing.T) {
 		_, err := channelBalanceInterval(raw)
 		require.Error(t, err)
 	}
+}
+
+func TestShutdownWaitsForAccountingAndRejectsNewRequests(t *testing.T) {
+	entered, finish := make(chan struct{}), make(chan struct{})
+	d := &httpAccountingDrain{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { close(entered); <-finish })}
+	go d.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/", nil))
+	<-entered
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, d.Drain(ctx), context.Canceled)
+	recorder := httptest.NewRecorder()
+	d.ServeHTTP(recorder, httptest.NewRequest("GET", "/", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, recorder.Code)
+	close(finish)
+	require.NoError(t, d.Drain(context.Background()))
 }

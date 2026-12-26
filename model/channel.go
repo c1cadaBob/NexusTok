@@ -1096,17 +1096,20 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 
 func UpdateChannelUsedQuota(id int, quota int) {
 	if common.BatchUpdateEnabled {
-		addNewRecord(BatchUpdateTypeChannelUsedQuota, id, quota)
+		addUsage(usageRow{id: id, channel: true}, usageDelta{used: quota})
 		return
 	}
-	updateChannelUsedQuota(id, quota)
+	if err := updateChannelUsedQuota(DB, id, quota); err != nil {
+		common.SysError("更新渠道用量失败 " + err.Error())
+	}
 }
 
-func updateChannelUsedQuota(id int, quota int) {
-	err := DB.Model(&Channel{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error
-	if err != nil {
-		common.SysLog(fmt.Sprintf("failed to update channel used quota: channel_id=%d, delta_quota=%d, error=%v", id, quota, err))
+func updateChannelUsedQuota(db *gorm.DB, id, quota int) error {
+	result := db.Model(&Channel{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota))
+	if result.Error == nil && result.RowsAffected == 0 && quota != 0 {
+		return gorm.ErrRecordNotFound
 	}
+	return result.Error
 }
 
 func DeleteChannelByStatus(status int64) (int64, error) {

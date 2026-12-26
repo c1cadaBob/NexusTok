@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"testing"
 
 	"github.com/c1cadaBob/NexusTok/common"
@@ -175,7 +176,7 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 		TokenUsed: 10,
 	})
 
-	SaveQuotaDataCache()
+	require.NoError(t, saveQuotaDataCache(context.Background()))
 
 	var rows []QuotaData
 	require.NoError(t, DB.Order("quota DESC").Find(&rows).Error)
@@ -190,4 +191,16 @@ func TestLogQuotaDataSplitsRowsByUseGroupTokenChannelAndNode(t *testing.T) {
 	require.Equal(t, 60, rows[0].TokenUsed)
 	require.Equal(t, "default", rows[1].UseGroup)
 	require.Equal(t, 25, rows[1].Quota)
+}
+
+func TestCancelledDashboardFlushKeepsPendingRows(t *testing.T) {
+	truncateTables(t)
+	LogQuotaData(QuotaDataLogParams{UserID: 5, Quota: 16, CreatedAt: 7200})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.ErrorIs(t, saveQuotaDataCache(ctx), context.Canceled)
+	require.NoError(t, saveQuotaDataCache(context.Background()))
+	var row QuotaData
+	require.NoError(t, DB.First(&row, "user_id = ?", 5).Error)
+	require.Equal(t, 16, row.Quota)
 }

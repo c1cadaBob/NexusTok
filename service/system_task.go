@@ -105,6 +105,8 @@ type LogCleanupResult struct {
 
 var (
 	systemTaskRunnerOnce sync.Once
+	systemTaskStop       = make(chan struct{})
+	systemTaskWorkers    sync.WaitGroup
 	// systemTaskWakeup signals the runner to check for runnable tasks
 	// immediately instead of waiting for the idle poll. Buffered so a signal
 	// raised while the runner is busy is not lost and is handled on the next loop.
@@ -127,7 +129,9 @@ func StartSystemTaskRunner() {
 		}
 
 		runnerID := fmt.Sprintf("%s-%s", common.NodeName, common.GetRandomString(8))
+		systemTaskWorkers.Add(1)
 		gopool.Go(func() {
+			defer systemTaskWorkers.Done()
 			logger.LogInfo(context.Background(), fmt.Sprintf("system task runner started: runner=%s idle_interval=%s", runnerID, systemTaskRunnerIdleInterval))
 
 			ticker := time.NewTicker(systemTaskRunnerIdleInterval)
@@ -156,6 +160,8 @@ func StartSystemTaskRunner() {
 			runPass()
 			for {
 				select {
+				case <-systemTaskStop:
+					return
 				case <-ticker.C:
 				case <-systemTaskWakeup:
 				}
@@ -280,7 +286,9 @@ func runSystemTaskClaimPass(runnerID string) {
 		}
 		dispatchHandler := handler
 		dispatchTask := claimedTask
+		systemTaskWorkers.Add(1)
 		gopool.Go(func() {
+			defer systemTaskWorkers.Done()
 			runWithLeaseHeartbeat(dispatchTask, runnerID, func(ctx context.Context) {
 				dispatchHandler.Run(ctx, dispatchTask, runnerID)
 			})
@@ -553,4 +561,12 @@ func logSystemTaskLockError(ctx context.Context, task *model.SystemTask, err err
 		return
 	}
 	logger.LogWarn(ctx, fmt.Sprintf("system task %s update failed: %v", task.TaskID, err))
+}
+
+// StopSystemTaskRunner 停止领取新任务并等待本节点仍在结算的处理器。
+func StopSystemTaskRunner() <-chan struct{} {
+	close(systemTaskStop)
+	done := make(chan struct{})
+	go func() { systemTaskWorkers.Wait(); close(done) }()
+	return done
 }

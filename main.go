@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -139,8 +141,8 @@ func main() {
 	// 周期性重载授权策略，保证多节点/多 master 部署下权限变更能传播到每个实例
 	go authz.StartPolicySync(common.SyncFrequency)
 
-	// 数据看板
-	go model.UpdateQuotaData()
+	common.BatchUpdateEnabled = os.Getenv("BATCH_UPDATE_ENABLED") == "true"
+	stopWriters := model.StartUsageWriters()
 
 	balanceInterval, err := channelBalanceInterval(os.Getenv("CHANNEL_UPDATE_FREQUENCY"))
 	if err != nil {
@@ -178,12 +180,6 @@ func main() {
 	// switch are enforced inside the runner and each handler's Enabled().
 	controller.RegisterScheduledSystemTasks()
 	service.StartSystemTaskRunner()
-
-	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
-		common.BatchUpdateEnabled = true
-		common.SysLog("batch update enabled with interval " + strconv.Itoa(common.BatchUpdateInterval) + "s")
-		model.InitBatchUpdater()
-	}
 
 	if os.Getenv("ENABLE_PPROF") == "true" {
 		gopool.Go(func() {
@@ -232,9 +228,13 @@ func main() {
 		port = strconv.Itoa(*common.Port)
 	}
 
+	handlers := &httpAccountingDrain{handler: server}
 	srv := &http.Server{
 		Addr:    ":" + port,
-		Handler: server,
+		Handler: handlers,
+		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
+			return context.WithValue(ctx, httpConnectionContextKey{}, conn)
+		},
 	}
 
 	go func() {
@@ -256,12 +256,25 @@ func main() {
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	tasksDone := service.StopSystemTaskRunner()
 	if err := srv.Shutdown(ctx); err != nil {
 		common.SysError(fmt.Sprintf("server forced to shutdown: %v", err))
+		_ = srv.Close()
 	}
-	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
-	if common.DataExportEnabled {
-		model.SaveQuotaDataCache()
+	drain, cancelDrain := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancelDrain()
+	if err := handlers.Drain(drain); err != nil {
+		common.SysError("请求结算未全部结束 " + err.Error())
+	}
+	select {
+	case <-tasksDone:
+	case <-drain.Done():
+		common.SysError("后台任务未全部结束")
+	}
+	persist, cancelPersist := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelPersist()
+	if err := stopWriters(persist); err != nil {
+		common.SysError("退出时统计写回未完成 " + err.Error())
 	}
 	common.SysLog("server exited")
 }
@@ -432,3 +445,57 @@ func InitResources() error {
 }
 
 // 热更新测试注释
+
+type httpConnectionContextKey struct{}
+
+// HTTP 关闭后仍需等待请求结算，并主动关闭已经升级的连接。
+type httpAccountingDrain struct {
+	handler  http.Handler
+	mu       sync.RWMutex
+	active   sync.WaitGroup
+	upgraded sync.Map
+	done     chan struct{}
+}
+
+func (d *httpAccountingDrain) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// 先停止接收，再等待已有请求。
+	d.mu.RLock()
+	if d.done != nil {
+		d.mu.RUnlock()
+		http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
+		return
+	}
+	d.active.Add(1)
+	defer d.active.Done()
+	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		if conn, ok := r.Context().Value(httpConnectionContextKey{}).(net.Conn); ok {
+			d.upgraded.Store(conn, struct{}{})
+			defer d.upgraded.Delete(conn)
+		}
+	}
+	d.mu.RUnlock()
+	d.handler.ServeHTTP(w, r)
+}
+
+func (d *httpAccountingDrain) Drain(ctx context.Context) error {
+	d.mu.Lock()
+	if d.done == nil {
+		d.done = make(chan struct{})
+		go func() {
+			d.upgraded.Range(func(key, _ any) bool {
+				_ = key.(net.Conn).Close()
+				return true
+			})
+			d.active.Wait()
+			close(d.done)
+		}()
+	}
+	done := d.done
+	d.mu.Unlock()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
