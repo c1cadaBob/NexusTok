@@ -70,7 +70,7 @@
 | 21 | 11-15 | [1c63cc8c](https://github.com/QuantumNous/new-api/commit/1c63cc8c903630cf16611515d81b9785134daf19) | 转发 | 请求自身导致的错误不应停用渠道 | 待核对 |
 | 22 | 11-16 | [f36c460f](https://github.com/QuantumNous/new-api/commit/f36c460f0e86bb814c88642daf3e4764a3886a8a) | 维护 | 维护者模板豁免规则 | 维护 |
 | 23 | 11-16 | [ab85ae75](https://github.com/QuantumNous/new-api/commit/ab85ae75d9e8b720daa85b2768c058361ae1459c) | 界面 | 特殊分组倍率规则默认折叠 | 待核对 |
-| 24 | 11-16 | [ce8fc49e](https://github.com/QuantumNous/new-api/commit/ce8fc49e4b1a874aa917dce4f1a8416c52ec8ec0) | 渠道 | 批量打标签在同一事务读取新渠道数据 | 待核对 |
+| 24 | 11-16 | [ce8fc49e](https://github.com/QuantumNous/new-api/commit/ce8fc49e4b1a874aa917dce4f1a8416c52ec8ec0) | 渠道 | 批量打标签在同一事务读取新渠道数据 | 已修复 |
 | 25 | 11-17 | [bb30732b](https://github.com/QuantumNous/new-api/commit/bb30732b839781aac57c4b084226d134c9d2d04b) | 界面 | 统一缓存计费类别和时长文案 | 待核对 |
 | 26 | 11-17 | [e8c6a5d9](https://github.com/QuantumNous/new-api/commit/e8c6a5d953afe874345f7b6031f6b3cf1f4d7ed3) | 转发 | Gemini 文本块按原文拼接 | 待核对 |
 | 27 | 11-17 | [669d7749](https://github.com/QuantumNous/new-api/commit/669d774976369e986f03b6e24fff1042f6f94832) | 转发 | Gemini 4 按模型映射思考等级 | 待核对 |
@@ -173,7 +173,7 @@
 | 114 | 12-22 | [caedc72f](https://github.com/QuantumNous/new-api/commit/caedc72f93b9e2f1fd711b211d8c9215d8ad519d) | 计费 | 订阅额度退款与预扣记录同事务提交 | 待核对 |
 | 115 | 12-22 | [0fb8bc03](https://github.com/QuantumNous/new-api/commit/0fb8bc0336a1b4cf98d40c590344d311e7daffd1) | 异构 | Linux amd64 无 AVX 构建兼容性修复 | 不适用 |
 | 116 | 12-22 | [ecb04dee](https://github.com/QuantumNous/new-api/commit/ecb04deef2f03522ab460b5032e616d54710f916) | 计费 | 直接写库时资金与令牌差额共同结算 | 待核对 |
-| 117 | 12-22 | [e1f6cc41](https://github.com/QuantumNous/new-api/commit/e1f6cc414f2c70d138d646f9028116e491ada1d9) | 渠道 | 重建渠道缓存时补齐缺失分组映射 | 待核对 |
+| 117 | 12-22 | [e1f6cc41](https://github.com/QuantumNous/new-api/commit/e1f6cc414f2c70d138d646f9028116e491ada1d9) | 渠道 | 重建渠道缓存时补齐缺失分组映射 | 已修复 |
 | 118 | 12-22 | [7ff301fb](https://github.com/QuantumNous/new-api/commit/7ff301fbe98042020ad0b8b62dee51c45b5eed38) | 账号 | 绑定与登录共用一次性验证码逻辑 | 独立评估 |
 | 119 | 12-22 | [81ccb574](https://github.com/QuantumNous/new-api/commit/81ccb574d0a4b2f2402e8a901564a855d1328d0d) | 计费 | Gemini 原生按最终生成的图像数量结算 | 待核对 |
 | 120 | 12-22 | [69b6fd00](https://github.com/QuantumNous/new-api/commit/69b6fd004ef6e0c797f743c9f1bd46fd31763fa1) | 渠道 | 按管理权限返回渠道配置并隐藏短密钥 | 待核对 |

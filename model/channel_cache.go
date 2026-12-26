@@ -3,7 +3,6 @@ package model
 import (
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 
@@ -31,8 +30,15 @@ func InitChannelCache() {
 	newChannelId2channel := make(map[int]*Channel)
 	newChannel2advancedCustomConfig := make(map[int]*kitdto.AdvancedCustomConfig)
 	var channels []*Channel
-	DB.Find(&channels)
-	activePlatformChannels, _ := getActivePlatformSiteChannels("")
+	if err := DB.Find(&channels).Error; err != nil {
+		common.SysError("渠道加载失败，保留原有路由缓存")
+		return
+	}
+	activePlatformChannels, err := getActivePlatformSiteChannels("")
+	if err != nil {
+		common.SysError("平台渠道加载失败，保留原有路由缓存")
+		return
+	}
 	activePlatformIDs := make(map[int]struct{}, len(activePlatformChannels))
 	for _, channel := range activePlatformChannels {
 		activePlatformIDs[channel.Id] = struct{}{}
@@ -45,32 +51,7 @@ func InitChannelCache() {
 			}
 		}
 	}
-	var abilities []*Ability
-	DB.Find(&abilities)
-	groups := make(map[string]bool)
-	for _, ability := range abilities {
-		groups[ability.Group] = true
-	}
-	for _, channel := range channels {
-		if channel.Status != common.ChannelStatusEnabled {
-			continue
-		}
-		if channel.UpstreamKind == UpstreamKindPlatformSite {
-			if _, ok := activePlatformIDs[channel.Id]; !ok {
-				continue
-			}
-		}
-		for group := range strings.SplitSeq(channel.Group, ",") {
-			group = strings.TrimSpace(group)
-			if group != "" {
-				groups[group] = true
-			}
-		}
-	}
 	newGroup2model2channels := make(map[string]map[string][]int)
-	for group := range groups {
-		newGroup2model2channels[group] = make(map[string][]int)
-	}
 	for _, channel := range channels {
 		if channel.Status != common.ChannelStatusEnabled {
 			continue // skip disabled channels
@@ -80,16 +61,15 @@ func InitChannelCache() {
 				continue
 			}
 		}
-		groups := strings.SplitSeq(channel.Group, ",")
-		for group := range groups {
-			models := channel.GetModels()
-			if channel.UpstreamKind == UpstreamKindPlatformSite {
-				models = platformSiteRoutingModels(channel)
+		models := channel.GetModels()
+		if channel.UpstreamKind == UpstreamKindPlatformSite {
+			models = platformSiteRoutingModels(channel)
+		}
+		for _, group := range channel.GetGroups() {
+			if newGroup2model2channels[group] == nil {
+				newGroup2model2channels[group] = make(map[string][]int)
 			}
 			for _, model := range models {
-				if _, ok := newGroup2model2channels[group][model]; !ok {
-					newGroup2model2channels[group][model] = make([]int, 0)
-				}
 				newGroup2model2channels[group][model] = append(newGroup2model2channels[group][model], channel.Id)
 			}
 		}

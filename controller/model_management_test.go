@@ -1316,3 +1316,43 @@ func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelTagAndCacheDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("未配置 " + dialect.env)
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			channel := model.Channel{Name: "测试渠道", Models: "matrix-model", Group: " group-a, ,group-b,group-a ", Tag: common.GetPointer("旧标签")}
+			require.NoError(t, db.Create(&channel).Error)
+			require.NoError(t, model.BatchSetChannelTag([]int{channel.Id}, common.GetPointer("新标签")))
+			var abilities []model.Ability
+			require.NoError(t, db.Where("channel_id = ?", channel.Id).Find(&abilities).Error)
+			require.Len(t, abilities, 2)
+			for _, ability := range abilities {
+				require.NotNil(t, ability.Tag)
+				assert.Equal(t, "新标签", *ability.Tag)
+			}
+			assert.True(t, model.IsChannelEnabledForGroupModel("group-a", "matrix-model", channel.Id))
+			require.NoError(t, db.Where("channel_id = ?", channel.Id).Delete(&model.Ability{}).Error)
+			common.MemoryCacheEnabled = true
+			t.Cleanup(func() {
+				assert.NoError(t, db.Delete(&channel).Error)
+				model.InitChannelCache()
+			})
+			model.InitChannelCache()
+			assert.True(t, model.IsChannelEnabledForGroupModel("group-a", "matrix-model", channel.Id))
+			assert.True(t, model.IsChannelEnabledForGroupModel("group-b", "matrix-model", channel.Id))
+			assert.False(t, model.IsChannelEnabledForGroupModel(" ", "matrix-model", channel.Id))
+			require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:channel_read_failure", func(tx *gorm.DB) {
+				if tx.Statement.Table == "channels" {
+					tx.AddError(errors.New("模拟渠道读取失败"))
+				}
+			}))
+			model.InitChannelCache()
+			require.NoError(t, db.Callback().Query().Remove("test:channel_read_failure"))
+			assert.True(t, model.IsChannelEnabledForGroupModel("group-a", "matrix-model", channel.Id))
+		})
+	}
+}
