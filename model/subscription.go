@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -1351,11 +1352,8 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 				return err
 			}
 			usedBefore := sub.AmountUsed
-			if sub.AmountTotal > 0 {
-				remain := sub.AmountTotal - usedBefore
-				if remain < amount {
-					continue
-				}
+			if usedBefore < 0 || amount > math.MaxInt64-usedBefore || (sub.AmountTotal > 0 && amount > sub.AmountTotal-usedBefore) {
+				continue
 			}
 			record := &SubscriptionPreConsumeRecord{
 				RequestId:          requestId,
@@ -1412,12 +1410,11 @@ func RefundSubscriptionPreConsume(requestId string) error {
 		if record.Status == "refunded" {
 			return nil
 		}
-		if record.PreConsumed <= 0 {
-			record.Status = "refunded"
-			return tx.Save(&record).Error
-		}
-		if err := PostConsumeUserSubscriptionDelta(record.UserSubscriptionId, -record.PreConsumed); err != nil {
-			return err
+		// 额度返还与幂等标记必须一起提交，避免写入标记失败后再次退款。
+		if record.PreConsumed > 0 {
+			if _, err := applySubscriptionDelta(tx, record.UserSubscriptionId, -record.PreConsumed, false); err != nil {
+				return err
+			}
 		}
 		record.Status = "refunded"
 		return tx.Save(&record).Error
@@ -1506,26 +1503,61 @@ func GetSubscriptionPlanInfoByUserSubscriptionId(userSubscriptionId int) (*Subsc
 	return info, nil
 }
 
-// Update subscription used amount by delta (positive consume more, negative refund).
+// PostConsumeUserSubscriptionDelta 用于预留和撤销，追加预留不能超过剩余额度。
 func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error {
 	if userSubscriptionId <= 0 {
-		return errors.New("invalid userSubscriptionId")
+		return errors.New("无效的订阅编号")
 	}
 	if delta == 0 {
 		return nil
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
-		var sub UserSubscription
-		if err := lockForUpdate(tx).
-			Where("id = ?", userSubscriptionId).
-			First(&sub).Error; err != nil {
-			return err
-		}
-		newUsed := max(sub.AmountUsed+delta, 0)
-		if sub.AmountTotal > 0 && newUsed > sub.AmountTotal {
-			return fmt.Errorf("subscription used exceeds total, used=%d total=%d", newUsed, sub.AmountTotal)
-		}
-		sub.AmountUsed = newUsed
-		return tx.Save(&sub).Error
+		_, err := applySubscriptionDelta(tx, userSubscriptionId, delta, false)
+		return err
 	})
+}
+
+// SettleUserSubscriptionDelta 在已交付后扣至套餐上限，返回实际入账差额。
+func SettleUserSubscriptionDelta(userSubscriptionId int, delta int64) (int64, error) {
+	var applied int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		applied, err = applySubscriptionDelta(tx, userSubscriptionId, delta, true)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	if delta > 0 && applied < delta {
+		common.SysLog(fmt.Sprintf("订阅 %d 结算时额度已用尽，未覆盖额度 %d", userSubscriptionId, delta-applied))
+	}
+	return applied, nil
+}
+
+func applySubscriptionDelta(tx *gorm.DB, id int, delta int64, settle bool) (int64, error) {
+	if id <= 0 {
+		return 0, errors.New("无效的订阅编号")
+	}
+	var sub UserSubscription
+	if err := lockForUpdate(tx).Where("id = ?", id).First(&sub).Error; err != nil {
+		return 0, err
+	}
+	if sub.AmountUsed < 0 {
+		return 0, errors.New("订阅已用额度异常")
+	}
+	limit := int64(math.MaxInt64)
+	if sub.AmountTotal > 0 {
+		limit = sub.AmountTotal
+	}
+	remaining := max(limit-sub.AmountUsed, 0)
+	if delta > remaining && !settle {
+		return 0, fmt.Errorf("subscription used exceeds total, used=%d total=%d", sub.AmountUsed, limit)
+	}
+	// 先限制差额，再相加，避免极大用量回绕或退款后变成负值。
+	applied := min(max(delta, -sub.AmountUsed), remaining)
+	if applied == 0 {
+		return 0, nil
+	}
+	sub.AmountUsed += applied
+	return applied, tx.Save(&sub).Error
 }

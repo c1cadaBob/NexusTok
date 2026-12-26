@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http/httptest"
@@ -73,6 +74,45 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Logf("database: %s", version)
 			runFixedPriceAccountingCases(t, db)
+			t.Run("订阅补扣和幂等退款", func(t *testing.T) {
+				require.NoError(t, db.AutoMigrate(&model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}))
+				sub := model.UserSubscription{AmountTotal: 100, AmountUsed: 90, Status: "active"}
+				require.NoError(t, db.Create(&sub).Error)
+				t.Cleanup(func() { assert.NoError(t, db.Delete(&sub).Error) })
+				record := model.SubscriptionPreConsumeRecord{UserSubscriptionId: sub.Id, RequestId: common.GetUUID(), PreConsumed: 20, Status: "consumed"}
+				require.NoError(t, db.Create(&record).Error)
+				t.Cleanup(func() { assert.NoError(t, db.Delete(&record).Error) })
+
+				require.Error(t, model.PostConsumeUserSubscriptionDelta(sub.Id, math.MaxInt64))
+				assert.EqualValues(t, 90, getSubscriptionUsed(t, sub.Id))
+				info := &relaycommon.RelayInfo{IsPlayground: true}
+				session := &BillingSession{relayInfo: info, funding: &SubscriptionFunding{subscriptionId: sub.Id}, preConsumedQuota: 20}
+				require.NoError(t, session.Settle(60))
+				require.NoError(t, session.Settle(60))
+				assert.EqualValues(t, 10, info.SubscriptionPostDelta)
+				assert.EqualValues(t, 100, getSubscriptionUsed(t, sub.Id))
+
+				failure := errors.New("写入退款标记失败")
+				const callback = "test:refund_marker"
+				require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+					if tx.Statement.Table == "subscription_pre_consume_records" {
+						tx.AddError(failure)
+					}
+				}))
+				err := model.RefundSubscriptionPreConsume(record.RequestId)
+				require.NoError(t, db.Callback().Update().Remove(callback))
+				require.ErrorIs(t, err, failure)
+				assert.EqualValues(t, 100, getSubscriptionUsed(t, sub.Id))
+				require.NoError(t, model.RefundSubscriptionPreConsume(record.RequestId))
+				require.NoError(t, model.RefundSubscriptionPreConsume(record.RequestId))
+				assert.EqualValues(t, 80, getSubscriptionUsed(t, sub.Id))
+				require.NoError(t, db.First(&record, record.Id).Error)
+				assert.Equal(t, "refunded", record.Status)
+				applied, err := model.SettleUserSubscriptionDelta(sub.Id, math.MinInt64)
+				require.NoError(t, err)
+				assert.EqualValues(t, -80, applied)
+				assert.Zero(t, getSubscriptionUsed(t, sub.Id))
+			})
 		})
 	}
 }
