@@ -43,7 +43,7 @@ Refresh 采用轮换策略。客户端通过内存保存的 SID 和 `X-Auth-Sess
 
 ## 4. Access Token、API Token 和用户状态
 
-Relay API 进入 `middleware.TokenAuth` 后解析 API Token/PAT，确认 Token 存在、状态可用、所属用户状态可用，并把用户、Token、分组和模型限制写入请求上下文。随后 `ModelRequestRateLimit`、`Distribute` 和计费使用这些上下文。
+Relay API 进入 `middleware.TokenAuth` 后解析 API Token，确认 Token 存在、状态可用、所属用户状态可用，并把用户、Token、分组和模型限制写入请求上下文。随后 `ModelRequestRateLimit`、`Distribute` 和计费使用这些上下文。
 
 Token 可以携带：
 
@@ -510,3 +510,9 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 **变更前** 易支付、Creem 或 Waffo 的处理日志可能记录签名、原始载荷、客户邮箱或结账链接。Creem 订阅保留完整事件。
 
 **变更后** 在原有匿名回调入口按支付网关验签，再按订单校验付款。上述处理器不再主动打印完整请求参数、签名、付款链接或原始响应体。Creem 即使在测试环境也要求配置回调密钥，新订阅在待付款时记录商品编号，完成后仅保留事件、订单和商品编号、币种与已付金额。既有历史记录不改写。反向代理和访问日志需单独管理。此次未修改模型调用日志、鉴权中间件、渠道优先级或密钥调度。
+
+## 2026-12-26 已删除账号的 API 令牌（已实现）
+
+变更前，普通和只读 API 在令牌仍存在、所属用户已删除时都返回 500。
+
+变更后，middleware/auth.go 的 TokenAuth 和 TokenAuthReadOnly 在用户缓存回源确认记录不存在时返回 401，响应与各自的无效令牌一致。禁用账号仍返回 403，存储故障仍返回 500。沿用删除后的鉴权版本发布、会话撤销和缓存失效机制。

@@ -239,3 +239,9 @@ Proof 同时绑定用户、登录会话、用户鉴权版本、会话版本和 s
 ### 本次认证安全核对
 
 本次变更按 OWASP [ASVS `5.0.0` V7 Session Management](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x16-V7-Session-Management.md) 的 `V7.1.2`（并发 Session 限制）、`V7.2.4`（认证及重新认证时生成新 Session Token 并终止当前 Token）和 `V7.4.1`（终止后的 Session 不得继续使用），以及 [Authentication Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html) 和 [Session Management Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html) 核对。已验证 HttpOnly、SameSite、Secure 跟随配置、认证后 SID/Refresh Secret 轮换、Refresh Secret 不落地、失败/过期/跨用户回退、旧 SID deny tombstone 和一次性 AuthFlow 的事务回滚。此记录不代表 NexusTok 已完成 OWASP 全量合规认证，其他认证能力仍需按适用条款分别验证。
+
+## 2026-12-26 已删除账号的 API 令牌（已实现）
+
+变更前，普通和只读 API 在令牌仍存在、所属用户已删除时都返回 500。
+
+变更后，middleware/auth.go 的 TokenAuth 和 TokenAuthReadOnly 在用户缓存回源确认记录不存在时返回 401，响应与各自的无效令牌一致。禁用账号仍返回 403，存储故障仍返回 500。沿用删除后的鉴权版本发布、会话撤销和缓存失效机制。

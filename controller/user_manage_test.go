@@ -813,3 +813,48 @@ func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {
 		})
 	}
 }
+
+func TestTokenOwnerStatus(t *testing.T) {
+	for _, cached := range []bool{false, true} {
+		t.Run(fmt.Sprintf("缓存=%t", cached), func(t *testing.T) {
+			db := setupManageUserTestDB(t)
+			require.NoError(t, db.AutoMigrate(&model.Token{}))
+			if cached {
+				server := miniredis.RunT(t)
+				previous := common.RDB
+				common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+				common.RedisEnabled = true
+				t.Cleanup(func() { _ = common.RDB.Close(); common.RDB = previous })
+			}
+			user := model.User{Username: "token-owner", Status: common.UserStatusEnabled, AuthVersion: 1}
+			require.NoError(t, db.Create(&user).Error)
+			token := model.Token{UserId: user.Id, Key: "testowner", Status: common.TokenStatusEnabled, UnlimitedQuota: true, ExpiredTime: -1}
+			require.NoError(t, db.Create(&token).Error)
+			router := gin.New()
+			router.GET("/relay", middleware.TokenAuth())
+			router.GET("/usage", middleware.TokenAuthReadOnly())
+			check := func(want int) {
+				t.Helper()
+				for _, path := range []string{"/relay", "/usage"} {
+					response := auditRequest(router, http.MethodGet, path, token.Key)
+					assert.Equal(t, want, response.Code, path)
+					if want == http.StatusUnauthorized {
+						invalid := auditRequest(router, http.MethodGet, path, "missing")
+						assert.JSONEq(t, invalid.Body.String(), response.Body.String())
+					}
+				}
+			}
+			check(http.StatusOK)
+			user.Status = common.UserStatusDisabled
+			require.NoError(t, user.Update(false))
+			check(http.StatusForbidden)
+			user.Status = common.UserStatusEnabled
+			require.NoError(t, user.Update(false))
+			check(http.StatusOK)
+			require.NoError(t, user.Delete())
+			check(http.StatusUnauthorized)
+			require.NoError(t, db.Migrator().DropTable(&model.User{}))
+			check(http.StatusInternalServerError)
+		})
+	}
+}
