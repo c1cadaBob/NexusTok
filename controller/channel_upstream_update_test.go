@@ -1205,3 +1205,28 @@ func TestDetectAllChannelUpstreamModelUpdatesRejectsExistingActiveTask(t *testin
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "已有模型更新任务正在运行或等待中")
 }
+
+func TestVolcEngineFetchModels(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v3/models", r.URL.Path)
+		assert.Equal(t, http.MethodGet, r.Method)
+		w.Header().Set("Content-Type", "application/json")
+		_, err := w.Write([]byte(`{"data":[{"id":" doubao-test "},{"id":"doubao-test"}]}`))
+		assert.NoError(t, err)
+	}))
+	t.Cleanup(server.Close)
+	base := server.URL
+	channel := &model.Channel{Type: constant.ChannelTypeVolcEngine, BaseURL: &base, Key: "fixture"}
+	ids, err := fetchChannelUpstreamModelIDs(channel)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"doubao-test"}, ids)
+	body, err := common.Marshal(map[string]any{"type": channel.Type, "base_url": base, "key": channel.Key})
+	require.NoError(t, err)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	FetchModels(c)
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.JSONEq(t, `{"success":true,"message":"","data":["doubao-test"]}`, w.Body.String())
+}

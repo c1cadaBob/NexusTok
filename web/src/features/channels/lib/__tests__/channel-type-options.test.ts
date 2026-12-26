@@ -23,6 +23,11 @@ import {
   CHANNEL_TYPE_TASK_PLUGIN,
   channelTypeOptionsForTaskPluginBind,
 } from '../../constants'
+import {
+  CHANNEL_FORM_DEFAULT_VALUES,
+  transformFormDataToCreatePayload,
+  transformFormDataToUpdatePayload,
+} from '../channel-form'
 
 describe('channel type options for task plugin bind', () => {
   test('hides the task plugin type when the caller cannot bind', () => {
@@ -41,4 +46,21 @@ describe('channel type options for task plugin bind', () => {
       options.some((option) => option.value === CHANNEL_TYPE_TASK_PLUGIN)
     ).toBe(true)
   })
+})
+
+test('火山方舟新建与编辑均保留上游模型检查设置', () => {
+  const values = {
+    ...CHANNEL_FORM_DEFAULT_VALUES,
+    type: 45,
+    upstream_model_update_check_enabled: true,
+    upstream_model_update_auto_sync_enabled: true,
+  }
+  const created = transformFormDataToCreatePayload(values)
+  const edited = transformFormDataToUpdatePayload(values, 42)
+  for (const channel of [created.channel, edited]) {
+    expect(JSON.parse(channel.settings ?? '{}')).toMatchObject({
+      upstream_model_update_check_enabled: true,
+      upstream_model_update_auto_sync_enabled: true,
+    })
+  }
 })
