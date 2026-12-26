@@ -203,7 +203,7 @@
 | 144 | 12-24 | [bd43861a](https://github.com/QuantumNous/new-api/commit/bd43861af9771240c5a09d288f9306a276a152d5) | 选配 | 新增 OpenCode 渠道 | 独立评估 |
 | 145 | 12-24 | [d59561fd](https://github.com/QuantumNous/new-api/commit/d59561fd6c62ca09f014fd2ac44639be5fe28762) | 计费 | 结合上游用量与输出结果结算失败请求 | 待核对 |
 | 146 | 12-25 | [cf85b18b](https://github.com/QuantumNous/new-api/commit/cf85b18b46a8a1316c51649bc331fa8ec76d8700) | 运维 | 限制看板关闭等待时间并取消未完成写入 | 待核对 |
-| 147 | 12-25 | [370cdc90](https://github.com/QuantumNous/new-api/commit/370cdc90939cbd6b2e4d30fd525c33a4abb0cba5) | 转发 | OpenAI 转 Claude 流只发一次 message_start | 待核对 |
+| 147 | 12-25 | [370cdc90](https://github.com/QuantumNous/new-api/commit/370cdc90939cbd6b2e4d30fd525c33a4abb0cba5) | 转发 | OpenAI 转 Claude 流只发一次 message_start | 已修复 |
 | 148 | 12-25 | [26f9a1c8](https://github.com/QuantumNous/new-api/commit/26f9a1c801bee66defd49d7085f7bb24003088f1) | 异构 | 升级 moejs 和 moego 到新预览版 | 不适用 |
 | 149 | 12-25 | [4ad62ad8](https://github.com/QuantumNous/new-api/commit/4ad62ad84f00b8cefd7634b31d5367b698616291) | 转发 | 修复 Chat 转 Messages 流事件和历史工具调用 | 待核对 |
 | 150 | 12-25 | [faad5a13](https://github.com/QuantumNous/new-api/commit/faad5a136a8d7a7dbc425486b8252326f62d52d2) | 转发 | Responses 流正确传播上游错误 | 待核对 |
