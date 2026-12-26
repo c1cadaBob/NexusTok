@@ -35,12 +35,19 @@ func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.
 		defer info.TargetWs.Close()
 	}
 
-	usage, newAPIError := adaptor.DoResponse(c, nil, info)
+	result, newAPIError := adaptor.DoResponse(c, nil, info)
+	usage, _ := result.(*dto.RealtimeUsage)
 	if newAPIError != nil {
-		// reset status code 重置状态码
+		if usage != nil && usage.TotalTokens > 0 {
+			info.PartialRealtimeUsage = usage
+		}
+		types.ErrOptionWithSkipRetry()(newAPIError)
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return newAPIError
 	}
-	service.PostWssConsumeQuota(c, info, info.UpstreamModelName, usage.(*dto.RealtimeUsage), "")
+	if usage == nil {
+		return types.NewError(fmt.Errorf("缺少实时语音用量"), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
+	}
+	service.PostWssConsumeQuota(c, info, info.UpstreamModelName, usage, "")
 	return nil
 }

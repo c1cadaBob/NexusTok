@@ -169,7 +169,7 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 		"status":     status,
 		"end_reason": string(ss.EndReason),
 	}
-	if relayInfo.PartialStreamUsage != nil {
+	if relayInfo.HasPartialStreamUsage() {
 		streamInfo["partial_output"] = true
 		other.SetAdmin("stream_interrupted", true)
 		other.SetPublic("stream_status", streamInfo)

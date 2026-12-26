@@ -128,7 +128,9 @@ func (s *BillingSession) Reserve(targetQuota int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if s.settling || s.refunded || s.commitUnknown || s.trusted || targetQuota <= s.preConsumedQuota {
+	// 实时语音连接可能持续多轮，逐轮校验可用余额，不沿用普通请求的追加欠费规则。
+	realtime := s.relayInfo.RelayFormat == types.RelayFormatOpenAIRealtime
+	if s.settling || s.refunded || s.commitUnknown || (s.trusted && !realtime) || targetQuota <= s.preConsumedQuota {
 		return nil
 	}
 
@@ -137,14 +139,14 @@ func (s *BillingSession) Reserve(targetQuota int) error {
 		return nil
 	}
 
-	if err := quotaAccount(s.relayInfo).Reserve(delta, true); err != nil {
+	if err := quotaAccount(s.relayInfo).Reserve(delta, !realtime); err != nil {
 		if errors.Is(err, model.ErrSettlementCommitUnknown) {
 			s.commitUnknown = true
 		}
 		if errors.Is(err, model.ErrTokenInsufficient) {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodePreConsumeTokenQuotaFailed, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
-		if strings.Contains(err.Error(), "subscription used exceeds total") {
+		if errors.Is(err, model.ErrWalletInsufficient) || strings.Contains(err.Error(), "subscription used exceeds total") {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
 		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())

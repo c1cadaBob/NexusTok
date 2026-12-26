@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"math"
@@ -67,7 +68,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			model.DB, model.LOG_DB = db, db
 			common.SetDatabaseTypes(dialect.name, dialect.name)
 			t.Cleanup(func() { model.DB, model.LOG_DB = oldDB, oldLogDB; common.SetDatabaseTypes(oldMainType, oldLogType) })
-			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Log{}))
+			require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.Channel{}, &model.Log{}, &model.PlatformSiteAccount{}))
 			versionQuery := "select version()"
 			if dialect.name == common.DatabaseTypeSQLite {
 				versionQuery = "select sqlite_version()"
@@ -86,6 +87,7 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			t.Run("停机写回与并发预扣", func(t *testing.T) { testUsageShutdown(t, db) })
 			runFixedPriceAccountingCases(t, db)
 			t.Run("音频按次计价", func(t *testing.T) { testAudioPerRequestSettlement(t, db, false) })
+			t.Run("实时语音多轮预留和提交回执丢失", func(t *testing.T) { testRealtimeAccounting(t, db) })
 			t.Run("实时语音按次计价", func(t *testing.T) { testAudioPerRequestSettlement(t, db, true) })
 			t.Run("订阅补扣和幂等退款", func(t *testing.T) {
 				require.NoError(t, db.AutoMigrate(&model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}))
@@ -158,6 +160,8 @@ func testAudioPerRequestSettlement(t *testing.T, db *gorm.DB, realtime bool) {
 	if realtime {
 		usage := &dto.RealtimeUsage{OutputTokens: 17, TotalTokens: 17}
 		usage.OutputTokenDetails.AudioTokens = 17
+		require.NoError(t, PreWssConsumeQuota(ctx, info, usage))
+		assert.Equal(t, initial-charge, getUserQuota(t, user.Id))
 		PostWssConsumeQuota(ctx, info, info.OriginModelName, usage, "")
 	} else {
 		usage := &dto.Usage{CompletionTokens: 17, TotalTokens: 17}
@@ -1645,4 +1649,87 @@ func testUsageShutdown(t *testing.T, db *gorm.DB) {
 	t.Cleanup(func() { assert.NoError(t, db.Delete(&row).Error) })
 	assert.Equal(t, 140, row.Quota)
 	assert.Equal(t, 2, row.Count)
+}
+
+// 在真实提交之后丢失确认，模拟数据库已入账但应用只收到错误的情况。
+type missingReceiptDB struct{ *sql.DB }
+type missingReceiptTx struct{ *sql.Tx }
+
+func (db missingReceiptDB) BeginTx(ctx context.Context, opts *sql.TxOptions) (gorm.ConnPool, error) {
+	tx, err := db.DB.BeginTx(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	return &missingReceiptTx{tx}, nil
+}
+
+func (tx missingReceiptTx) Commit() error {
+	if err := tx.Tx.Commit(); err != nil {
+		return err
+	}
+	return errors.New("模拟提交确认丢失")
+}
+
+func testRealtimeAccounting(t *testing.T, db *gorm.DB) {
+	user := model.User{Username: "realtime_matrix", Quota: 100}
+	require.NoError(t, db.Create(&user).Error)
+	t.Cleanup(func() {
+		assert.NoError(t, db.Where("user_id = ?", user.Id).Delete(&model.Log{}).Error)
+		assert.NoError(t, db.Unscoped().Delete(&user).Error)
+	})
+	token := model.Token{UserId: user.Id, Key: "realtime-matrix", RemainQuota: 200}
+	require.NoError(t, db.Create(&token).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&token).Error) })
+	channel := model.Channel{Name: "realtime-matrix"}
+	require.NoError(t, db.Create(&channel).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Delete(&channel).Error) })
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("GET", "/v1/realtime", nil)
+	info := &relaycommon.RelayInfo{
+		RelayFormat: types.RelayFormatOpenAIRealtime, IsStream: true, StartTime: time.Now(),
+		UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ForcePreConsume: true,
+		OriginModelName: "realtime-test", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id, UpstreamModelName: "realtime-test"},
+		PriceData: hosttypes.PriceData{ModelRatio: 2, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 0.5}},
+	}
+	info.UserSetting.BillingPreference = "wallet_only"
+	require.Nil(t, PreConsumeBilling(ctx, 10, info))
+	var usage dto.RealtimeUsage
+	for _, total := range []int{4, 30, 30, 79, 101} {
+		usage.TotalTokens = total
+		usage.InputTokens = total
+		usage.InputTokenDetails.TextTokens = total
+		err := PreWssConsumeQuota(ctx, info, &usage)
+		if total == 101 {
+			require.ErrorIs(t, err, model.ErrWalletInsufficient)
+			assert.Equal(t, 21, getUserQuota(t, user.Id))
+			assert.Equal(t, 79, getTokenUsedQuota(t, token.Id))
+			break
+		}
+		require.NoError(t, err)
+		assert.Equal(t, 100-max(10, total), getUserQuota(t, user.Id))
+		assert.Equal(t, max(10, total), getTokenUsedQuota(t, token.Id))
+	}
+	usage.TotalTokens, usage.InputTokens, usage.InputTokenDetails.TextTokens = 84, 84, 84
+	PostWssConsumeQuota(ctx, info, info.UpstreamModelName, &usage, "")
+	assert.Equal(t, 16, getUserQuota(t, user.Id))
+	assert.Equal(t, 84, getTokenUsedQuota(t, token.Id))
+	assert.EqualValues(t, 84, getChannelUsedQuota(t, channel.Id))
+	var logs []model.Log
+	require.NoError(t, db.Where("user_id = ?", user.Id).Find(&logs).Error)
+	require.Len(t, logs, 1)
+	assert.Equal(t, 84, logs[0].Quota)
+
+	require.Nil(t, PreConsumeBilling(ctx, 3, info))
+	pool, err := db.DB()
+	require.NoError(t, err)
+	original := db.Statement.ConnPool
+	defer func() { db.Statement.ConnPool = original }()
+	db.Statement.ConnPool = &missingReceiptDB{pool}
+	err = info.Billing.Settle(8)
+	db.Statement.ConnPool = original
+	require.ErrorIs(t, err, model.ErrSettlementCommitUnknown)
+	require.ErrorIs(t, info.Billing.Settle(8), model.ErrSettlementCommitUnknown)
+	info.Billing.Refund(ctx)
+	assert.Equal(t, 8, getUserQuota(t, user.Id))
+	assert.Equal(t, 92, getTokenUsedQuota(t, token.Id))
 }

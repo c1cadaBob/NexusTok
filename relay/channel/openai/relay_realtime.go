@@ -1,242 +1,225 @@
 package openai
 
 import (
-	"fmt"
+	"errors"
+	"net/http"
+	"sync"
+	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
-	"github.com/c1cadaBob/NexusTok/logger"
+	"github.com/c1cadaBob/NexusTok/constant"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
-	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
 
-func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.NewAPIError, *dto.RealtimeUsage) {
-	if info == nil || info.ClientWs == nil || info.TargetWs == nil {
-		return types.NewError(fmt.Errorf("invalid websocket connection"), types.ErrorCodeBadResponse), nil
-	}
-
-	info.IsStream = true
-	clientConn := info.ClientWs
-	targetConn := info.TargetWs
-
-	clientClosed := make(chan struct{})
-	targetClosed := make(chan struct{})
-	sendChan := make(chan []byte, 100)
-	receiveChan := make(chan []byte, 100)
-	errChan := make(chan error, 2)
-
-	usage := &dto.RealtimeUsage{}
-	localUsage := &dto.RealtimeUsage{}
-	sumUsage := &dto.RealtimeUsage{}
-
-	gopool.Go(func() {
-		defer func() {
-			if r := recover(); r != nil {
-				errChan <- fmt.Errorf("panic in client reader: %v", r)
-			}
-		}()
-		for {
-			select {
-			case <-c.Done():
-				return
-			default:
-				_, message, err := clientConn.ReadMessage()
-				if err != nil {
-					if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-						errChan <- fmt.Errorf("error reading from client: %v", err)
-					}
-					close(clientClosed)
-					return
-				}
-
-				realtimeEvent := &dto.RealtimeEvent{}
-				err = common.Unmarshal(message, realtimeEvent)
-				if err != nil {
-					errChan <- fmt.Errorf("error unmarshalling message: %v", err)
-					return
-				}
-
-				if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdate {
-					if realtimeEvent.Session != nil {
-						if realtimeEvent.Session.Tools != nil {
-							info.RealtimeTools = realtimeEvent.Session.Tools
-						}
-					}
-				}
-
-				textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
-				if err != nil {
-					errChan <- fmt.Errorf("error counting text token: %v", err)
-					return
-				}
-				logger.LogInfo(c, fmt.Sprintf("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
-				localUsage.TotalTokens += textToken + audioToken
-				localUsage.InputTokens += textToken + audioToken
-				localUsage.InputTokenDetails.TextTokens += textToken
-				localUsage.InputTokenDetails.AudioTokens += audioToken
-
-				err = helper.WssString(c, targetConn, string(message))
-				if err != nil {
-					errChan <- fmt.Errorf("error writing to target: %v", err)
-					return
-				}
-
-				select {
-				case sendChan <- message:
-				default:
-				}
-			}
-		}
-	})
-
-	gopool.Go(func() {
-		defer func() {
-			if r := recover(); r != nil {
-				errChan <- fmt.Errorf("panic in target reader: %v", r)
-			}
-		}()
-		for {
-			select {
-			case <-c.Done():
-				return
-			default:
-				_, message, err := targetConn.ReadMessage()
-				if err != nil {
-					if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-						errChan <- fmt.Errorf("error reading from target: %v", err)
-					}
-					close(targetClosed)
-					return
-				}
-				info.SetFirstResponseTime()
-				realtimeEvent := &dto.RealtimeEvent{}
-				err = common.Unmarshal(message, realtimeEvent)
-				if err != nil {
-					errChan <- fmt.Errorf("error unmarshalling message: %v", err)
-					return
-				}
-
-				if realtimeEvent.Type == dto.RealtimeEventTypeResponseDone {
-					realtimeUsage := realtimeEvent.Response.Usage
-					if realtimeUsage != nil {
-						usage.TotalTokens += realtimeUsage.TotalTokens
-						usage.InputTokens += realtimeUsage.InputTokens
-						usage.OutputTokens += realtimeUsage.OutputTokens
-						usage.InputTokenDetails.AudioTokens += realtimeUsage.InputTokenDetails.AudioTokens
-						usage.InputTokenDetails.CachedTokens += realtimeUsage.InputTokenDetails.CachedTokens
-						usage.InputTokenDetails.TextTokens += realtimeUsage.InputTokenDetails.TextTokens
-						usage.OutputTokenDetails.AudioTokens += realtimeUsage.OutputTokenDetails.AudioTokens
-						usage.OutputTokenDetails.TextTokens += realtimeUsage.OutputTokenDetails.TextTokens
-						err := preConsumeUsage(c, info, usage, sumUsage)
-						if err != nil {
-							errChan <- fmt.Errorf("error consume usage: %v", err)
-							return
-						}
-						// 本次计费完成，清除
-						usage = &dto.RealtimeUsage{}
-
-						localUsage = &dto.RealtimeUsage{}
-					} else {
-						textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
-						if err != nil {
-							errChan <- fmt.Errorf("error counting text token: %v", err)
-							return
-						}
-						logger.LogInfo(c, fmt.Sprintf("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
-						localUsage.TotalTokens += textToken + audioToken
-						info.IsFirstRequest = false
-						localUsage.InputTokens += textToken + audioToken
-						localUsage.InputTokenDetails.TextTokens += textToken
-						localUsage.InputTokenDetails.AudioTokens += audioToken
-						err = preConsumeUsage(c, info, localUsage, sumUsage)
-						if err != nil {
-							errChan <- fmt.Errorf("error consume usage: %v", err)
-							return
-						}
-						// 本次计费完成，清除
-						localUsage = &dto.RealtimeUsage{}
-						// print now usage
-					}
-					logger.LogInfo(c, fmt.Sprintf("realtime streaming sumUsage: %v", sumUsage))
-					logger.LogInfo(c, fmt.Sprintf("realtime streaming localUsage: %v", localUsage))
-					logger.LogInfo(c, fmt.Sprintf("realtime streaming localUsage: %v", localUsage))
-
-				} else if realtimeEvent.Type == dto.RealtimeEventTypeSessionUpdated || realtimeEvent.Type == dto.RealtimeEventTypeSessionCreated {
-					realtimeSession := realtimeEvent.Session
-					if realtimeSession != nil {
-						// update audio format
-						info.InputAudioFormat = common.GetStringIfEmpty(realtimeSession.InputAudioFormat, info.InputAudioFormat)
-						info.OutputAudioFormat = common.GetStringIfEmpty(realtimeSession.OutputAudioFormat, info.OutputAudioFormat)
-					}
-				} else {
-					textToken, audioToken, err := service.CountTokenRealtime(info, *realtimeEvent, info.UpstreamModelName)
-					if err != nil {
-						errChan <- fmt.Errorf("error counting text token: %v", err)
-						return
-					}
-					logger.LogInfo(c, fmt.Sprintf("type: %s, textToken: %d, audioToken: %d", realtimeEvent.Type, textToken, audioToken))
-					localUsage.TotalTokens += textToken + audioToken
-					localUsage.OutputTokens += textToken + audioToken
-					localUsage.OutputTokenDetails.TextTokens += textToken
-					localUsage.OutputTokenDetails.AudioTokens += audioToken
-				}
-
-				err = helper.WssString(c, clientConn, string(message))
-				if err != nil {
-					errChan <- fmt.Errorf("error writing to client: %v", err)
-					return
-				}
-
-				select {
-				case receiveChan <- message:
-				default:
-				}
-			}
-		}
-	})
-
-	select {
-	case <-clientClosed:
-	case <-targetClosed:
-	case err := <-errChan:
-		//return service.OpenAIErrorWrapper(err, "realtime_error", http.StatusInternalServerError), nil
-		logger.LogError(c, "realtime error: "+err.Error())
-	case <-c.Done():
-	}
-
-	if usage.TotalTokens != 0 {
-		_ = preConsumeUsage(c, info, usage, sumUsage)
-	}
-
-	if localUsage.TotalTokens != 0 {
-		_ = preConsumeUsage(c, info, localUsage, sumUsage)
-	}
-
-	// check usage total tokens, if 0, use local usage
-
-	return nil, sumUsage
+type realtimeFrame struct {
+	client bool
+	data   []byte
+	err    error
 }
 
-func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.RealtimeUsage, totalUsage *dto.RealtimeUsage) error {
-	if usage == nil || totalUsage == nil {
-		return fmt.Errorf("invalid usage pointer")
+// 两个读协程只传递帧，由同一处理循环转发、更新会话和结算，断开时等待两端退出。
+func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.NewAPIError, *dto.RealtimeUsage) {
+	if info == nil || info.ClientWs == nil || info.TargetWs == nil {
+		return types.NewError(errors.New("实时语音连接无效"), types.ErrorCodeBadResponse), nil
+	}
+	info.IsStream = true
+	info.StreamStatus = relaycommon.NewStreamStatus()
+	frames := make(chan realtimeFrame)
+	done := make(chan struct{})
+	var readers sync.WaitGroup
+	for _, conn := range []*websocket.Conn{info.ClientWs, info.TargetWs} {
+		readers.Go(func() {
+			for {
+				_, data, err := conn.ReadMessage()
+				select {
+				case frames <- realtimeFrame{client: conn == info.ClientWs, data: data, err: err}:
+				case <-done:
+					return
+				}
+				if err != nil {
+					return
+				}
+			}
+		})
+	}
+	defer func() {
+		close(done)
+		_ = info.TargetWs.Close()
+		// 控制器仍可能需要写入错误事件，先只中断客户端读操作。
+		_ = info.ClientWs.UnderlyingConn().SetReadDeadline(time.Now())
+		readers.Wait()
+	}()
+
+	var usage realtimeUsage
+	var failure *types.NewAPIError
+	reason := relaycommon.StreamEndReasonHandlerStop
+loop:
+	for {
+		select {
+		case <-c.Request.Context().Done():
+			reason = relaycommon.StreamEndReasonClientGone
+			break loop
+		case frame := <-frames:
+			if frame.err != nil {
+				if websocket.IsCloseError(frame.err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+					reason = relaycommon.StreamEndReasonDone
+				} else if frame.client {
+					reason = relaycommon.StreamEndReasonClientGone
+				} else {
+					reason = relaycommon.StreamEndReasonScannerErr
+					failure = types.NewErrorWithStatusCode(errors.New("实时语音上游连接已中断"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+				}
+				break loop
+			}
+			if failure = usage.forward(c, info, frame); failure != nil {
+				if failure.StatusCode == 499 {
+					reason = relaycommon.StreamEndReasonClientGone
+				}
+				break loop
+			}
+		}
+	}
+	if reason == relaycommon.StreamEndReasonClientGone {
+		c.Set("stream_write_failed", true)
+		failure = types.NewErrorWithStatusCode(errors.New("客户端连接已中断"), types.ErrorCodeBadResponse, 499)
+	}
+	if failure != nil {
+		types.ErrOptionWithSkipRetry()(failure)
+		info.StreamStatus.RecordError("实时语音会话中断")
+	}
+	info.StreamStatus.SetEndReason(reason, nil)
+	// 未收到 response.done 的尾段只合并一次，不再单独扣款。
+	addRealtimeUsage(info, &usage.total, usage.local)
+	return failure, &usage.total
+}
+
+type realtimeUsage struct {
+	local dto.RealtimeUsage
+	total dto.RealtimeUsage
+}
+
+// 只合并非负用量，防止上游异常数值抵消已有的消费或在累加时回绕。
+func addRealtimeUsage(info *relaycommon.RelayInfo, dst *dto.RealtimeUsage, src dto.RealtimeUsage) {
+	add := func(a, b int) int {
+		n, clamp := common.QuotaFromFloatChecked(float64(a) + float64(max(0, b)))
+		if clamp != nil && info.QuotaClamp == nil {
+			info.QuotaClamp = clamp
+		}
+		return n
+	}
+	dst.InputTokenDetails.TextTokens = add(dst.InputTokenDetails.TextTokens, src.InputTokenDetails.TextTokens)
+	dst.InputTokenDetails.AudioTokens = add(dst.InputTokenDetails.AudioTokens, src.InputTokenDetails.AudioTokens)
+	dst.InputTokenDetails.CachedTokens = add(dst.InputTokenDetails.CachedTokens, src.InputTokenDetails.CachedTokens)
+	dst.OutputTokenDetails.TextTokens = add(dst.OutputTokenDetails.TextTokens, src.OutputTokenDetails.TextTokens)
+	dst.OutputTokenDetails.AudioTokens = add(dst.OutputTokenDetails.AudioTokens, src.OutputTokenDetails.AudioTokens)
+	dst.InputTokens = add(dst.InputTokens, src.InputTokens)
+	dst.OutputTokens = add(dst.OutputTokens, src.OutputTokens)
+	dst.TotalTokens = add(dst.TotalTokens, src.TotalTokens)
+}
+
+func (u *realtimeUsage) forward(c *gin.Context, info *relaycommon.RelayInfo, frame realtimeFrame) *types.NewAPIError {
+	var event dto.RealtimeEvent
+	if err := common.Unmarshal(frame.data, &event); err != nil {
+		if frame.client {
+			return types.NewErrorWithStatusCode(errors.New("实时语音请求格式无效"), types.ErrorCodeInvalidRequest, http.StatusBadRequest)
+		}
+		return types.NewErrorWithStatusCode(errors.New("实时语音上游响应格式无效"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+	}
+	dst := info.TargetWs
+	if frame.client {
+		if event.Type == dto.RealtimeEventTypeSessionUpdate && event.Session != nil && event.Session.Tools != nil {
+			info.RealtimeTools = event.Session.Tools
+		}
+	} else {
+		dst = info.ClientWs
+		info.SetFirstResponseTime()
+		switch event.Type {
+		case dto.RealtimeEventTypeSessionUpdated, dto.RealtimeEventTypeSessionCreated:
+			if session := event.Session; session != nil {
+				info.InputAudioFormat = common.GetStringIfEmpty(session.InputAudioFormat, info.InputAudioFormat)
+				info.OutputAudioFormat = common.GetStringIfEmpty(session.OutputAudioFormat, info.OutputAudioFormat)
+			}
+		case dto.RealtimeEventTypeError:
+			return types.NewErrorWithStatusCode(errors.New("实时语音上游返回错误"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
 	}
 
-	totalUsage.TotalTokens += usage.TotalTokens
-	totalUsage.InputTokens += usage.InputTokens
-	totalUsage.OutputTokens += usage.OutputTokens
-	totalUsage.InputTokenDetails.CachedTokens += usage.InputTokenDetails.CachedTokens
-	totalUsage.InputTokenDetails.TextTokens += usage.InputTokenDetails.TextTokens
-	totalUsage.InputTokenDetails.AudioTokens += usage.InputTokenDetails.AudioTokens
-	totalUsage.OutputTokenDetails.TextTokens += usage.OutputTokenDetails.TextTokens
-	totalUsage.OutputTokenDetails.AudioTokens += usage.OutputTokenDetails.AudioTokens
-	// clear usage
-	err := service.PreWssConsumeQuota(ctx, info, usage)
-	return err
+	complete := !frame.client && event.Type == dto.RealtimeEventTypeResponseDone
+	var delta dto.RealtimeUsage
+	if complete && event.Response != nil && event.Response.Usage != nil {
+		delta = *event.Response.Usage
+		if delta.TotalTokens <= 0 {
+			var clamp *common.QuotaClamp
+			delta.TotalTokens, clamp = common.QuotaFromFloatChecked(float64(max(0, delta.InputTokens)) + float64(max(0, delta.OutputTokens)))
+			if clamp != nil && info.QuotaClamp == nil {
+				info.QuotaClamp = clamp
+			}
+		}
+		if delta.InputTokenDetails.TextTokens == 0 && delta.InputTokenDetails.AudioTokens == 0 {
+			delta.InputTokenDetails.TextTokens = delta.InputTokens
+		}
+		if delta.OutputTokenDetails.TextTokens == 0 && delta.OutputTokenDetails.AudioTokens == 0 {
+			delta.OutputTokenDetails.TextTokens = delta.OutputTokens
+		}
+	} else {
+		text, audio, err := service.CountTokenRealtime(info, event, info.UpstreamModelName)
+		if err != nil {
+			if frame.client {
+				return types.NewErrorWithStatusCode(errors.New("实时语音输入无效"), types.ErrorCodeInvalidRequest, http.StatusBadRequest)
+			}
+			return types.NewErrorWithStatusCode(errors.New("实时语音输出无效"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
+		delta.TotalTokens = text + audio
+		if frame.client || complete || event.Type == dto.RealtimeEventConversationItemCreated {
+			delta.InputTokens = delta.TotalTokens
+			delta.InputTokenDetails.TextTokens = text
+			delta.InputTokenDetails.AudioTokens = audio
+		} else {
+			delta.OutputTokens = delta.TotalTokens
+			delta.OutputTokenDetails.TextTokens = text
+			delta.OutputTokenDetails.AudioTokens = audio
+		}
+		if complete {
+			addRealtimeUsage(info, &delta, u.local)
+		}
+	}
+	if complete {
+		info.IsFirstRequest = false
+		addRealtimeUsage(info, &u.total, delta)
+		u.local = dto.RealtimeUsage{}
+		if err := service.PreWssConsumeQuota(c, info, &u.total); err != nil {
+			var apiErr *types.NewAPIError
+			if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+				return types.NewErrorWithStatusCode(errors.New("实时语音额度不足"), apiErr.GetErrorCode(), http.StatusForbidden)
+			}
+			return types.NewErrorWithStatusCode(errors.New("实时语音额度预留失败"), types.ErrorCodeUpdateDataError, http.StatusInternalServerError)
+		}
+		var terminal struct {
+			Response struct {
+				Status string `json:"status"`
+			} `json:"response"`
+		}
+		if err := common.Unmarshal(frame.data, &terminal); err != nil || terminal.Response.Status == "failed" {
+			return types.NewErrorWithStatusCode(errors.New("实时语音上游生成失败"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		}
+	}
+	if constant.StreamingTimeout > 0 {
+		_ = dst.SetWriteDeadline(time.Now().Add(time.Duration(constant.StreamingTimeout) * time.Second))
+	}
+	if err := dst.WriteMessage(websocket.TextMessage, frame.data); err != nil {
+		if !frame.client {
+			return types.NewErrorWithStatusCode(errors.New("客户端连接已中断"), types.ErrorCodeBadResponse, 499)
+		}
+		return types.NewErrorWithStatusCode(errors.New("实时语音上游写入失败"), types.ErrorCodeDoRequestFailed, http.StatusBadGateway)
+	}
+	if !complete {
+		addRealtimeUsage(info, &u.local, delta)
+	}
+	return nil
 }

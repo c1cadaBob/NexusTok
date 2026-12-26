@@ -189,6 +189,7 @@ type RelayInfo struct {
 	StreamStatus *StreamStatus
 	// PartialStreamUsage 仅在本次中断前成功写出有效内容时存在。
 	PartialStreamUsage       *dto.Usage
+	PartialRealtimeUsage     *dto.RealtimeUsage
 	StreamOutputDelivered    bool
 	StreamDeliveredTextBytes int
 	StreamTerminal           bool
@@ -813,6 +814,10 @@ func (info *RelayInfo) GetChannelType() int {
 		return 0
 	}
 	return info.ChannelType
+}
+
+func (info *RelayInfo) HasPartialStreamUsage() bool {
+	return info != nil && (info.PartialStreamUsage != nil || info.PartialRealtimeUsage != nil)
 }
 
 func (info *RelayInfo) GetIsStream() bool {
