@@ -1536,6 +1536,14 @@ func testAtomicSettlement(t *testing.T, db *gorm.DB) {
 	_, err := a.Settle(12)
 	require.ErrorIs(t, err, failure)
 	assert.EqualValues(t, 20, getSubscriptionUsed(t, sub.Id))
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.Midjourney{}))
+	task := model.Task{TaskID: common.GetUUID(), Quota: 10, UserId: user.Id}
+	require.NoError(t, db.Create(&task).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Delete(&task).Error) })
+	wallet := quotaAccount(info)
+	require.ErrorIs(t, wallet.SettleTask(&task, 0), failure)
+	assert.Equal(t, 10, getTaskQuota(t, task.ID))
+	assert.Equal(t, 80, getUserQuota(t, user.Id))
 	require.NoError(t, db.Callback().Update().Remove(callback))
 	require.Error(t, info.Billing.Settle(36))
 	require.NoError(t, info.Billing.Settle(35))
@@ -1548,4 +1556,18 @@ func testAtomicSettlement(t *testing.T, db *gorm.DB) {
 	require.Error(t, info.Billing.Settle(10))
 	assert.Equal(t, 65, getUserQuota(t, user.Id))
 	assert.Equal(t, 15, getTokenRemainQuota(t, token.Id))
+
+	stale := task
+	require.NoError(t, wallet.SettleTask(&task, 0))
+	require.Error(t, wallet.SettleTask(&stale, 0))
+	assert.Equal(t, 75, getUserQuota(t, user.Id))
+	assert.Equal(t, 25, getTokenRemainQuota(t, token.Id))
+	mj := model.Midjourney{UserId: user.Id, Quota: 5, TokenId: token.Id}
+	require.NoError(t, db.Create(&mj).Error)
+	t.Cleanup(func() { assert.NoError(t, db.Delete(&mj).Error) })
+	previous := mj
+	require.NoError(t, wallet.RefundMidjourney(&mj))
+	require.Error(t, wallet.RefundMidjourney(&previous))
+	assert.Equal(t, 80, getUserQuota(t, user.Id))
+	assert.Equal(t, 30, getTokenRemainQuota(t, token.Id))
 }

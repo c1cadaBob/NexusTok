@@ -112,7 +112,11 @@ func (a QuotaAccount) applyToken(tx *gorm.DB, delta int, reserve bool) error {
 	if a.TokenID == 0 || delta == 0 {
 		return nil
 	}
-	q := tx.Model(&Token{}).Where("id = ?", a.TokenID)
+	q := tx.Model(&Token{})
+	if !reserve {
+		q = q.Unscoped()
+	}
+	q = q.Where("id = ?", a.TokenID)
 	if a.UserID > 0 {
 		q = q.Where("user_id = ?", a.UserID)
 	}
@@ -184,6 +188,10 @@ func (a QuotaAccount) Reserve(amount int, additional bool) error {
 
 // Settle 资金和令牌始终同事务写入。订阅超限只限制资金来源，令牌仍计入完整用量。
 func (a QuotaAccount) Settle(delta int) (int64, error) {
+	return a.settle(delta, nil)
+}
+
+func (a QuotaAccount) settle(delta int, mark func(*gorm.DB) error) (int64, error) {
 	if delta == 0 {
 		return 0, nil
 	}
@@ -192,6 +200,11 @@ func (a QuotaAccount) Settle(delta int) (int64, error) {
 	}
 	applied := int64(delta)
 	err := a.transaction(func(tx *gorm.DB) error {
+		if mark != nil {
+			if err := mark(tx); err != nil {
+				return err
+			}
+		}
 		if a.SubscriptionID > 0 {
 			var err error
 			applied, err = applySubscriptionDelta(tx, a.SubscriptionID, int64(delta), true)
@@ -230,4 +243,45 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// 任务原额度同时充当差额结算的比较条件，两个轮询者不能对同一快照重复退款。
+func (a QuotaAccount) SettleTask(task *Task, actual int) error {
+	if actual < 0 || task.Quota < 0 {
+		return errors.New("无效的任务额度")
+	}
+	_, err := a.settle(actual-task.Quota, func(tx *gorm.DB) error {
+		result := tx.Model(&Task{}).Where("id = ? AND user_id = ? AND quota = ?", task.ID, a.UserID, task.Quota).Update("quota", actual)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return errors.New("任务不存在或额度已变更")
+		}
+		return nil
+	})
+	if err == nil {
+		task.Quota = actual
+	}
+	return err
+}
+
+func (a QuotaAccount) RefundMidjourney(task *Midjourney) error {
+	if task.Quota < 0 {
+		return errors.New("无效的任务额度")
+	}
+	_, err := a.settle(-task.Quota, func(tx *gorm.DB) error {
+		result := tx.Model(&Midjourney{}).Where("id = ? AND user_id = ? AND quota = ?", task.Id, a.UserID, task.Quota).Update("quota", 0)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return errors.New("旧版任务不存在或已退款")
+		}
+		return nil
+	})
+	if err == nil {
+		task.Quota = 0
+	}
+	return err
 }
