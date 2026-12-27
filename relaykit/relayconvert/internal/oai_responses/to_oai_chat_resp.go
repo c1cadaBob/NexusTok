@@ -1,6 +1,7 @@
 package oairesponses
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"strings"
@@ -61,7 +62,7 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 		return nil, nil, errors.New("response is nil")
 	}
 
-	text := extractOutputText(resp, false)
+	text := ExtractAssistantTextFromResponses(resp)
 	reasoning := ExtractReasoningTextFromResponses(resp)
 
 	usage := UsageFromResponsesUsage(resp.Usage)
@@ -78,10 +79,7 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 			if name == "" {
 				continue
 			}
-			callId := strings.TrimSpace(out.CallId)
-			if callId == "" {
-				callId = strings.TrimSpace(out.ID)
-			}
+			callId := responsesToolCallID(out.CallId, out.ID)
 			if out.Type == responsesOutputTypeCustomToolCall {
 				toolCalls = append(toolCalls, dto.ToolCallResponse{
 					ID:   callId,
@@ -250,6 +248,10 @@ func usageFromResponsesUsage(src *dto.Usage, createBillingSnapshot bool) *dto.Us
 	return usage
 }
 
+func ExtractAssistantTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
+	return extractOutputText(resp, false)
+}
+
 // ExtractOutputTextFromResponses 保留完整回退文本供缺失用量时估算。
 func ExtractOutputTextFromResponses(resp *dto.OpenAIResponsesResponse) string {
 	return extractOutputText(resp, true)
@@ -282,7 +284,10 @@ func extractOutputText(resp *dto.OpenAIResponsesResponse, includeReasoning bool)
 		return sb.String()
 	}
 	for _, out := range resp.Output {
-		if !includeReasoning && out.Type == responsesOutputTypeReasoning {
+		if out.Type == responsesOutputTypeReasoning {
+			if includeReasoning {
+				appendSeparatedText(&sb, reasoningOutputText(&out))
+			}
 			continue
 		}
 		var outputText strings.Builder
@@ -372,10 +377,12 @@ func ensureIncompleteResponse(resp *dto.OpenAIResponsesResponse) *dto.OpenAIResp
 	if resp == nil {
 		resp = &dto.OpenAIResponsesResponse{}
 	}
-	if len(resp.Status) == 0 {
-		resp.Status = []byte(`"incomplete"`)
-	}
+	resp.MarkIncomplete()
 	return resp
+}
+
+func responsesToolCallID(callID, itemID string) string {
+	return cmp.Or(strings.TrimSpace(callID), strings.TrimSpace(itemID))
 }
 
 func isResponsesToolOutputType(outputType string) bool {

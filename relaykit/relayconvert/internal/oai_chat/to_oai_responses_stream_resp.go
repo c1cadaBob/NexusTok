@@ -1,9 +1,10 @@
 package oaichat
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -393,7 +394,13 @@ func (s *ChatToResponsesStreamState) UsageText() string {
 	if s == nil {
 		return ""
 	}
-	return s.text.String()
+	var text strings.Builder
+	text.WriteString(s.text.String())
+	text.WriteString(s.reasoning.String())
+	for _, tool := range s.sortedTools() {
+		text.WriteString(tool.Arguments.String())
+	}
+	return text.String()
 }
 
 func (s *ChatToResponsesStreamState) appendTextDelta(delta string) []ChatToResponsesStreamEvent {
@@ -715,15 +722,13 @@ func (s *ChatToResponsesStreamState) nextHostedIndex(id string) int {
 }
 
 func (s *ChatToResponsesStreamState) sortedTools() []*chatToResponsesStreamTool {
-	indexes := make([]int, 0, len(s.toolsByIndex))
-	for index := range s.toolsByIndex {
-		indexes = append(indexes, index)
+	tools := make([]*chatToResponsesStreamTool, 0, len(s.toolsByIndex))
+	for _, tool := range s.toolsByIndex {
+		tools = append(tools, tool)
 	}
-	sort.Ints(indexes)
-	tools := make([]*chatToResponsesStreamTool, 0, len(indexes))
-	for _, index := range indexes {
-		tools = append(tools, s.toolsByIndex[index])
-	}
+	slices.SortFunc(tools, func(a, b *chatToResponsesStreamTool) int {
+		return cmp.Compare(a.OutputIndex, b.OutputIndex)
+	})
 	return tools
 }
 

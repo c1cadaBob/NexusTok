@@ -1,6 +1,7 @@
 package oairesponses
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -164,17 +165,55 @@ func responsesRequestMessagesToChat(req *dto.OpenAIResponsesRequest) ([]dto.Mess
 		if err := kitutil.Unmarshal(req.Input, &items); err != nil {
 			return nil, fmt.Errorf("invalid input array: %w", err)
 		}
+		var pendingReasoning, assistantReasoning strings.Builder
 		for _, item := range items {
+			itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
+			if itemType == responsesOutputTypeReasoning {
+				appendSeparatedText(&pendingReasoning, responsesReasoningItemText(item))
+				continue
+			}
 			nextMessages, err := responsesInputItemToChatMessages(item, messages)
 			if err != nil {
 				return nil, err
 			}
 			messages = nextMessages
+			if itemType == responsesInputTypeFunctionCall || itemType == responsesInputTypeCustomToolCall {
+				assistant := &messages[len(messages)-1]
+				inline, _ := item["reasoning_content"].(string)
+				alias, _ := item["reasoning"].(string)
+				if assistant.ReasoningContent == nil {
+					assistantReasoning.Reset()
+				}
+				if text := cmp.Or(inline, alias, pendingReasoning.String()); text != "" && text != assistantReasoning.String() {
+					appendSeparatedText(&assistantReasoning, text)
+					assistant.ReasoningContent = kitutil.GetPointer(assistantReasoning.String())
+				}
+				pendingReasoning.Reset()
+			} else if item["role"] != "assistant" {
+				pendingReasoning.Reset()
+			}
+
 		}
 		return messages, nil
 	default:
 		return nil, fmt.Errorf("unsupported responses input type %q", kitutil.GetJsonType(req.Input))
 	}
+}
+
+func responsesReasoningItemText(item map[string]any) string {
+	var text strings.Builder
+	for _, field := range []string{"content", "summary"} {
+		parts, _ := item[field].([]any)
+		for _, raw := range parts {
+			part, _ := raw.(map[string]any)
+			value, _ := part["text"].(string)
+			appendSeparatedText(&text, value)
+		}
+		if text.Len() > 0 {
+			break
+		}
+	}
+	return text.String()
 }
 
 func responsesInputItemToChatMessages(item map[string]any, messages []dto.Message) ([]dto.Message, error) {
@@ -199,6 +238,9 @@ func responsesInputItemToChatMessages(item map[string]any, messages []dto.Messag
 	}
 
 	role := strings.TrimSpace(kitutil.Interface2String(item["role"]))
+	if role == "" && item["content"] == nil {
+		return messages, nil
+	}
 	if role == "" {
 		role = "user"
 	}

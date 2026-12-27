@@ -31,6 +31,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
+	if kind := responsesResponse.FailureType(); kind != "" {
+		return nil, types.NewErrorWithStatusCode(fmt.Errorf("上游 Responses 请求未完成 (%s)", kind), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 	if oaiError := responsesResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
@@ -92,7 +95,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if streamResponse.Response != nil && streamResponse.Response.Usage != nil {
 			usage = dto.MergeUsageNonZero(usage, relayconvert.NormalizeResponsesUsage(streamResponse.Response.Usage))
 		}
-		if responsesFailed(&streamResponse) {
+		if streamResponse.IsFailure() {
 			search.snapshot(info, nil, common.StringToByteSlice(data))
 			failed = true
 			imageCounter.Reset()

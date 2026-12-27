@@ -4,16 +4,16 @@
 
 ## 适配结论
 
-截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前六阶段与专项迁移共 63 个代码提交涉及 92 条上游记录**。其中 70 条已修复、17 条按本站接口适配、5 条仅修复部分内容。其余 71 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
+截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前六阶段与专项迁移共 64 个代码提交涉及 96 条上游记录**。其中 73 条已修复、18 条按本站接口适配、5 条仅修复部分内容。其余 67 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
 
 | 处理结果 | 数量 | 如何阅读 |
 | --- | ---: | --- |
-| 已修复 | 70 | 本站对应路径已修改并验证，详情见下方本地提交 |
-| 已适配 | 17 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 4、11、56、73、79、80、96、102、116、119、120、127、129、135、142、143、150 项 |
+| 已修复 | 73 | 本站对应路径已修改并验证，详情见下方本地提交 |
+| 已适配 | 18 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 4、11、56、73、79、80、96、102、116、119、120、127、129、135、142、143、150、157 项 |
 | 部分修复 | 5 | 第 7、8、97、105、145 项只覆盖表中注明的部分 |
 | 已具备 | 2 | 第 23、74 项已由原有组件处理，无需重复修改 |
 | 后续优先 | 0 | 此前列出的第 62 项已完成，见第六阶段记录 |
-| 专项迁移 | 14 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
+| 专项迁移 | 10 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
 | 可选功能 | 12 | 需要增加部署选项、模型、渠道或改变产品策略，未开启 |
 | 不适用 | 18 | 缺少前置模块、配置或界面，直接套用补丁没有对应入口 |
 | 维护 | 23 | 上游自有文档、工作流、版本号或依赖组合，未同步 |
@@ -238,7 +238,7 @@
 | P0-3 | 53 | Gemini 内联音频仅在缺用量时估算，约束时长并验证混合内容 | 已完成 |
 | P0-4 | 119、121、140 | Gemini、Imagen、即梦按交付数结算，核对断流、重复输出、预留与差额 | 已完成 |
 | P1-1 | 110、124、126 | 统一 Base64 变体和输入错误，核查附件权限，生成请求透传保持原字节 | 已完成 |
-| P1-2 | 149、152、153、157 | 多内容块和工具历史保序，终帧补全且不重复，异常流不伪造成功 | 待处理 |
+| P1-2 | 149、152、153、157 | 多内容块和工具历史保序，终帧补全且不重复，异常流不伪造成功 | 已完成 |
 | P1-3 | 56、90、107 | Claude 工具约束及 Chat、Responses 自定义工具往返，覆盖扁平与嵌套参数 | 已完成 |
 | P2-1 | 106、108、47 | 任务批量查询缺失项和错误，验证 Sobek 排队、取消、回收与内存预算 | 待处理 |
 | P2-2 | 154、158、159、160、161、162 | 按实际端点保留缓存边界，核对数量、位置、时长和不支持时的行为 | 待处理 |
@@ -286,9 +286,17 @@
 
 #### P1-3 自定义工具往返与 Claude 输入约束
 
+[本站提交 8ef26c04](https://github.com/c1cadaBob/NexusTok/commit/8ef26c04f406d9a92503de37eaad90774e31d248)
+
 2026-12-27 变更前Chat 与 Responses 间的自定义工具会丢失类型、语法、选择或原始输入，Claude 不接受工具顶层组合约束。变更后复用工具编解码与流式状态，Chat 转 Responses 支持扁平和嵌套 custom、tool_choice、grammar，反向输出嵌套定义并关联 tool 结果。自定义工具用 input，普通函数用 arguments。Claude 工具仅展开顶层 oneOf、anyOf、allOf，前两者取分支必填交集，后者取并集，再合并顶层必填。同名差异保留为属性内 anyOf。
 
 第 152 项终帧恢复需要自定义工具定义，先处理此依赖。执行 `cd relaykit && GOWORK=off go build ./... && GOWORK=off go test ./... -count=1`，并在根模块验证 ./relay、OpenAI、Claude、Gemini 和 ./service。
+
+#### P1-2 流式工具结束与 Responses 缓冲输出恢复
+
+2026-12-27 变更前跨协议时混合内容块、并行调用和多段思考可能丢失，Claude 只报用量也可能被当作结束，Responses 终帧缺输出时可能漏掉正文或工具。变更后Chat 转 Messages 按块顺序发送并校验工具参数。Claude 转 Chat 合并多段思考，仅明确停止时补结束原因，未闭合、缺标识或参数损坏的工具不补成功调用。Responses 缓冲按事件索引、标识和终帧合并正文与完整工具，歧义、中断或取消时不恢复工具，自定义工具仅恢复给 Chat。
+
+独立构建并测试 relaykit，根模块验证 OpenAI、Claude、Gemini、relay/common、service、relay。覆盖多块、重复事件、缺停止原因、裸 EOF、失败终帧和缓存命中显式清零。
 
 ## 逐项清单
 
@@ -466,15 +474,15 @@
 | 146 | 12-25 | [cf85b18b](https://github.com/QuantumNous/new-api/commit/cf85b18b46a8a1316c51649bc331fa8ec76d8700) | 运维 | 限制看板关闭等待时间并取消未完成写入 | 已修复（统计与看板共享 30 秒退出写入预算，取消周期写入，超时停止等待并报告） |
 | 147 | 12-25 | [370cdc90](https://github.com/QuantumNous/new-api/commit/370cdc90939cbd6b2e4d30fd525c33a4abb0cba5) | 转发 | OpenAI 转 Claude 流只发一次 message_start | 已修复 |
 | 148 | 12-25 | [26f9a1c8](https://github.com/QuantumNous/new-api/commit/26f9a1c801bee66defd49d7085f7bb24003088f1) | 异构 | 升级 moejs 和 moego 到新预览版 | 不适用（本站未依赖 moejs 和 moego） |
-| 149 | 12-25 | [4ad62ad8](https://github.com/QuantumNous/new-api/commit/4ad62ad84f00b8cefd7634b31d5367b698616291) | 转发 | 修复 Chat 转 Messages 流事件和历史工具调用 | 专项迁移（第 147 项已解决起始事件，历史工具调用、多内容块和多跳转换需另测） |
+| 149 | 12-25 | [4ad62ad8](https://github.com/QuantumNous/new-api/commit/4ad62ad84f00b8cefd7634b31d5367b698616291) | 转发 | 修复 Chat 转 Messages 流事件和历史工具调用 | 已修复（多内容块、工具历史与并行流顺序） |
 | 150 | 12-25 | [faad5a13](https://github.com/QuantumNous/new-api/commit/faad5a136a8d7a7dbc425486b8252326f62d52d2) | 转发 | Responses 流正确传播上游错误 | 已适配（Responses 流式与缓冲、Chat 互转识别失败和取消。保留可用用量，过滤原始错误，不伪造成功终帧） |
 | 151 | 12-25 | [dea1ad31](https://github.com/QuantumNous/new-api/commit/dea1ad3149ca7293d65166fe16627d4d20762059) | 转发 | Responses 推理内容避免重复写入 Chat 正文 | 已修复 |
-| 152 | 12-25 | [9cf7a50d](https://github.com/QuantumNous/new-api/commit/9cf7a50d0db5fb53acb5bd87df279ebe0ba239b5) | 转发 | 补齐 Responses 缓冲终帧的正文与工具调用 | 专项迁移（需要区分增量、缓存尾帧与完整输出，补发正文和工具时必须去重） |
-| 153 | 12-25 | [2f085577](https://github.com/QuantumNous/new-api/commit/2f085577c1ce238fc66c837964a69154418e0e8f) | 转发 | 保留 Claude 多段思考并在明确结束时补停止原因 | 专项迁移（需保留多段思考的顺序，在明确结束时补齐停止原因，断流不能伪造成功） |
+| 152 | 12-25 | [9cf7a50d](https://github.com/QuantumNous/new-api/commit/9cf7a50d0db5fb53acb5bd87df279ebe0ba239b5) | 转发 | 补齐 Responses 缓冲终帧的正文与工具调用 | 已修复（终帧补全与重复、冲突和取消处理） |
+| 153 | 12-25 | [2f085577](https://github.com/QuantumNous/new-api/commit/2f085577c1ce238fc66c837964a69154418e0e8f) | 转发 | 保留 Claude 多段思考并在明确结束时补停止原因 | 已修复（思考保序与明确停止信号） |
 | 154 | 12-25 | [6190ceaf](https://github.com/QuantumNous/new-api/commit/6190ceaf7a416f2cec75080843810af9d0e629f8) | 转发 | 限制 OpenRouter 上的 Claude 缓存标记 | 专项迁移（需按 OpenRouter 实际目标模型过滤缓存标记，配合第 158 项） |
 | 155 | 12-25 | [7c2758ea](https://github.com/QuantumNous/new-api/commit/7c2758eadae0e335c3aa88d21e9cdff81a80393e) | 转发 | 修正 Responses 转 Chat 的 JSON Schema 层级 | 已修复 |
 | 156 | 12-25 | [9f90e336](https://github.com/QuantumNous/new-api/commit/9f90e336892c37fa7b7db89b0f1fdad48eb3a207) | 维护 | 跳过不相关前端检查并行分片测试 | 维护（未改变本站 CI 的触发条件和分片策略） |
-| 157 | 12-26 | [39be81d5](https://github.com/QuantumNous/new-api/commit/39be81d536131002a69e21e3aba77058f9eaa34a) | 转发 | 校验 Claude 工具结束并保留 Responses 流结果 | 专项迁移（需对齐 Claude 工具结束、Responses 结果、WebSocket 和 HTTP 终态） |
+| 157 | 12-26 | [39be81d5](https://github.com/QuantumNous/new-api/commit/39be81d536131002a69e21e3aba77058f9eaa34a) | 转发 | 校验 Claude 工具结束并保留 Responses 流结果 | 已适配（工具完整性、HTTP 流终态与用量，本站无独立 Responses WebSocket） |
 | 158 | 12-26 | [d95323c2](https://github.com/QuantumNous/new-api/commit/d95323c269f022b0a9c054d28b8560ac601783b4) | 转发 | OpenRouter Chat 保留 Messages 缓存提示 | 专项迁移（需与第 154 项一起区分 OpenRouter 的模型能力与显式缓存提示） |
 | 159 | 12-26 | [6dc37c48](https://github.com/QuantumNous/new-api/commit/6dc37c4824eac38c146e287104517a61d866a8a5) | 转发 | OpenAI Chat 转换保留 Claude 缓存控制 | 专项迁移（需先明确本站 DTO 的缓存字段与供应商允许的位置） |
 | 160 | 12-26 | [d95c0565](https://github.com/QuantumNous/new-api/commit/d95c05659af6cd1e4d568bc73cccc5dbe80a85f3) | 转发 | 跨 OpenAI 协议保留缓存控制 | 专项迁移（依赖第 159 项，需验证多次协议转换后缓存边界数量与顺序） |

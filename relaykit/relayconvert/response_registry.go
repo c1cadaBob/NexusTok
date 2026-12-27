@@ -93,6 +93,7 @@ type conversionDiagnosticKey struct {
 }
 
 type ResponseStreamState struct {
+	failed    bool
 	From      types.RelayFormat
 	To        types.RelayFormat
 	Converter string
@@ -340,6 +341,22 @@ func ConvertStreamResponseChunk(c context.Context, info convmeta.Meta, state *Re
 	if from != state.From {
 		return nil, fmt.Errorf("response stream converter %q expects %s response, got %s", state.Converter, state.From, from)
 	}
+	if state.failed {
+		return nil, errors.New("response stream has failed")
+	}
+	if state.From == types.RelayFormatOpenAIResponses && state.From != state.To {
+		event, err := asOAIResponsesStreamResponse(response)
+		if err != nil {
+			return nil, err
+		}
+		if kind := event.FailureType(); kind != "" {
+			state.failed = true
+			if event.Response != nil {
+				state.rememberUsage(UsageFromResponsesUsage(event.Response.Usage))
+			}
+			return nil, fmt.Errorf("responses stream error: %s", kind)
+		}
+	}
 	diagnostics := toolconv.InspectStreamResponse(state.From, state.To, response)
 	state.rememberDiagnostics(diagnostics)
 	if state.From == state.To {
@@ -360,6 +377,9 @@ func ConvertStreamResponseChunk(c context.Context, info convmeta.Meta, state *Re
 func FinalizeStreamResponse(c context.Context, info convmeta.Meta, state *ResponseStreamState) ([]ResponseResult, error) {
 	if state == nil {
 		return nil, errors.New("response stream state is required")
+	}
+	if state.failed {
+		return nil, nil
 	}
 	if info == nil && state.fallbackInfo != nil {
 		info = state.fallbackInfo
@@ -549,6 +569,10 @@ func executeStatelessStreamResponseSpec(c context.Context, info convmeta.Meta, f
 	var usage *dto.Usage
 	resultSteps := make([]ResponseStep, 0, len(steps))
 	for _, step := range steps {
+		if isNilResponse(current) {
+			current = nil
+			break
+		}
 		if step.ConvertStream == nil {
 			return nil, fmt.Errorf("response converter %q has no stream implementation", step.ID)
 		}
@@ -586,6 +610,9 @@ func newResponseStreamStateFromSpec(from types.RelayFormat, target types.RelayFo
 	for i, step := range steps {
 		if step.NewStreamState != nil {
 			stepStates[i] = step.NewStreamState(options)
+			if gemini, ok := stepStates[i].(*oaichat.ChatToGeminiStreamState); ok {
+				gemini.RequireToolFinish = from == types.RelayFormatClaude
+			}
 		}
 		resultSteps = append(resultSteps, ResponseStep{
 			Converter: step.ID,

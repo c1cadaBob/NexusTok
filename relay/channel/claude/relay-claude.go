@@ -179,6 +179,9 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	if c.GetInt("stream_frames_sent") > before {
 		observeClaudeDelivery(info, &claudeResponse)
+		if state, ok := info.ClaudeToChatStreamState.(*relayconvert.ClaudeToChatStreamState); ok && info.RelayFormat == types.RelayFormatOpenAI {
+			info.StreamOutputDelivered = state.HasOutput()
+		}
 		info.StreamDeliveredTextBytes = claudeInfo.ResponseText.Len()
 	}
 	return nil

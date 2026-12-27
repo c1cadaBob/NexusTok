@@ -211,6 +211,37 @@ func TestOaiResponsesToChatBufferedStreamHandlerReturnsJSONFromSSE(t *testing.T)
 	require.Contains(t, got, `"finish_reason":"tool_calls"`)
 }
 
+func TestResponsesBufferedToolRecoveryByFormat(t *testing.T) {
+	const text = `{"type":"message","id":"m","role":"assistant","content":[{"type":"output_text","text":"answer"}]}`
+	const pre = "data: " + `{"type":"response.output_item.done","output_index":0,"item":` + text + "}\n\n" +
+		"data: " + `{"type":"response.output_item.done","output_index":1,"item":{"type":"custom_tool_call","id":"fc","call_id":"call","name":"read","input":"raw input"}}` + "\n\n"
+	for _, tc := range []struct {
+		name                  string
+		format                types.RelayFormat
+		event, status, finish string
+	}{
+		{"Chat preserves custom input", types.RelayFormatOpenAI, "response.completed", `"completed"`, `"finish_reason":"tool_calls"`},
+		{"Claude cannot return custom results", types.RelayFormatClaude, "response.completed", `"completed"`, `"stop_reason":"end_turn"`},
+		{"incomplete with null status", types.RelayFormatOpenAI, "response.incomplete", "null", `"finish_reason":"length"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := pre + "data: " + `{"type":"` + tc.event + `","response":{"status":` + tc.status + `,"output":[` + text + "]}}\n\n"
+			c, w, resp, info := newResponsesChatTestContext(t, body, false)
+			info.RelayFormat = tc.format
+			_, apiErr := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			got := w.Body.String()
+			assert.Contains(t, got, tc.finish)
+			assert.Contains(t, got, "answer")
+			if tc.event == "response.completed" && tc.format == types.RelayFormatOpenAI {
+				assert.Contains(t, got, "raw input")
+			} else {
+				assert.NotContains(t, got, `"name":"read"`)
+			}
+		})
+	}
+}
+
 func TestOaiResponsesToChatBufferedStreamHandlerPreservesInterleavedClaudeContent(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)
@@ -395,4 +426,58 @@ func TestFailedFirstWriteDoesNotChargeOrRetry(t *testing.T) {
 	assert.True(t, types.IsSkipRetryError(apiErr))
 	assert.Nil(t, usage)
 	assert.Nil(t, info.PartialStreamUsage)
+}
+
+func TestBufferedResponsesMergePromptOnlyTerminal(t *testing.T) {
+	const (
+		early  = `data: {"type":"response.in_progress","response":{"usage":{"input_tokens":7,"input_tokens_details":{"cached_tokens":4},"output_tokens":12,"total_tokens":19}}}` + "\n"
+		prefix = `data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":9,"total_tokens":9`
+		end    = `},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"OK"}]}]}}` + "\n"
+	)
+	for _, tc := range []struct {
+		name, previous, details string
+		cached, output          int
+		estimated               bool
+	}{
+		{"terminal updates cache", early, `,"input_tokens_details":{"cached_tokens":3}`, 3, 12, false},
+		{"omitted cache preserves snapshot", early, "", 4, 12, false},
+		{"explicit zero clears cache", early, `,"input_tokens_details":{"cached_tokens":0}`, 0, 12, false},
+		{"estimated output", "", "", 0, service.EstimateTokenByModel("gpt-test", "OK"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, w, resp, info := newResponsesChatTestContext(t, tc.previous+prefix+tc.details+end, false)
+			usage, err := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+			require.Nil(t, err)
+			var result dto.OpenAITextResponse
+			require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+			for _, u := range []*dto.Usage{usage, &result.Usage} {
+				require.NotNil(t, u)
+				assert.Equal(t, 9, u.PromptTokens)
+				assert.Equal(t, tc.cached, u.PromptTokensDetails.CachedTokens)
+				assert.Equal(t, tc.output, u.CompletionTokens)
+				assert.Equal(t, 9+tc.output, u.TotalTokens)
+			}
+			assert.Equal(t, tc.estimated, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
+		})
+	}
+}
+
+func TestBufferedResponsesEstimateIncludesRecoveredMessage(t *testing.T) {
+	const body = `data: {"type":"response.output_text.delta","output_index":0,"item_id":"m1","delta":"Hello"}
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m1","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}}
+data: {"type":"response.output_item.done","output_index":1,"item":{"type":"message","id":"m2","role":"assistant","content":[{"type":"output_text","text":"Here is the rest of the answer."}]}}
+data: {"type":"response.completed","response":{"status":"completed","output":[]}}
+`
+	c, w, resp, info := newResponsesChatTestContext(t, body, false)
+	usage, err := OaiResponsesToChatBufferedStreamHandler(c, info, resp)
+	require.Nil(t, err)
+	var result dto.OpenAITextResponse
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+	require.Len(t, result.Choices, 1)
+	answer := result.Choices[0].Message.StringContent()
+	assert.Equal(t, "Hello\n\nHere is the rest of the answer.", answer)
+	want := service.EstimateTokenByModel(info.UpstreamModelName, answer)
+	assert.Equal(t, want, usage.CompletionTokens)
+	assert.Equal(t, want, result.Usage.CompletionTokens)
+	assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
 }

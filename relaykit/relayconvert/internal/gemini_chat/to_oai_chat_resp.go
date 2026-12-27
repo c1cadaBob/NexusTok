@@ -735,7 +735,11 @@ func (s *GeminiToChatStreamState) terminalChunk(model string, finishReason strin
 }
 
 func geminiResponseToolCall(item *dto.GeminiPart) *dto.ToolCallResponse {
-	argsBytes, err := kitutil.Marshal(item.FunctionCall.Arguments)
+	args := item.FunctionCall.Arguments
+	if args == nil {
+		args = map[string]any{}
+	}
+	argsBytes, err := kitutil.Marshal(args)
 	if err != nil {
 		return nil
 	}

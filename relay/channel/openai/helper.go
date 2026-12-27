@@ -101,6 +101,8 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 	}
 
 	if finalUsage != nil {
+		// 末帧使用已按渠道归一的缓存用量，避免原始帧覆盖规范化值。
+		streamResponse.Usage = finalUsage
 		state.Usage = dto.MergeUsageNonZero(state.Usage, finalUsage)
 	}
 	// 最后一帧也可能是唯一一帧，统一在成功解码后计数。
@@ -114,6 +116,9 @@ func handleClaudeFormat(c *gin.Context, data string, info *relaycommon.RelayInfo
 		return fmt.Errorf("expected Claude stream responses, got %T", result.Value)
 	}
 	for _, resp := range claudeResponses {
+		if resp.Type == "error" {
+			return fmt.Errorf("Claude 流式转换失败")
+		}
 		if err := helper.ClaudeData(c, *resp); err != nil {
 			return err
 		}
@@ -271,7 +276,14 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 		if err := handleClaudeFormat(c, lastStreamData, info, usage); err != nil {
 			return err
 		}
-		info.ClaudeConvertInfo.Done = true
+		for _, event := range relayconvert.FinalizeStreamResponseOpenAI2Claude(info) {
+			if event.Type == "error" {
+				return fmt.Errorf("Claude 工具参数不完整")
+			}
+			if err := helper.ClaudeData(c, *event); err != nil {
+				return err
+			}
+		}
 
 	case types.RelayFormatGemini:
 		var streamResponse dto.ChatCompletionsStreamResponse
@@ -317,24 +329,6 @@ func decodeResponsesFrame(data string, event *dto.ResponsesStreamResponse) error
 		event.Type = "error"
 	}
 	return nil
-}
-
-// 失败事件的内容可能含上游地址和内部信息，只按类型及状态判定。
-func responsesFailed(event *dto.ResponsesStreamResponse) bool {
-	switch event.Type {
-	case "error", "response.error", "response.failed", "response.cancelled", "response.canceled":
-		return true
-	}
-	if event.Response != nil {
-		var status string
-		_ = common.Unmarshal(event.Response.Status, &status)
-		switch strings.ToLower(strings.TrimSpace(status)) {
-		case "failed", "cancelled", "canceled":
-			return true
-		}
-		return event.Response.GetOpenAIError() != nil
-	}
-	return false
 }
 
 func responsesHasOutput(event *dto.ResponsesStreamResponse) bool {

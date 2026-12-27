@@ -1,7 +1,6 @@
 package claude
 
 import (
-	"github.com/c1cadaBob/NexusTok/constant"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/constant"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
@@ -119,7 +119,8 @@ func TestFormatClaudeResponseInfo_MessageDelta_FullUsage(t *testing.T) {
 
 	// message_delta 带完整 usage（原生 Anthropic 场景）
 	claudeResponse := &dto.ClaudeResponse{
-		Type: "message_delta",
+		Type:  "message_delta",
+		Delta: &dto.ClaudeMediaMessage{StopReason: commonPointer("end_turn")},
 		Usage: &dto.ClaudeUsage{
 			InputTokens:              100,
 			OutputTokens:             200,
@@ -163,7 +164,8 @@ func TestFormatClaudeResponseInfo_MessageDelta_OnlyOutputTokens(t *testing.T) {
 
 	// Bedrock 的 message_delta 只有 output_tokens，缺少 input_tokens 和 cache 字段
 	claudeResponse := &dto.ClaudeResponse{
-		Type: "message_delta",
+		Type:  "message_delta",
+		Delta: &dto.ClaudeMediaMessage{StopReason: commonPointer("end_turn")},
 		Usage: &dto.ClaudeUsage{
 			OutputTokens: 200,
 			// InputTokens, CacheCreationInputTokens, CacheReadInputTokens 都是 0
@@ -528,5 +530,89 @@ func TestClaudeStreamInterruption(t *testing.T) {
 			assert.NotContains(t, rec.Body.String(), "message_stop")
 			assert.NotContains(t, rec.Body.String(), "[DONE]")
 		})
+	}
+}
+
+func TestClaudeToChatThinkingBlocks(t *testing.T) {
+	var in dto.ClaudeResponse
+	require.NoError(t, common.UnmarshalJsonStr(`{"type":"message","id":"msg_1","stop_reason":"tool_use","content":[
+		{"type":"thinking","thinking":"first "},{"type":"text","text":"answer"},
+		{"type":"redacted_thinking","data":"hidden"},{"type":"thinking","thinking":"second"},
+		{"type":"tool_use","id":"t","name":"read","input":{}}]}`, &in))
+	out := ResponseClaude2OpenAI(&in)
+	require.Len(t, out.Choices, 1)
+	msg := out.Choices[0].Message
+	assert.Equal(t, "first second", msg.GetReasoningContent())
+	assert.Equal(t, "answer", msg.StringContent())
+	assert.Len(t, msg.ParseToolCalls(), 1)
+}
+
+func TestClaudeToolCompletionByFormat(t *testing.T) {
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const (
+		start      = `{"type":"message_start","message":{"id":"msg","model":"claude"}}`
+		call       = `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t","name":"read","input":{}}}`
+		part       = `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"id\":"}}`
+		rest       = `{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"7}"}}`
+		closeBlock = `{"type":"content_block_stop","index":0}`
+		stop       = `{"type":"message_stop"}`
+	)
+	for _, tc := range []struct {
+		name     string
+		frames   []string
+		complete bool
+	}{
+		{"complete", []string{call, part, rest, closeBlock, stop}, true},
+		{"no parameters", []string{call, closeBlock, stop}, true},
+		{"missing ID", []string{strings.Replace(call, `"id":"t",`, "", 1), closeBlock, stop}, false},
+		{"missing name", []string{strings.Replace(call, `"name":"read",`, "", 1), closeBlock, stop}, false},
+		{"truncated JSON", []string{call, part, closeBlock, stop}, false},
+		{"explicit limit", []string{call, part, closeBlock, `{"type":"message_delta","delta":{"stop_reason":"max_tokens"}}`, stop}, false},
+		{"replayed start", []string{call, part, call, rest, closeBlock, stop}, true},
+		{"conflicting start", []string{call, strings.Replace(call, `"id":"t"`, `"id":"other"`, 1), closeBlock, stop}, false},
+		{"unclosed block", []string{call, part, rest, stop}, false},
+		{"usage only", []string{call, part, rest, closeBlock, `{"type":"message_delta","usage":{"output_tokens":3}}`}, false},
+		{"bare EOF", []string{call, part, rest, closeBlock}, false},
+	} {
+		for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatGemini} {
+			t.Run(tc.name+"/"+string(format), func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+				info := &relaycommon.RelayInfo{RelayFormat: format, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude"}, StreamStatus: relaycommon.NewStreamStatus()}
+				var bodyBuilder strings.Builder
+				for _, frame := range append([]string{start}, tc.frames...) {
+					bodyBuilder.WriteString("data: " + frame + "\n\n")
+				}
+				resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(bodyBuilder.String()))}
+				_, apiErr := ClaudeStreamHandler(c, resp, info)
+				if tc.name == "usage only" || tc.name == "bare EOF" {
+					require.NotNil(t, apiErr)
+				}
+				if tc.complete {
+					require.Nil(t, apiErr)
+				}
+				body := w.Body.String()
+				if format == types.RelayFormatGemini {
+					assert.Equal(t, tc.complete, strings.Contains(body, `"functionCall":`), body)
+					assert.Equal(t, tc.complete, strings.Contains(body, `"finishReason":"STOP"`), body)
+					if tc.name == "complete" || tc.name == "replayed start" {
+						assert.Contains(t, body, `"id":7`)
+						assert.Equal(t, 1, strings.Count(body, `"functionCall":`))
+					}
+					if tc.name == "explicit limit" {
+						assert.Contains(t, body, `"finishReason":"MAX_TOKENS"`)
+					}
+				} else {
+					assert.Equal(t, tc.complete, strings.Contains(body, `"finish_reason":"tool_calls"`), body)
+					assert.NotContains(t, body, `"finish_reason":"stop"`)
+					if tc.name == "explicit limit" {
+						assert.Contains(t, body, `"finish_reason":"length"`)
+					}
+				}
+			})
+		}
 	}
 }

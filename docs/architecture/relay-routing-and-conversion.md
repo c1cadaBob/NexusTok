@@ -335,3 +335,9 @@ NewAPI 与 Sub2API 的管理地址和 Relay 地址分开保存：
 **变更前** Chat 与 Responses 间的自定义工具会丢失类型、语法、选择或原始输入，Claude 不接受工具顶层组合约束。
 
 **变更后** 复用工具编解码与流式状态，Chat 转 Responses 支持扁平和嵌套 custom、tool_choice、grammar，反向输出嵌套定义并关联 tool 结果。自定义工具用 input，普通函数用 arguments。Claude 工具仅展开顶层 oneOf、anyOf、allOf，前两者取分支必填交集，后者取并集，再合并顶层必填。同名差异保留为属性内 anyOf。扁平定义仅在转 Responses 时启用，嵌套定义显式存在时优先，空名称直接返回转换错误。
+
+## 2026-12-27 流式工具结束与 Responses 缓冲输出恢复
+
+**变更前** 跨协议时混合内容块、并行调用和多段思考可能丢失，Claude 只报用量也可能被当作结束，Responses 终帧缺输出时可能漏掉正文或工具。
+
+**变更后** Chat 转 Messages 按块顺序发送并校验工具参数。Claude 转 Chat 合并多段思考，仅明确停止时补结束原因，未闭合、缺标识或参数损坏的工具不补成功调用。Responses 缓冲按事件索引、标识和终帧合并正文与完整工具，歧义、中断或取消时不恢复工具，自定义工具仅恢复给 Chat。流式工具参数校验缓冲上限为 8 MiB。切换渠道时重建转换状态。Responses 同时识别 canceled、cancelled 和 failed，失败后禁止再次补成功帧。

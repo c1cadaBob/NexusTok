@@ -348,9 +348,24 @@ type OpenAIResponsesResponse struct {
 	Metadata           json.RawMessage    `json:"metadata"`
 }
 
+func (o *OpenAIResponsesResponse) MarkIncomplete() {
+	if status := o.StatusString(); status == "" || status == "completed" {
+		o.Status = []byte(`"incomplete"`)
+	}
+}
+
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构
 func (o *OpenAIResponsesResponse) GetOpenAIError() *types.OpenAIError {
 	return GetOpenAIError(o.Error)
+}
+
+func (o *OpenAIResponsesResponse) StatusString() string {
+	if o == nil || len(o.Status) == 0 {
+		return ""
+	}
+	var status string
+	_ = kitutil.Unmarshal(o.Status, &status)
+	return strings.TrimSpace(status)
 }
 
 type IncompleteDetails struct {
@@ -575,6 +590,54 @@ type ResponsesStreamResponse struct {
 	SummaryIndex *int                           `json:"summary_index,omitempty"`
 	ItemID       string                         `json:"item_id,omitempty"`
 	Part         *ResponsesReasoningSummaryPart `json:"part,omitempty"`
+}
+
+const ResponsesEventCancelled = "response.cancelled"
+
+func (e *ResponsesStreamResponse) eventType() string {
+	if e.Type == "response.canceled" {
+		return ResponsesEventCancelled
+	}
+	return e.Type
+}
+
+func (e *ResponsesStreamResponse) IsTerminal() bool {
+	if e == nil {
+		return false
+	}
+	switch e.eventType() {
+	case "response.completed", "response.done", "response.incomplete", "response.failed", ResponsesEventCancelled:
+		return true
+	}
+	return false
+}
+
+func (e *ResponsesStreamResponse) FailureType() string {
+	if e == nil {
+		return ""
+	}
+	switch kind := e.eventType(); kind {
+	case "error", "response.error", "response.failed", ResponsesEventCancelled:
+		return kind
+	}
+	if e.Response != nil && e.Response.GetOpenAIError() != nil {
+		return "error"
+	}
+	return e.Response.FailureType()
+}
+
+func (o *OpenAIResponsesResponse) FailureType() string {
+	switch strings.ToLower(o.StatusString()) {
+	case "failed":
+		return "error"
+	case "cancelled", "canceled":
+		return ResponsesEventCancelled
+	}
+	return ""
+}
+
+func (e *ResponsesStreamResponse) IsFailure() bool {
+	return e.FailureType() != ""
 }
 
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构

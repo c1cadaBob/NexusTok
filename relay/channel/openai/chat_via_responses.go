@@ -18,6 +18,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -37,6 +38,9 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
+	if kind := responsesResp.FailureType(); kind != "" {
+		return nil, types.NewErrorWithStatusCode(fmt.Errorf("上游 Responses 请求未完成 (%s)", kind), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 	if oaiError := responsesResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
@@ -61,7 +65,9 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	defer service.CloseResponseBodyGracefully(resp)
 
 	accumulator := relayconvert.NewResponsesBufferedAccumulator()
+	accumulator.SkipCustomToolRecovery = info.RelayFormat != types.RelayFormatOpenAI
 	var finalResponse *dto.OpenAIResponsesResponse
+	var snapshots *dto.Usage
 	var streamErr *types.NewAPIError
 
 	scanner := helper.NewStreamScanner(resp.Body)
@@ -86,8 +92,18 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			break
 		}
-		if responsesFailed(&streamResp) {
+		if streamResp.IsFailure() {
 			return nil, helper.StreamFailure(c, info, true, nil)
+		}
+		if streamResp.Response != nil && streamResp.Response.Usage != nil {
+			snapshots = dto.MergeUsageNonZero(snapshots, streamResp.Response.Usage)
+			// 显式零覆盖之前的缓存命中量，省略字段则保留。
+			if details := streamResp.Response.Usage.InputTokensDetails; details != nil && gjson.Get(data, "response.usage.input_tokens_details.cached_tokens").Exists() {
+				if snapshots.InputTokensDetails == nil {
+					snapshots.InputTokensDetails = &dto.InputTokenDetails{}
+				}
+				snapshots.InputTokensDetails.CachedTokens = details.CachedTokens
+			}
 		}
 		accumulator.ProcessEvent(&streamResp)
 		switch streamResp.Type {
@@ -97,9 +113,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 				if finalResponse == nil {
 					finalResponse = &dto.OpenAIResponsesResponse{}
 				}
-				if len(finalResponse.Status) == 0 {
-					finalResponse.Status = []byte(`"incomplete"`)
-				}
+				finalResponse.MarkIncomplete()
 			}
 		}
 		if streamErr != nil || finalResponse != nil {
@@ -116,6 +130,18 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		return nil, helper.StreamFailure(c, info, true, nil)
 	}
 	accumulator.SupplementResponseOutput(finalResponse)
+	if snapshots != nil {
+		if snapshots.OutputTokens == 0 {
+			text := service.ExtractOutputTextFromResponses(finalResponse)
+			if text != "" {
+				snapshots.OutputTokens = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens()).CompletionTokens
+			}
+		}
+		if snapshots.InputTokens > 0 || snapshots.OutputTokens > 0 {
+			snapshots.TotalTokens = snapshots.InputTokens + snapshots.OutputTokens
+		}
+		finalResponse.Usage = snapshots
+	}
 
 	responseValue, usage, err := convertResponsesResponseForClient(c, info, finalResponse)
 	if err != nil {
@@ -252,14 +278,14 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 
 		if streamResp.Response != nil && streamResp.Response.Usage != nil {
-			partial = relayconvert.NormalizeResponsesUsage(streamResp.Response.Usage)
+			partial = dto.MergeUsageNonZero(partial, relayconvert.NormalizeResponsesUsage(streamResp.Response.Usage))
 		}
-		if responsesFailed(&streamResp) {
+		if streamResp.IsFailure() {
 			streamErr = types.NewError(fmt.Errorf("上游流式响应中断"), types.ErrorCodeBadResponse)
 			sr.Stop(streamErr)
 			return
 		}
-		if streamResp.Type == "response.completed" || streamResp.Type == "response.done" || streamResp.Type == "response.incomplete" {
+		if streamResp.IsTerminal() {
 			info.StreamTerminal = true
 		}
 		before := c.GetInt("stream_frames_sent")
