@@ -1,25 +1,25 @@
 # New API 在 2026 年 11 月 8 日之后的变更与 NexusTok 适配清单
 
-核查日期为 2026-12-26。上游为 [QuantumNous/new-api](https://github.com/QuantumNous/new-api)，本地比对起点为 NexusTok [6bc290fe](https://github.com/c1cadaBob/NexusTok/commit/6bc290fe49ca436b0aada7906db1ce0729d64a52)。本页区分上游已做的改动和本站实际纳入的修复。
+上游快照核查日期为 2026-12-26，本站适配结果更新至 2026-12-27。上游为 [QuantumNous/new-api](https://github.com/QuantumNous/new-api)，本地比对起点为 NexusTok [6bc290fe](https://github.com/c1cadaBob/NexusTok/commit/6bc290fe49ca436b0aada7906db1ce0729d64a52)。本页区分上游已做的改动和本站实际纳入的修复。
 
 ## 适配结论
 
-截至 2026-12-26，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**四阶段共 54 个代码提交涉及 75 条上游记录**。其中 57 条已修复、13 条按本站接口适配、5 条仅修复部分内容。其余 88 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
+截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**五阶段共 56 个代码提交涉及 78 条上游记录**。其中 59 条已修复、14 条按本站接口适配、5 条仅修复部分内容。其余 85 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
 
 | 处理结果 | 数量 | 如何阅读 |
 | --- | ---: | --- |
-| 已修复 | 57 | 本站对应路径已修改并验证，详情见下方本地提交 |
-| 已适配 | 13 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 11、73、80、96、102、116、120、127、129、135、142、143、150 项 |
+| 已修复 | 59 | 本站对应路径已修改并验证，详情见下方本地提交 |
+| 已适配 | 14 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 11、73、79、80、96、102、116、120、127、129、135、142、143、150 项 |
 | 部分修复 | 5 | 第 7、8、97、105、145 项只覆盖表中注明的部分 |
 | 已具备 | 2 | 第 23、74 项已由原有组件处理，无需重复修改 |
-| 后续优先 | 4 | 涉及媒体、诊断和路由状态码，验收条件见下文，尚未移植 |
+| 后续优先 | 1 | 第 62 项涉及模型未配置与临时不可用的状态码区分，验收条件见下文 |
 | 专项迁移 | 27 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
 | 可选功能 | 13 | 需要增加部署选项、模型、渠道或改变产品策略，未开启 |
 | 不适用 | 17 | 缺少前置模块、配置或界面，直接套用补丁没有对应入口 |
 | 维护 | 23 | 上游自有文档、工作流、版本号或依赖组合，未同步 |
 | 已撤回 | 2 | 第 60、61 项相互抵消 |
 
-[查看第四阶段结果](#第四阶段账号安全和渠道管理权限) · [查看第三阶段结果](#第三阶段支付一致性和订单履约) · [查看第二阶段结果](#第二阶段资金一致性和流式请求异常) · [查看本站提交](#本站代码提交对照) · [查看后续优先事项](#后续优先事项与验收条件) · [按版本查看全部记录](#逐项清单) · [查看测试和复现命令](#验证记录)
+[查看第五阶段结果](#第五阶段任务媒体下载和错误诊断信息安全) · [查看第四阶段结果](#第四阶段账号安全和渠道管理权限) · [查看第三阶段结果](#第三阶段支付一致性和订单履约) · [查看第二阶段结果](#第二阶段资金一致性和流式请求异常) · [查看本站提交](#本站代码提交对照) · [查看后续优先事项](#后续优先事项与验收条件) · [按版本查看全部记录](#逐项清单) · [查看测试和复现命令](#验证记录)
 
 ## 范围与复核方法
 
@@ -177,6 +177,24 @@
 4. 普通管理员仍可按授权维护路由。自定义管理客户端应省略不可见的配置字段，避免把精简视图作为完整设置回传。编辑任务插件渠道还需要绑定权限。渠道地址只向普通视图展示 HTTP(S) 来源，短密钥完全隐藏，长密钥最多保留前四字节。详见[渠道权限](architecture/authentication-and-authorization.md)与[密钥调度](key-routing-strategy.md)。
 5. 采用 ClickHouse 24.8 日志库时需要启用实验性 JSON。直接查询 `audit_logs.other` 的报表工具需兼容该版本的 `nexustok_audit_v1` 文本字段。本站审计接口同时识别这种记录和原生 JSON，未迁移历史日志。见[数据存储](architecture/data-cache-and-background-jobs.md)。
 
+### 第五阶段任务媒体下载和错误诊断信息安全
+
+2026-12-27，从 [b4af77fe](https://github.com/c1cadaBob/NexusTok/commit/b4af77fe9165252c9c854a93e366d69a6dd5c1ca) 继续核对原清单。两个代码提交覆盖第 36、79、100 项。
+
+**变更前** 私有渠道的插件可以提交、查询任务，下载同一渠道的产物时却可能被公共抓取策略拦截。中继、流式失败事件、任务和使用日志的错误过滤范围不一致，可能返回内部地址、驱动信息或带凭据的连接参数。
+
+**变更后** 只有经过插件校验且与原渠道同源的非 `credentialless` 请求才复用渠道传输。错误在公开输出、写入及历史读取时处理，保留原有内部判断、业务媒体字段和日志权限。
+
+| 本站提交 | 上游序号 | 本站实际变更 |
+| --- | --- | --- |
+| [fa5cbe97](https://github.com/c1cadaBob/NexusTok/commit/fa5cbe9709b12514ad8de894167a61652f465165) | 36 | 视频和产物入口按协议、主机和有效端口比对原渠道，逐跳检查重定向。复用原有代理和 TLS 校验。旧链接、无凭据请求与额外允许的主机仍受公共抓取限制 |
+| [86fb8e9c](https://github.com/c1cadaBob/NexusTok/commit/86fb8e9c1194f50b29d8dfba875e7ce162b68daa) | 79、100 | 统一中继、渠道测试、任务、使用日志、健康样本和后台任务的错误处理。保护两类 Responses 失败事件、数据库查询错误及 HTTP 异常响应。本站没有使用日志明细 CSV 接口，按实际查询入口适配 |
+
+**升级和使用**
+
+- 无需修改全局私网抓取设置或数据库结构。只有带任务插件执行快照并满足[同源下载条件](architecture/tasks-and-plugins.md#2026-12-27-私有渠道任务媒体下载)的请求走渠道传输。证书仍需有效。旧成功任务中的合法媒体地址保留兼容读取，失败原因不会用作下载地址。
+- 识别出的网络异常显示为 `Network connection failed or server not responding`。排查时可结合请求 ID、HTTP 状态码、业务错误码、渠道编号和流结束原因。查看权限与[密钥健康策略](key-routing-strategy.md)保持原样。历史记录在相关接口读取时过滤，未批量重写数据库或已有进程日志。详见[诊断范围](architecture/data-cache-and-background-jobs.md#2026-12-27-使用日志数据库和后台任务的错误信息)和[第五阶段验证记录](#第五阶段验证记录)。
+
 ### 对现有使用方式的影响
 
 - **密钥优先级为 0 时仍跨渠道同档调度**。其他密钥的排序和权重、平台映射及可用模型限制保持原样。普通中继的本地转换错误和下游断开不计入密钥失败窗口。已识别的上游中断计入失败，已写出响应时停止重试。手动测试和自动恢复策略保持原样。详见[密钥调度策略](key-routing-strategy.md)。
@@ -185,16 +203,15 @@
 - **协议转换与任务执行**继续使用独立 `relaykit`、现有适配器和 Sobek 宿主。调整内置豆包、Google Veo、Vidu 插件，不覆盖用户自定义副本。渠道能力的变化见[能力矩阵](architecture/provider-capability-matrix.md)，具体流处理、轮询和插件行为见[请求转换](architecture/relay-routing-and-conversion.md)和[任务与插件](architecture/tasks-and-plugins.md)。
 - **部署前请核对渠道余额刷新间隔**。`CHANNEL_UPDATE_FREQUENCY` 的单位为分钟。未设置、设为 0 或设为负整数时不启用刷新，非整数或超范围会使启动校验失败。生产和开发 Compose 为应用预留三分钟停机时间。存量部署要同步配置并在更新容器后生效，单独拉取镜像不会更新本地 Compose 文件。部署参数、文案与前端预览不改变供应商能力，不单独增加矩阵条目。
 
-各批变更前后的详细差异见[实现偏差登记](architecture/implementation-deviations.md)中 2026-12-26 的对应记录。
+各批变更前后的详细差异见[实现偏差登记](architecture/implementation-deviations.md)中 2026-12-26 和 2026-12-27 的对应记录。
 
 ## 后续优先事项与验收条件
 
-下表列出剩余 4 项优先事项。其余需要成组迁移或独立选择是否启用的内容，在逐项清单中说明。这里列出的测试条件用于后续实施，本次未对这些改造给出通过结论。
+下表列出剩余 1 项优先事项。其余需要成组迁移或独立选择是否启用的内容，在逐项清单中说明。这里列出的测试条件用于后续实施，本次未对这些改造给出通过结论。
 
 | 建议顺序 | 上游序号 | 需要确认的结果 |
 | --- | --- | --- |
-| 1. 媒体和诊断 | 36、79、100 | 分开验证公共与私有媒体下载、目标及重定向限制、外部错误、诊断存储和不同角色导出的字段 |
-| 2. 路由状态码 | 62 | 本站 `model/ability.go` 跳过平台站点的普通能力写入，`model/upstream_routing.go` 另有平台映射，`model/channel_cache.go` 还会筛选密钥健康。验证缓存开关、自动分组、模型未配置、渠道禁用、临时无可用密钥和查询失败后，才能可靠区分 404 与 503 |
+| 路由状态码 | 62 | 本站 `model/ability.go` 跳过平台站点的普通能力写入，`model/upstream_routing.go` 另有平台映射，`model/channel_cache.go` 还会筛选密钥健康。验证缓存开关、自动分组、模型未配置、渠道禁用、临时无可用密钥和查询失败后，才能可靠区分 404 与 503 |
 
 ## 逐项清单
 
@@ -249,7 +266,7 @@
 | 33 | 11-20 | [329e899e](https://github.com/QuantumNous/new-api/commit/329e899ebeee564907ddd9298eb0e5182197ac9e) | 任务 | 修复图片任务插件的参数覆盖，补百炼用例 | 不适用（缺少对应图片协议的任务宿主，本站百炼任务插件仅提供视频） |
 | 34 | 11-20 | [4407b847](https://github.com/QuantumNous/new-api/commit/4407b8470f4a7e286247da2b59e674639d158dec) | 任务 | 进度 100% 但未结束时继续轮询 | 已修复 |
 | 35 | 11-20 | [5cc15921](https://github.com/QuantumNous/new-api/commit/5cc159213b0df1243acebfdb18cecb6f7879ddc4) | 任务 | JSON 输入也能构造纯文本 multipart | 已修复 |
-| 36 | 11-20 | [48f9df96](https://github.com/QuantumNous/new-api/commit/48f9df96ea7c68eae04a0f3687869f232f48929f) | 任务 | 修复私有渠道任务媒体下载 | 后续优先（需在现有目标地址和重定向限制下验证私有媒体与公共媒体下载） |
+| 36 | 11-20 | [48f9df96](https://github.com/QuantumNous/new-api/commit/48f9df96ea7c68eae04a0f3687869f232f48929f) | 任务 | 修复私有渠道任务媒体下载 | 已修复（插件同源下载复用原渠道，保留公共抓取、跨源和证书限制） |
 | 37 | 11-20 | [a85f7e84](https://github.com/QuantumNous/new-api/commit/a85f7e844d79e705d63d8a3ae38e05624861995e) | 转发 | Gemini 4 按模型家族前缀匹配 | 已修复 |
 | 38 | 11-20 | [ac1330c5](https://github.com/QuantumNous/new-api/commit/ac1330c5c86c3dccd560068706321050de15ea16) | 选配 | 可灵 4.0 增加横竖 4 比 3 尺寸 | 可选功能（本站可灵插件不含 4.0，独立增加尺寸会误报能力） |
 | 39 | 11-20 | [8542c9d6](https://github.com/QuantumNous/new-api/commit/8542c9d6490b4330fe18160930f81ae7428bc777) | 渠道 | 模型广场只显示当前可用分组 | 已修复 |
@@ -297,7 +314,7 @@
 | 76 | 12-10 | [bdad0460](https://github.com/QuantumNous/new-api/commit/bdad0460966bd8f20c3931d6d2b04f7f602b450a) | 转发 | 高级自定义渠道改写 Gemini 原生流地址 | 已修复 |
 | 77 | 12-12 | [bc4b67ac](https://github.com/QuantumNous/new-api/commit/bc4b67acf39f49ddda6133d65a90c52cb93043f6) | 插件 | 插件声明只读 GET 资源路由 | 不适用（未引入上游插件声明的资源路由，保留既有宿主权限检查） |
 | 78 | 12-13 | [20649adf](https://github.com/QuantumNous/new-api/commit/20649adf131345d2eb4bca20bda5eea50f06c535) | 转发 | GPT-6.3 Astra 使用 GPT-6 采样参数规则 | 已修复 |
-| 79 | 12-13 | [fc1800b3](https://github.com/QuantumNous/new-api/commit/fc1800b3977887350a0bb7940238b9b21bafd9e0) | 运维 | 规范对外错误、诊断和日志导出的字段 | 后续优先（本站区分管理员诊断与个人日志，需联测请求报错、导出和日志持久化） |
+| 79 | 12-13 | [fc1800b3](https://github.com/QuantumNous/new-api/commit/fc1800b3977887350a0bb7940238b9b21bafd9e0) | 运维 | 规范对外错误、诊断和日志导出的字段 | 已适配（按本站角色过滤使用日志，保护错误响应、任务、健康记录和数据库诊断。本站无使用日志明细 CSV 接口） |
 | 80 | 12-13 | [e9f1bef0](https://github.com/QuantumNous/new-api/commit/e9f1bef02d1dcf285127ce1dd41a324365537556) | 支付 | Stripe 订单关联服务端创建的结账会话 | 已适配（充值和订阅按服务端结账会话摘要定位，旧编号在途订单须独立核对） |
 | 81 | 12-13 | [3e216325](https://github.com/QuantumNous/new-api/commit/3e21632584a8a8c6e193f2549922fa87df232b77) | 依赖 | 升级 Go 压缩库 klauspost/compress | 已修复 |
 | 82 | 12-13 | [74e8edc8](https://github.com/QuantumNous/new-api/commit/74e8edc8dbeb991ee7f18a6c852df96311c80e7c) | 依赖 | 更新 Electron 的 cross-spawn | 维护（需按本站 Electron 锁文件独立验证桌面打包） |
@@ -318,7 +335,7 @@
 | 97 | 12-13 | [eb34206a](https://github.com/QuantumNous/new-api/commit/eb34206a16231ab7ba2ad86c1f9390fd446b0ead) | 界面 | 保留价格同步分页并说明控制台选项 | 部分修复（价格同步保留页码和每页行数，未更改计费编辑器与控制台布局） |
 | 98 | 12-13 | [d05ada25](https://github.com/QuantumNous/new-api/commit/d05ada256055c95403791fd32c3916fba6cfd6e8) | 选配 | 渠道可选择无输出失败免扣费 | 可选功能（涉及失败收费规则，须与第 101、145 项统一交付判定，保持现有收费配置） |
 | 99 | 12-13 | [db1ea6e9](https://github.com/QuantumNous/new-api/commit/db1ea6e9681286687f7ae7956c616fdb4ccbb9d7) | 日志 | 本人用量、RPM 和 TPM 按用户 ID 统计 | 已修复 |
-| 100 | 12-13 | [2802c7a9](https://github.com/QuantumNous/new-api/commit/2802c7a9e924d09c6fe3d2551d6ec6f6f8b45ba1) | 运维 | 对外错误与存储诊断隐藏网络细节 | 后续优先（与第 79 项一起核对网络错误的外部响应和内部存储范围） |
+| 100 | 12-13 | [2802c7a9](https://github.com/QuantumNous/new-api/commit/2802c7a9e924d09c6fe3d2551d6ec6f6f8b45ba1) | 运维 | 对外错误与存储诊断隐藏网络细节 | 已修复（过滤连接错误、流式失败事件和已保存的诊断字段，保留业务错误、媒体数据与内部判断） |
 | 101 | 12-13 | [f895c2e7](https://github.com/QuantumNous/new-api/commit/f895c2e77b98c7f59f2016d9a478a37183cdd03c) | 转发 | Claude 和 Bedrock 按实际送达输出判断重试与结算 | 已修复（本站 Claude 和 Bedrock 流区分写入失败、仅起始事件和实际输出，部分交付走统一结算） |
 | 102 | 12-13 | [1e7d0932](https://github.com/QuantumNous/new-api/commit/1e7d0932f4406ec169a805eb2d8ca2f8201eb4ff) | 账号 | 统一账户邮件的发送条件和外部响应 | 已适配（公开邮件按开关、限流与人机校验受理，投递成功才激活挑战。邮箱绑定保留独立操作证明） |
 | 103 | 12-13 | [75bc8dcf](https://github.com/QuantumNous/new-api/commit/75bc8dcf80e506f6b10667a4729bac5037f32a70) | 选配 | AstrLink 导入供应商入口 | 可选功能（外部工具配置导出需要单独定义数据范围与用户确认） |
@@ -389,6 +406,50 @@
 | 163 | 12-26 | [6a39352e](https://github.com/QuantumNous/new-api/commit/6a39352e3877376fc2b833503d34a0217c18b3e4) | 选配 | 从 Claude 会话派生 OpenAI 提示缓存键，可选启用 | 可选功能（从会话派生提示缓存键会改变跨请求关联，未启用，需独立验证用户与渠道隔离） |
 
 ## 验证记录
+
+### 第五阶段验证记录
+
+2026-12-27，核对至本站 [86fb8e9c](https://github.com/c1cadaBob/NexusTok/commit/86fb8e9c1194f50b29d8dfba875e7ce162b68daa)。变更前核对了私有渠道下载被公共抓取策略阻断、请求与诊断错误内容不一致的问题。变更后在 Go 1.26.6、Bun 1.3.14 和 Vitest 4.1.11 环境中复测。沿用 12 月 26 日的上游快照。
+
+| 验证范围 | 实测结果 |
+| --- | --- |
+| 媒体下载 | 通过。内置 Google 插件 1.0.3 与本地 HTTP、HTTPS、代理测试服务覆盖视频和产物入口、GET 与 HEAD、Range、条件头、同源跳转、跨源拒绝、旧地址、无凭据回退和证书校验。没有访问生产渠道 |
+| 错误与任务 | 通过。覆盖 OpenAI、Claude、Responses 两类失败事件、异常前后已写入状态、任务 429、嵌套连接信息、业务错误和大整数保留。回归时发现 Sora 失败任务的正常媒体 URL 被误删，收窄过滤范围后原用例通过 |
+| 主库 | SQLite 3.50.4、MySQL 8.2.0、PostgreSQL 15.19 均通过。覆盖错误翻译、行查询、活动任务幂等、迁移稳定性、审计空库与升级、密钥健康、未完成任务与失败任务写入和读取 |
+| 独立日志库 | SQLite 3.50.4、MySQL 8.2.0、PostgreSQL 15.19 和 ClickHouse 24.8.14.39 的使用日志可见范围及管理员成本统计通过。另验证独立 MySQL、PostgreSQL 和 ClickHouse 的审计新建与升级。ClickHouse 24.8 连接启用 `allow_experimental_json_type=1`。本阶段未改表结构 |
+| 构建和回归 | 主程序构建和主模块 43 个有测试的包通过。独立 `relaykit` 构建和 10 个有测试的包通过。前端类型检查与使用日志 16 个测试文件共 179 项通过，测试环境有 `scrollTo` 未实现提示 |
+
+**复测命令**
+
+以下主模块全量测试不注入外部数据库配置。真实数据库验证单独执行。主程序输出位置使用临时目录。
+
+```bash
+t="$(mktemp -d)"
+export GOMAXPROCS=4
+go test -p 2 ./controller ./middleware ./relay/channel/task/jsplugin -run 'TaskMedia|PrivateChannelMedia|Artifact|VideoProxy|ContentRequest|TestTaskAdaptorPreservesSoraVideoResponseFields' -count=1
+go test ./controller -run 'Test(PublicConnectionErrors|DiagnosticFailureResponses|DiscoveryAndWeChatFailureMessages|DiagnosticLogVisibility|FailedTaskDiagnostics|PrivateChannelMedia)' -count=1
+go test -p 1 ./... -count=1
+(cd relaykit && GOWORK=off go build ./... && GOWORK=off go test ./... -count=1)
+go build -o "$t/gateway" .
+(cd web && bun run typecheck && bunx vitest run --maxWorkers=3 src/features/usage-logs)
+```
+
+`$t` 为临时工作目录。数据库命令在单独环境运行，使用隔离测试库的 `TEST_MYSQL_DSN`、`TEST_POSTGRES_DSN`、`TEST_CLICKHOUSE_DSN` 与相应的 `AUDIT_MYSQL_DSN`、`AUDIT_POSTGRES_DSN`、`AUDIT_CLICKHOUSE_DSN`。SQLite 使用临时文件。下列数据库专项测试无跳过。
+
+```bash
+export GOMAXPROCS=4
+go test -p 1 ./model ./controller -count=1 -run 'Test(SanitizeDBError|GormLogger|MigrationSchemaStability|SystemTaskDatabaseCompatibility|AuditDatabaseMatrix|IndependentAuditLogStores|RoutingKeyHealthSamplePersistenceDatabaseMatrix)' -v
+go test -p 1 ./controller -run 'Test(ChannelErrorHealthDatabaseMatrix|UnfinishedTaskQueriesDatabaseMatrix)' -count=1 -v
+for d in sqlite mysql postgres; do
+  TEST_MANAGE_USER_DIALECT="$d" TEST_MANAGE_USER_SEPARATE_LOG_DB=1 go test ./controller -run 'Test(DiagnosticLogVisibility|AdminUpstreamCostStats|FailedTaskDiagnostics)' -count=1 -v
+done
+TEST_MANAGE_USER_CLICKHOUSE=1 go test ./controller -run 'Test(DiagnosticLogVisibility|AdminUpstreamCostStats)' -count=1 -v
+```
+
+**安全参考和验证边界**
+
+- 参考 [OWASP ASVS 5.0.0](https://github.com/OWASP/ASVS/tree/v5.0.0/5.0/en) 的服务端请求目标校验 V1.3.6、敏感日志 V16.2.5 和异常响应 V16.5.1。核对 OWASP 的[认证](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[OAuth 2.0](https://cheatsheetseries.owasp.org/cheatsheets/OAuth2_Cheat_Sheet.html)、[服务端请求防护](https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html)、[日志](https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html)和[错误处理](https://cheatsheetseries.owasp.org/cheatsheets/Error_Handling_Cheat_Sheet.html)指南。
+- 使用本地测试服务验证微信和 OIDC Discovery 失败消息，未改变认证协议、会话和管理权限。使用日志验证覆盖个人、令牌、管理员和超级管理员视图，未增加 CSV 导出。生产环境宜关闭调试，`DEBUG=true` 仍可能记录原始 SQL 参数、驱动错误与上游正文。覆盖范围限于已识别的错误类型和字段，无法保证任意第三方自由文本均被识别。本次未做全站合规评估。
 
 ### 第四阶段验证记录
 
