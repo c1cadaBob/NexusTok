@@ -2,6 +2,7 @@ package gemini
 
 import (
 	"bytes"
+	"encoding/base64"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -724,4 +725,76 @@ func TestGeminiInterruptedStream(t *testing.T) {
 			assert.NotContains(t, w.Body.String(), "private-upstream-detail")
 		})
 	}
+}
+
+func TestGeminiInlineOutputBilling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	audio := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "Audio/L16; rate=8000; channels=2", Data: base64.StdEncoding.EncodeToString(make([]byte, 3200))}}
+	image := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "IMAGE/png", Data: "aW1n"}}
+	empty := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "image/png"}}
+	prompt := dto.GeminiUsageMetadata{PromptTokenCount: 12, TotalTokenCount: 12, CandidatesTokensDetails: []dto.GeminiPromptTokensDetails{{Modality: "AUDIO", TokenCount: 75}}}
+	for _, tc := range []struct {
+		name              string
+		parts             []dto.GeminiPart
+		meta              dto.GeminiUsageMetadata
+		completion, audio int
+	}{
+		{"分片合并取整", []dto.GeminiPart{audio, audio, audio}, dto.GeminiUsageMetadata{}, 8, 8},
+		{"图音混合并替换旧明细", []dto.GeminiPart{image, audio}, prompt, 1403, 3},
+		{"空载荷忽略并清空旧音频", []dto.GeminiPart{image, empty}, prompt, 1400, 0},
+		{"实际上报优先", []dto.GeminiPart{image, audio}, dto.GeminiUsageMetadata{PromptTokenCount: 12, CandidatesTokenCount: 7, TotalTokenCount: 19}, 7, 0},
+		{"无法测量不收费", []dto.GeminiPart{empty,
+			{InlineData: &dto.GeminiInlineData{MimeType: "audio/mpeg", Data: "AAAA"}},
+			{InlineData: &dto.GeminiInlineData{MimeType: "audio/pcm; rate=1", Data: "AAAA"}},
+			{InlineData: &dto.GeminiInlineData{MimeType: "audio/pcm; rate=8000", Data: "AAAA"}},
+			{InlineData: &dto.GeminiInlineData{MimeType: "audio/pcm; rate=8000", Data: "!!!!"}},
+		}, dto.GeminiUsageMetadata{}, 0, 0},
+	} {
+		for _, mode := range []string{"JSON", "SSE"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+				info := &relaycommon.RelayInfo{DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-flash"}}
+				info.SetEstimatePromptTokens(12)
+				response := dto.GeminiChatResponse{UsageMetadata: tc.meta, Candidates: []dto.GeminiChatCandidate{{Content: dto.GeminiChatContent{Parts: tc.parts}}}}
+				var usage dto.Usage
+				if mode == "JSON" {
+					usage = buildUsageFromGeminiResponse(c, info, &response)
+				} else {
+					var body strings.Builder
+					for _, part := range tc.parts {
+						response.Candidates[0].Content.Parts = []dto.GeminiPart{part}
+						frame, err := common.Marshal(response)
+						require.NoError(t, err)
+						body.WriteString("data: " + string(frame) + "\n\n")
+					}
+					body.WriteString("data: [DONE]\n\n")
+					stream, apiErr := geminiStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body.String()))}, func(string, *dto.GeminiChatResponse) bool { return true })
+					require.Nil(t, apiErr)
+					require.NotNil(t, stream)
+					usage = *stream
+				}
+				require.NotNil(t, usage.BillingUsage)
+				settled, ok := usage.BillingUsage.CanonicalUsage()
+				require.True(t, ok)
+				assert.Equal(t, tc.completion, usage.CompletionTokens)
+				assert.Equal(t, tc.completion, settled.CompletionTokens)
+				assert.Equal(t, tc.audio, settled.CompletionTokenDetails.AudioTokens)
+				assert.Equal(t, 12+tc.completion, usage.TotalTokens)
+			})
+		}
+	}
+}
+
+func TestGeminiInlineEstimateBounds(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-2.5-flash"}}
+	usage := &dto.Usage{}
+	patchGeminiZeroCompletionUsage(c, info, usage, "", geminiInlineOutput{audio: geminiAudioLimit})
+	require.NotNil(t, info.QuotaClamp)
+	assert.Equal(t, common.MaxQuota, usage.CompletionTokens)
+	assert.Equal(t, common.MaxQuota, usage.CompletionTokenDetails.AudioTokens)
 }

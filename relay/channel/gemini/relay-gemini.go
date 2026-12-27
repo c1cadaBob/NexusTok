@@ -2,11 +2,15 @@ package gemini
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,30 +42,41 @@ func attachEstimatedGeminiBillingUsage(usage *dto.Usage) *dto.Usage {
 	return usage
 }
 
-// patchGeminiZeroCompletionUsage estimates completion tokens locally when upstream
-// usageMetadata was billable but reported zero completion tokens even though output
-// content was actually received. Typical case: the client aborts a stream before the
-// final chunk that carries candidatesTokenCount, leaving prompt-only metadata; without
-// this patch the output side would settle at zero quota.
-func patchGeminiZeroCompletionUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, responseText string, imageCount int) {
-	if usage == nil || usage.CompletionTokens > 0 {
-		return
-	}
-	if responseText == "" && imageCount == 0 {
+// 上游已报告输出量时直接采用。缺量时沿用文本优先策略，只有没有文本令牌才估算媒体。
+func patchGeminiZeroCompletionUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, responseText string, media geminiInlineOutput) {
+	if usage.CompletionTokens != 0 || (responseText == "" && media.images == 0 && media.audio == 0) {
 		return
 	}
 	estimated := service.ResponseText2Usage(c, responseText, info.UpstreamModelName, usage.PromptTokens)
 	usage.CompletionTokens = estimated.CompletionTokens
-	if imageCount != 0 && usage.CompletionTokens == 0 {
-		usage.CompletionTokens = imageCount * 1400
+	useMedia := usage.CompletionTokens == 0 && (media.images > 0 || media.audio > 0)
+	if useMedia {
+		// 先汇总所有分片的时长再向上取整，不能按片收取最低一枚令牌。
+		seconds, remainder := media.audio/time.Second, media.audio%time.Second
+		audio, clamp := common.QuotaFromFloatChecked(float64(seconds)*25 + float64((remainder*25+time.Second-1)/time.Second))
+		if info.QuotaClamp == nil {
+			info.QuotaClamp = clamp
+		}
+		usage.CompletionTokenDetails.AudioTokens = audio
+		usage.CompletionTokens, clamp = common.QuotaFromFloatChecked(float64(media.images)*1400 + float64(audio))
+		if info.QuotaClamp == nil {
+			info.QuotaClamp = clamp
+		}
 	}
 	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-	// Settlement prefers BillingUsage, so fill the missing completion in the
-	// original upstream dialect without discarding cache or modality details.
-	if usage.BillingUsage != nil {
-		usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
-	} else {
-		usage.BillingUsage = dto.NewEstimatedGeminiChatBillingUsage(usage)
+	if usage.BillingUsage == nil {
+		attachEstimatedGeminiBillingUsage(usage)
+		return
+	}
+	// 保留缓存、输入模态和原始响应，避免结算时再次叠加过期的音频明细。
+	usage.BillingUsage = dto.CloneBillingUsageWithEstimatedCompletion(usage.BillingUsage, usage.CompletionTokens)
+	if metadata := usage.BillingUsage.GeminiUsageMetadata; useMedia && metadata != nil {
+		metadata.CandidatesTokensDetails = slices.DeleteFunc(metadata.CandidatesTokensDetails, func(detail dto.GeminiPromptTokensDetails) bool {
+			return strings.EqualFold(strings.TrimSpace(detail.Modality), "AUDIO")
+		})
+		if audio := usage.CompletionTokenDetails.AudioTokens; audio > 0 {
+			metadata.CandidatesTokensDetails = append(metadata.CandidatesTokensDetails, dto.GeminiPromptTokensDetails{Modality: "AUDIO", TokenCount: audio})
+		}
 	}
 }
 
@@ -110,30 +125,80 @@ func countGeminiBillableFunctionCalls(info *relaycommon.RelayInfo, response *dto
 }
 
 func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) dto.Usage {
-	metadata := response.GetUsageMetadata()
-	if dto.HasGeminiUsageMetadataTokens(metadata) {
-		usage := buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
-		patchGeminiZeroCompletionUsage(c, info, &usage, geminiResponseUsageText(response), geminiResponseInlineImageCount(response))
-		return usage
+	usage := dto.Usage{PromptTokens: info.GetEstimatePromptTokens()}
+	if metadata := response.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
+		usage = buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
 	}
-	usage := service.ResponseText2Usage(c, geminiResponseUsageText(response), info.UpstreamModelName, info.GetEstimatePromptTokens())
-	attachEstimatedGeminiBillingUsage(usage)
-	return *usage
+	if usage.CompletionTokens == 0 {
+		var media geminiInlineOutput
+		media.observe(response)
+		patchGeminiZeroCompletionUsage(c, info, &usage, geminiResponseUsageText(response), media)
+	}
+	if usage.BillingUsage == nil {
+		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+		attachEstimatedGeminiBillingUsage(&usage)
+	}
+	return usage
 }
 
-func geminiResponseInlineImageCount(response *dto.GeminiChatResponse) int {
+const geminiAudioLimit = (common.MaxQuota/25 + 1) * time.Second
+
+type geminiInlineOutput struct {
+	images int
+	audio  time.Duration
+}
+
+func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
 	if response == nil {
-		return 0
+		return
 	}
-	count := 0
 	for _, candidate := range response.Candidates {
 		for _, part := range candidate.Content.Parts {
-			if part.InlineData != nil && part.InlineData.MimeType != "" {
-				count++
+			data := part.InlineData
+			if data == nil || strings.TrimSpace(data.Data) == "" {
+				continue
+			}
+			kind, params, err := mime.ParseMediaType(data.MimeType)
+			if err != nil {
+				continue
+			}
+			if strings.HasPrefix(kind, "image/") {
+				o.images++
+				continue
+			}
+			if kind == "audio/l16" || kind == "audio/pcm" {
+				// 时长超过令牌可表示上界时只保留触发饱和审计所需的长度。
+				o.audio += min(geminiAudioLimit-o.audio, geminiPCMDuration(params, data.Data))
 			}
 		}
 	}
-	return count
+}
+
+// 仅对可验证的 16 位 PCM 完整采样帧估时。流式解码避免复制整段音频。
+func geminiPCMDuration(params map[string]string, data string) time.Duration {
+	rate, err := strconv.Atoi(params["rate"])
+	if err != nil || rate < 8000 || rate > 192000 {
+		return 0
+	}
+	channels := 1
+	if value, ok := params["channels"]; ok {
+		channels, err = strconv.Atoi(value)
+		if err != nil || channels < 1 || channels > 8 {
+			return 0
+		}
+	}
+	size, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding.Strict(), strings.NewReader(data)))
+	frame := int64(channels * 2)
+	if err != nil || size == 0 || size%frame != 0 {
+		return 0
+	}
+	perSecond := int64(rate) * frame
+
+	if size/perSecond >= int64(geminiAudioLimit/time.Second) {
+		return geminiAudioLimit
+	}
+	return time.Duration(size/perSecond)*time.Second + time.Duration(size%perSecond)*time.Second/time.Duration(perSecond)
 }
 
 func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse) *dto.OpenAITextResponse {
@@ -166,7 +231,7 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
 	var usage = &dto.Usage{}
-	var imageCount int
+	var media geminiInlineOutput
 	var hasBillableUsageMetadata bool
 	var failed, received bool
 	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
@@ -217,14 +282,14 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		markGeminiGoogleSearchCall(c, &geminiResponse)
 		countGeminiBillableFunctionCalls(info, &geminiResponse)
 
+		if usage.CompletionTokens == 0 {
+			media.observe(&geminiResponse)
+		}
 		// 写入成功才可触发部分结算，纯用量帧不计入输出。
 		for _, candidate := range geminiResponse.Candidates {
 			for _, part := range candidate.Content.Parts {
 				if sent && (part.Text != "" || part.FunctionCall != nil || (part.InlineData != nil && part.InlineData.Data != "")) {
 					info.StreamOutputDelivered = true
-				}
-				if part.InlineData != nil && part.InlineData.MimeType != "" {
-					imageCount++
 				}
 				if part.Text != "" {
 					responseText.WriteString(part.Text)
@@ -233,21 +298,13 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		}
 	})
 
-	if !hasBillableUsageMetadata {
-		if received {
-			usage = service.ResponseText2Usage(c, responseText.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		} else {
-			usage = &dto.Usage{}
-		}
-		if imageCount != 0 && usage.CompletionTokens == 0 {
-			usage.CompletionTokens = imageCount * 1400
-			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
-			common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
-		}
-		attachEstimatedGeminiBillingUsage(usage)
-	} else {
-		patchGeminiZeroCompletionUsage(c, info, usage, responseText.String(), imageCount)
+	if !hasBillableUsageMetadata && received {
+		usage.PromptTokens = info.GetEstimatePromptTokens()
+		usage.TotalTokens = usage.PromptTokens
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
 	}
+	patchGeminiZeroCompletionUsage(c, info, usage, responseText.String(), media)
+	attachEstimatedGeminiBillingUsage(usage)
 
 	// Gemini 原生协议允许最后一帧后自然 EOF。空流、读取异常和写入失败均不能补成功尾帧。
 	if failure := helper.StreamFailure(c, info, failed || !received, usage); failure != nil {
