@@ -277,3 +277,9 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 **变更前** 客户端无法从首次选渠的 503 判断模型是否已配置。
 
 **变更后** [首次选渠](relay-routing-and-conversion.md#2026-12-27-首次选渠的模型状态码)说明 404 和 503 的判断条件。[密钥调度](../key-routing-strategy.md#2026-12-27-无候选时区分模型配置与密钥状态)和[平台映射](../upstream-channel-platform-sites.md#2026-12-27-平台模型与映射的配置核对)说明如何排查已配置但不可用的模型。
+
+## 2026-12-27 New API 专项迁移
+
+**变更前** 第六阶段后还有 27 条跨模块专项记录，支付依赖、计费入口和适配范围需要分别查阅上游清单与本站代码。
+
+**变更后** [十组专项与验收结果](../new-api-updates-2026-11-08.md#2026-12-27-专项迁移顺序)列出依赖顺序、对应提交及上线注意事项。支付验签见[认证与授权](authentication-and-authorization.md#2026-12-27-易支付签名和商户校验)，搜索、音频、按张与缓存定价见[计费与额度](billing-and-quota.md)，工具事件、媒体和提示缓存见[转发与转换](relay-routing-and-conversion.md)及[能力矩阵](provider-capability-matrix.md)，批量查询和资源上限见[任务与插件](tasks-and-plugins.md)。[未覆盖范围](../new-api-updates-2026-11-08.md#尚未覆盖的范围)单列五条部分修复及可选功能的保留边界。
