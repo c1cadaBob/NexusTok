@@ -544,14 +544,13 @@ NewAPI `GET /api/log/self`，仅 404 或 405 时回退 `GET /api/log/`。
 
 请求错误不访问上游费用接口，直接写入 `upstream_cost=0` 和
 `upstream_cost_source=estimated`；成功请求没有可靠密钥倍率快照时也写入
-`0 estimated`，确保管理员日志成本字段不为空。有倍率快照时按“本地费用 × 上游密钥
+`0 estimated`，确保 root 日志成本字段不为空。有倍率快照时按“本地费用 × 上游密钥
 倍率”估算。上游成本可以覆盖此前的估算值，估算值不能覆盖已保存的上游值；同一请求
 上下文只启动一轮成本解析。错误日志中的估算 0 不阻止同一请求后续成功日志写入真实上游
 成本。
 
-成本映射仍保存在主数据库，保留历史 `platform_site_usage_cost_window` 表但不再由新的
-生产调度写入；独立日志数据库、ClickHouse 和 Redis 不参与成本持久化。管理员查询日志
-时，服务端按 `request_id` 将成本注入 `other.admin_info.upstream_cost` 和
+成本映射仍保存在主数据库，`platform_site_usage_cost_window` 表记录后台对账进度；独立日志数据库、ClickHouse 和 Redis 不参与成本持久化。root 查询日志
+时，服务端按请求 ID 与渠道 ID 将成本注入 `other.admin_info.upstream_cost` 和
 `upstream_cost_source`；普通用户和令牌日志接口在格式化阶段移除整个 `admin_info`。
 前端只用绿色背景表示上游成本、黄色背景表示估算成本，不显示来源文字。
 
@@ -893,3 +892,9 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 **变更前** 列表和统计仅按视图区分成本权限。
 
 **变更后** `LogFilter.ForUser` 让本人用量和成本共用登录 ID，忽略外部用户名、用户 ID 和渠道条件。只有 root 执行成本查询，继续复用同库子查询及独立日志库分批汇总。前端列表和统计缓存区分账号、范围与成本权限，切换范围不沿用其他范围的金额。
+
+## 2026-12-27 上游实付成本的渠道换算
+
+**变更前** 成本窗口会重新查询已确认的请求，且没有渠道倍率快照。
+
+**变更后** `ResolvePlatformSiteUsageCost` 将结算时的渠道倍率放入消费日志 `other.root_info.platform_site_conversion_ratio`。后台分批读取主库已确认的请求，整窗都已确认时跳过上游访问。存在待核对项时仍用完整邻近日志判断唯一性。补账优先使用快照，无快照的旧待核对记录用当前倍率。主库写入已折算的整数金额，事务内保护首次确认的实付，汇总和逐条查看不再乘倍率。无表结构变更。

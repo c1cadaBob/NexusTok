@@ -2456,6 +2456,9 @@ func TestPlatformSiteUsageCostUpgradesEstimateAndRetriesWindow(t *testing.T) {
 	upstream.UpstreamRequestID = "upstream-1"
 	upstream.UpdatedAt = 1100
 	require.NoError(t, UpsertPlatformSiteUsageCost(upstream))
+	// 已确认的实付成本不能随后台重试或后续倍率调整而改变。
+	upstream.Cost = 250
+	require.NoError(t, UpsertPlatformSiteUsageCost(upstream))
 	estimate.Cost = 200
 	estimate.UpdatedAt = 1200
 	require.NoError(t, UpsertPlatformSiteUsageCost(estimate))

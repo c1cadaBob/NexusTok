@@ -31,6 +31,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/setting/system_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/driver/mysql"
@@ -129,8 +130,32 @@ func TestPlatformSiteUsageCostWindowAndUnitConversion(t *testing.T) {
 		"actual_cost":         0.02,
 	}, model.PlatformSub2API)
 	require.True(t, ok)
-	assert.Equal(t, int64(10_000), sub2Record.cost)
+	assert.True(t, sub2Record.cost.Equal(decimal.NewFromInt(10_000)))
 	assert.Equal(t, "client:sub2-request", sub2Record.requestID)
+
+	// 先舍入到 1 再按半价折算会误记为 1。精确的 0.6 × 0.5 应舍入到 0。
+	small, ok := parsePlatformSiteUsageCostRecord(map[string]any{
+		"request_id": "small", "actual_cost": "0.0000012",
+	}, model.PlatformSub2API)
+	require.True(t, ok)
+	cost, ok := small.convertedCost(0.5)
+	require.True(t, ok)
+	assert.Zero(t, cost)
+	for _, tc := range []struct {
+		other string
+		want  int64
+		valid bool
+	}{
+		{"", 8000, true},
+		{`{"admin_info":{"upstream_key_ratio":3}}`, 8000, true},
+		{`{"root_info":{"platform_site_conversion_ratio":0}}`, 0, true},
+		{`{"root_info":{"platform_site_conversion_ratio":-1}}`, 0, false},
+		{`{"root_info":{"platform_site_conversion_ratio":"非法"}}`, 0, false},
+	} {
+		cost, ok := sub2Record.reconciledCost(tc.other, 0.8)
+		assert.Equal(t, tc.valid, ok, tc.other)
+		assert.Equal(t, tc.want, cost, tc.other)
+	}
 
 	newAPIRecord, ok := parsePlatformSiteUsageCostRecord(map[string]any{
 		"upstream_request_id": "newapi-request",
@@ -139,7 +164,7 @@ func TestPlatformSiteUsageCostWindowAndUnitConversion(t *testing.T) {
 		"quota":               321,
 	}, model.PlatformNewAPI)
 	require.True(t, ok)
-	assert.Equal(t, int64(321), newAPIRecord.cost)
+	assert.True(t, newAPIRecord.cost.Equal(decimal.NewFromInt(321)))
 	assert.Equal(t, "newapi-request", newAPIRecord.requestID)
 
 	newAPIRecord, ok = parsePlatformSiteUsageCostRecord(map[string]any{
@@ -199,9 +224,9 @@ func TestCaptureUpstreamRequestIDPrefersCustomHeaderAndSupportsStandardHeader(t 
 	assert.Equal(t, "standard-request", context.GetString(common.UpstreamRequestIdKey))
 	matched := matchPlatformSiteUsageCostRecords(
 		[]model.Log{{RequestId: "local-request", UpstreamRequestId: context.GetString(common.UpstreamRequestIdKey)}},
-		[]platformSiteUsageCostRecord{{requestID: "standard-request", cost: 321}},
+		[]platformSiteUsageCostRecord{{requestID: "standard-request", cost: decimal.NewFromInt(321)}},
 	)
-	assert.Equal(t, int64(321), matched["local-request"].cost)
+	assert.True(t, matched["local-request"].cost.Equal(decimal.NewFromInt(321)))
 
 	context = newContext()
 	assert.False(t, ShouldCopyUpstreamHeader(context, "X-Request-ID", []string{"standard-request"}))
@@ -220,12 +245,12 @@ func TestPlatformSiteUsageCostMatchesSub2APIClientRequestIDBeforeGenericID(t *te
 			CreatedAt:             time.Unix(100, 0),
 		},
 		[]platformSiteUsageCostRecord{
-			{requestID: "generic-request", model: "different-model", createdAt: time.Unix(100, 0), cost: 1},
-			{requestID: "client:sub2api-request", model: "gpt-test", createdAt: time.Unix(100, 0), cost: 2},
+			{requestID: "generic-request", model: "different-model", createdAt: time.Unix(100, 0), cost: decimal.NewFromInt(1)},
+			{requestID: "client:sub2api-request", model: "gpt-test", createdAt: time.Unix(100, 0), cost: decimal.NewFromInt(2)},
 		},
 	)
 	require.NotNil(t, matched)
-	assert.Equal(t, int64(2), matched.cost)
+	assert.True(t, matched.cost.Equal(decimal.NewFromInt(2)))
 	assert.Empty(t, diagnostic.reason)
 
 	matched, diagnostic = matchPlatformSiteUsageCostRequestWithDiagnostic(
@@ -235,7 +260,7 @@ func TestPlatformSiteUsageCostMatchesSub2APIClientRequestIDBeforeGenericID(t *te
 			ModelName:             "gpt-test",
 			CreatedAt:             time.Unix(100, 0),
 		},
-		[]platformSiteUsageCostRecord{{model: "gpt-test", createdAt: time.Unix(100, 0), cost: 3}},
+		[]platformSiteUsageCostRecord{{model: "gpt-test", createdAt: time.Unix(100, 0), cost: decimal.NewFromInt(3)}},
 	)
 	assert.Nil(t, matched)
 	assert.Equal(t, model.PlatformSiteUsageCostFallbackRequestIDNoMatch, diagnostic.reason)
@@ -246,17 +271,17 @@ func TestPlatformSiteUsageCostMatchesSub2APIClientRequestIDBeforeGenericID(t *te
 			ModelName: "gpt-test",
 			CreatedAt: time.Unix(100, 0),
 		},
-		[]platformSiteUsageCostRecord{{model: "gpt-test", createdAt: time.Unix(102, 0), cost: 4}},
+		[]platformSiteUsageCostRecord{{model: "gpt-test", createdAt: time.Unix(102, 0), cost: decimal.NewFromInt(4)}},
 	)
 	require.NotNil(t, matched)
-	assert.Equal(t, int64(4), matched.cost)
+	assert.True(t, matched.cost.Equal(decimal.NewFromInt(4)))
 	assert.Empty(t, diagnostic.reason)
 
 	matched, diagnostic = matchPlatformSiteUsageCostRequestWithDiagnostic(
 		PlatformSiteUsageCostRequest{RequestID: "local", ModelName: "gpt-test", CreatedAt: time.Unix(100, 0)},
 		[]platformSiteUsageCostRecord{
-			{model: "gpt-test", createdAt: time.Unix(100, 0), cost: 1},
-			{model: "gpt-test", createdAt: time.Unix(102, 0), cost: 2},
+			{model: "gpt-test", createdAt: time.Unix(100, 0), cost: decimal.NewFromInt(1)},
+			{model: "gpt-test", createdAt: time.Unix(102, 0), cost: decimal.NewFromInt(2)},
 		},
 	)
 	assert.Nil(t, matched)
@@ -268,11 +293,11 @@ func TestPlatformSiteUsageCostMatchesSub2APIClientRequestIDBeforeGenericID(t *te
 		PlatformSiteRequestID: "client:unrelated-echo",
 	}, model.PlatformNewAPI)
 	matched, diagnostic = matchPlatformSiteUsageCostRequestWithDiagnostic(newAPIRequest, []platformSiteUsageCostRecord{
-		{requestID: "newapi-upstream-request", cost: 5},
-		{requestID: "client:unrelated-echo", cost: 6},
+		{requestID: "newapi-upstream-request", cost: decimal.NewFromInt(5)},
+		{requestID: "client:unrelated-echo", cost: decimal.NewFromInt(6)},
 	})
 	require.NotNil(t, matched)
-	assert.Equal(t, int64(5), matched.cost)
+	assert.True(t, matched.cost.Equal(decimal.NewFromInt(5)))
 	assert.Empty(t, diagnostic.reason)
 
 	sub2APIRequest := platformSiteUsageCostMatchRequestForPlatform(PlatformSiteUsageCostRequest{
@@ -282,11 +307,11 @@ func TestPlatformSiteUsageCostMatchesSub2APIClientRequestIDBeforeGenericID(t *te
 		CreatedAt:         time.Unix(100, 0),
 	}, model.PlatformSub2API)
 	matched, diagnostic = matchPlatformSiteUsageCostRequestWithDiagnostic(sub2APIRequest, []platformSiteUsageCostRecord{
-		{requestID: "generic-upstream-id", model: "wrong-model", createdAt: time.Unix(100, 0), cost: 7},
-		{model: "gpt-test", createdAt: time.Unix(101, 0), cost: 8},
+		{requestID: "generic-upstream-id", model: "wrong-model", createdAt: time.Unix(100, 0), cost: decimal.NewFromInt(7)},
+		{model: "gpt-test", createdAt: time.Unix(101, 0), cost: decimal.NewFromInt(8)},
 	})
 	require.NotNil(t, matched)
-	assert.Equal(t, int64(8), matched.cost)
+	assert.True(t, matched.cost.Equal(decimal.NewFromInt(8)))
 	assert.Empty(t, diagnostic.reason)
 }
 
@@ -602,6 +627,7 @@ func TestPlatformSiteUsageCostRequestUsesExactIDOnceAndKeepsErrorAtZero(t *testi
 	require.NoError(t, err)
 	require.NoError(t, mainDB.Create(&model.PlatformSiteAccount{
 		ChannelID:            9810,
+		ConversionRatio:      0.5,
 		Platform:             model.PlatformSub2API,
 		BaseURL:              server.URL,
 		AuthType:             model.UpstreamAuthAccessToken,
@@ -645,8 +671,9 @@ func TestPlatformSiteUsageCostRequestUsesExactIDOnceAndKeepsErrorAtZero(t *testi
 	cost, err := model.FindPlatformSiteUsageCost("local-request")
 	require.NoError(t, err)
 	require.NotNil(t, cost)
-	assert.Equal(t, int64(10_000), cost.Cost)
+	assert.Equal(t, int64(5_000), cost.Cost)
 	assert.Equal(t, model.PlatformSiteUsageCostSourceUpstream, cost.Source)
+	assert.Contains(t, other.JSONString(), `"platform_site_conversion_ratio":0.5`)
 	usageRequestID = "client:another-request"
 	usageModel = "different-model"
 
@@ -665,7 +692,7 @@ func TestPlatformSiteUsageCostRequestUsesExactIDOnceAndKeepsErrorAtZero(t *testi
 	carriedCost, err := model.FindPlatformSiteUsageCost("carried-cost-request")
 	require.NoError(t, err)
 	require.NotNil(t, carriedCost)
-	assert.Equal(t, int64(777), carriedCost.Cost)
+	assert.Equal(t, int64(389), carriedCost.Cost)
 	assert.Equal(t, model.PlatformSiteUsageCostSourceUpstream, carriedCost.Source)
 
 	estimatedContext, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -699,11 +726,43 @@ func TestPlatformSiteUsageCostRequestUsesExactIDOnceAndKeepsErrorAtZero(t *testi
 	estimatedCost, err = model.FindPlatformSiteUsageCost("estimated-then-carried-request")
 	require.NoError(t, err)
 	require.NotNil(t, estimatedCost)
-	assert.Equal(t, int64(888), estimatedCost.Cost)
+	assert.Equal(t, int64(444), estimatedCost.Cost)
 	assert.Equal(t, model.PlatformSiteUsageCostSourceUpstream, estimatedCost.Source)
 	adminInfo, ok = other.Snapshot()["admin_info"].(map[string]any)
 	require.True(t, ok)
 	assert.NotContains(t, adminInfo, model.PlatformSiteUsageCostFallbackReasonKey)
+
+	for _, tc := range []struct {
+		name      string
+		ratio     float64
+		raw, want int64
+		source    string
+	}{
+		{"直接携带", 0.5, 71, 36, model.PlatformSiteUsageCostSourceUpstream},
+		{"免费渠道", 0, 71, 0, model.PlatformSiteUsageCostSourceUpstream},
+		{"渠道溢价", 1.5, 71, 107, model.PlatformSiteUsageCostSourceUpstream},
+		{"倍率越界", model.MaxUpstreamConversionRatio + 1, 71, 150, model.PlatformSiteUsageCostSourceEstimated},
+		{"折算溢出", 2, common.MaxQuota, 150, model.PlatformSiteUsageCostSourceEstimated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, mainDB.Model(&model.PlatformSiteAccount{}).Where("channel_id = ?", 9810).Update("conversion_ratio", tc.ratio).Error)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			meta := model.NewLogOther()
+			meta.SetAdmin("upstream_key_ratio", 1.5)
+			require.NoError(t, ResolvePlatformSiteUsageCost(c, PlatformSiteUsageCostRequest{
+				RequestID: tc.name, ChannelID: 9810, Quota: 100, Other: meta,
+				CarriedCost: &tc.raw, CarriedCostPlatform: model.PlatformSub2API,
+			}))
+			got, err := model.FindPlatformSiteUsageCost(tc.name)
+			require.NoError(t, err)
+			require.NotNil(t, got)
+			assert.Equal(t, tc.want, got.Cost)
+			assert.Equal(t, tc.source, got.Source)
+			if tc.source == model.PlatformSiteUsageCostSourceEstimated {
+				assert.Contains(t, meta.JSONString(), model.PlatformSiteUsageCostFallbackInvalidRecord)
+			}
+		})
+	}
 
 	errorContext, _ := gin.CreateTestContext(httptest.NewRecorder())
 	errorContext.Set(common.RequestIdKey, "error-request")
@@ -754,8 +813,8 @@ func TestPlatformSiteUsageCostPaginationReadsAllNewAPIPages(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, records, 2)
 	assert.Equal(t, []string{"1", "2"}, requestedPages)
-	assert.Equal(t, int64(100), records[0].cost)
-	assert.Equal(t, int64(200), records[1].cost)
+	assert.True(t, records[0].cost.Equal(decimal.NewFromInt(100)))
+	assert.True(t, records[1].cost.Equal(decimal.NewFromInt(200)))
 }
 
 func TestUsageCostPageSupportsCompatibleNewAPIEnvelopes(t *testing.T) {
@@ -813,20 +872,20 @@ func TestPlatformSiteUsageCostMatchingPrefersIDsAndRejectsAmbiguity(t *testing.T
 		{RequestId: "local-time-with-id", UpstreamRequestId: "provider-id", ModelName: "gpt-no-upstream-id", CreatedAt: 600},
 	}
 	records := []platformSiteUsageCostRecord{
-		{requestID: "upstream-id", model: "not-used-for-id-match", createdAt: time.Unix(900, 0), cost: 10},
-		{model: "gpt-test", createdAt: time.Unix(202, 0), cost: 20},
-		{model: "gpt-ambiguous", createdAt: time.Unix(300, 0), cost: 30},
-		{requestID: "new-upstream-id", model: "gpt-conflict", createdAt: time.Unix(400, 0), cost: 40},
-		{requestID: "duplicate-upstream-id", model: "gpt-duplicate", createdAt: time.Unix(500, 0), cost: 50},
-		{requestID: "duplicate-upstream-id", model: "gpt-duplicate", createdAt: time.Unix(500, 0), cost: 60},
-		{model: "gpt-no-upstream-id", createdAt: time.Unix(600, 0), cost: 70},
+		{requestID: "upstream-id", model: "not-used-for-id-match", createdAt: time.Unix(900, 0), cost: decimal.NewFromInt(10)},
+		{model: "gpt-test", createdAt: time.Unix(202, 0), cost: decimal.NewFromInt(20)},
+		{model: "gpt-ambiguous", createdAt: time.Unix(300, 0), cost: decimal.NewFromInt(30)},
+		{requestID: "new-upstream-id", model: "gpt-conflict", createdAt: time.Unix(400, 0), cost: decimal.NewFromInt(40)},
+		{requestID: "duplicate-upstream-id", model: "gpt-duplicate", createdAt: time.Unix(500, 0), cost: decimal.NewFromInt(50)},
+		{requestID: "duplicate-upstream-id", model: "gpt-duplicate", createdAt: time.Unix(500, 0), cost: decimal.NewFromInt(60)},
+		{model: "gpt-no-upstream-id", createdAt: time.Unix(600, 0), cost: decimal.NewFromInt(70)},
 	}
 
 	matched := matchPlatformSiteUsageCostRecords(logs, records)
 	require.Len(t, matched, 3)
-	assert.Equal(t, int64(10), matched["local-id"].cost)
-	assert.Equal(t, int64(20), matched["local-time"].cost)
-	assert.Equal(t, int64(70), matched["local-time-with-id"].cost)
+	assert.True(t, matched["local-id"].cost.Equal(decimal.NewFromInt(10)))
+	assert.True(t, matched["local-time"].cost.Equal(decimal.NewFromInt(20)))
+	assert.True(t, matched["local-time-with-id"].cost.Equal(decimal.NewFromInt(70)))
 	assert.NotContains(t, matched, "local-ambiguous-a")
 	assert.NotContains(t, matched, "local-ambiguous-b")
 	assert.NotContains(t, matched, "local-conflict")
@@ -873,7 +932,7 @@ func TestPlatformSiteUsageCostMatchingRejectsTimeOffsetsOverThreeSeconds(t *test
 		[]platformSiteUsageCostRecord{{
 			model:     "gpt-test",
 			createdAt: time.Unix(103, 1),
-			cost:      50,
+			cost:      decimal.NewFromInt(50),
 		}},
 	)
 
@@ -888,11 +947,11 @@ func TestPlatformSiteUsageCostMatchingRejectsTimeOffsetsOverThreeSeconds(t *test
 		[]platformSiteUsageCostRecord{{
 			model:     "gpt-test",
 			createdAt: time.Unix(102, 999_999_999),
-			cost:      50,
+			cost:      decimal.NewFromInt(50),
 		}},
 	)
 	require.Len(t, matched, 1)
-	assert.Equal(t, int64(50), matched["local-request"].cost)
+	assert.True(t, matched["local-request"].cost.Equal(decimal.NewFromInt(50)))
 }
 
 func TestPlatformSiteUsageCostTimestampKeepsSubsecondPrecision(t *testing.T) {
@@ -970,6 +1029,7 @@ func TestPlatformSiteUsageCostUsesEstimateWhenUpstreamDeniesAdminUsage(t *testin
 	require.NoError(t, err)
 	require.NoError(t, mainDB.Create(&model.PlatformSiteAccount{
 		ChannelID:            77,
+		ConversionRatio:      0.8,
 		Platform:             model.PlatformSub2API,
 		BaseURL:              server.URL,
 		AuthType:             model.UpstreamAuthAccessToken,
@@ -982,7 +1042,7 @@ func TestPlatformSiteUsageCostUsesEstimateWhenUpstreamDeniesAdminUsage(t *testin
 		ModelName: "gpt-test",
 		CreatedAt: start + 1,
 		Quota:     100,
-		Other:     `{"admin_info":{"upstream_key_ratio":1.25}}`,
+		Other:     `{"admin_info":{"upstream_key_ratio":1.25},"root_info":{"platform_site_conversion_ratio":0.5}}`,
 	}).Error)
 
 	result, err := SyncPlatformSiteUsageCosts(
@@ -1013,8 +1073,23 @@ func TestPlatformSiteUsageCostUsesEstimateWhenUpstreamDeniesAdminUsage(t *testin
 	cost, err = model.FindPlatformSiteUsageCost("cost-fallback-request")
 	require.NoError(t, err)
 	require.NotNil(t, cost)
-	assert.Equal(t, int64(5_000), cost.Cost)
+	assert.Equal(t, int64(2_500), cost.Cost)
 	assert.Equal(t, model.PlatformSiteUsageCostSourceUpstream, cost.Source)
+
+	// 已由即时查账确认的窗口无需再访问上游，也不能被新倍率覆盖。
+	require.NoError(t, logDB.Create(&model.Log{
+		Type: model.LogTypeConsume, RequestId: "confirmed", ChannelId: 77,
+		CreatedAt: start + 2*platformSiteUsageCostWindowSeconds + 1,
+	}).Error)
+	require.NoError(t, model.UpsertPlatformSiteUsageCost(model.PlatformSiteUsageCost{
+		RequestID: "confirmed", ChannelID: 77, Cost: 0, Source: model.PlatformSiteUsageCostSourceUpstream,
+	}))
+	countBefore := len(requestedPaths)
+	confirmed, err := SyncPlatformSiteUsageCosts(context.Background(), time.Unix(start+3*platformSiteUsageCostWindowSeconds, 0).UTC())
+	require.NoError(t, err)
+	assert.Equal(t, 1, confirmed.WindowsProcessed)
+	assert.Zero(t, confirmed.RetryWindows)
+	assert.Len(t, requestedPaths, countBefore)
 
 	passwordCiphertext, err := model.EncryptPlatformSiteCredential(model.PlatformSiteCredential{
 		AuthType: model.UpstreamAuthPassword,
@@ -1064,8 +1139,8 @@ func TestFetchSub2APIUsageCostsPaginatesAndUsesActualCost(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, records, 2)
 	assert.Equal(t, []string{"1", "2"}, requestedPages)
-	assert.Equal(t, int64(10_000), records[0].cost)
-	assert.Equal(t, int64(20_000), records[1].cost)
+	assert.True(t, records[0].cost.Equal(decimal.NewFromInt(10_000)))
+	assert.True(t, records[1].cost.Equal(decimal.NewFromInt(20_000)))
 }
 
 func TestFetchSub2APIUsageCostsOnceFindsAuthoritativeIDOnLaterPage(t *testing.T) {
@@ -1103,7 +1178,7 @@ func TestFetchSub2APIUsageCostsOnceFindsAuthoritativeIDOnLaterPage(t *testing.T)
 	require.Len(t, records, 1)
 	assert.Equal(t, []string{"1", "2"}, requestedPages)
 	assert.Equal(t, "client:sub2api-generated-request", records[0].requestID)
-	assert.Equal(t, int64(10_000), records[0].cost)
+	assert.True(t, records[0].cost.Equal(decimal.NewFromInt(10_000)))
 }
 
 func TestFetchSub2APIUsagePageDoesNotFallbackOnPermission(t *testing.T) {
@@ -8632,7 +8707,7 @@ func TestPlatformSiteUsageCostSettlementDatabaseMatrix(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NoError(t, db.Create(&model.PlatformSiteAccount{
-			ChannelID: channel.Id, Platform: model.PlatformNewAPI, BaseURL: server.URL,
+			ChannelID: channel.Id, Platform: model.PlatformNewAPI, BaseURL: server.URL, ConversionRatio: 0.5,
 			AuthType: model.UpstreamAuthAccessToken, CredentialCiphertext: ciphertext,
 		}).Error)
 		for _, tc := range []struct {
@@ -8668,6 +8743,7 @@ func TestPlatformSiteUsageCostSettlementDatabaseMatrix(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, cost)
 				assert.Equal(t, tc.wantCalls, lookups.Load())
+				assert.Contains(t, other.JSONString(), `"platform_site_conversion_ratio":0.5`)
 				admin, ok := other.Snapshot()["admin_info"].(map[string]any)
 				require.True(t, ok)
 				if tc.wantReason != "" {
@@ -8678,7 +8754,7 @@ func TestPlatformSiteUsageCostSettlementDatabaseMatrix(t *testing.T) {
 				}
 				assert.NotContains(t, admin, model.PlatformSiteUsageCostFallbackReasonKey)
 				assert.Equal(t, model.PlatformSiteUsageCostSourceUpstream, cost.Source)
-				assert.Equal(t, int64(321), cost.Cost)
+				assert.Equal(t, int64(161), cost.Cost)
 				if tc.id != "" {
 					assert.Equal(t, tc.id, cost.UpstreamRequestID)
 				}

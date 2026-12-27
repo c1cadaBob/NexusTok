@@ -82,8 +82,8 @@ func UpsertPlatformSiteUsageCost(cost PlatformSiteUsageCost) error {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return tx.Create(&cost).Error
 		}
-		if existing.Source == PlatformSiteUsageCostSourceUpstream &&
-			cost.Source != PlatformSiteUsageCostSourceUpstream {
+		// 即时与后台对账可能并发，以最先确认的实付为准。
+		if existing.Source == PlatformSiteUsageCostSourceUpstream {
 			return nil
 		}
 		cost.ID = existing.ID
@@ -124,7 +124,7 @@ func GetPlatformSiteUsageCostAccount(channelID int) (*PlatformSiteAccount, error
 	return &account, err
 }
 
-// SumUpstreamCost 与管理员日志逐行展示使用相同的请求和渠道匹配规则。
+// SumUpstreamCost 与 root 日志逐行展示使用相同的请求和渠道匹配规则。
 // 没有成本记录时返回 nil，保留上游明确返回的零成本。
 func (f LogFilter) SumUpstreamCost() (*int64, error) {
 	logs, err := f.query()

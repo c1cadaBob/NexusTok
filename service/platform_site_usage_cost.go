@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/model"
 
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 const (
@@ -47,7 +49,38 @@ type platformSiteUsageCostRecord struct {
 	model      string
 	modelNames []string
 	createdAt  time.Time
-	cost       int64
+	cost       decimal.Decimal // 上游实扣换为本站额度单位，保留小数直至渠道折算完成。
+}
+
+// 上游实扣已含分组计价，只乘渠道充值换算倍率。显式零倍率代表免费渠道。
+func (record platformSiteUsageCostRecord) convertedCost(ratio float64) (int64, bool) {
+	if math.IsNaN(ratio) || ratio < 0 || ratio > model.MaxUpstreamConversionRatio ||
+		record.cost.IsNegative() || record.cost.GreaterThan(decimal.NewFromInt(common.MaxQuota)) {
+		return 0, false
+	}
+	cost, err := common.QuotaFromDecimalStrict(record.cost.Mul(decimal.NewFromFloat(ratio)))
+	if err != nil {
+		return 0, false
+	}
+	return int64(cost), true
+}
+
+// 旧日志没有倍率快照时，首次实付对账沿用当前渠道配置。
+func (record platformSiteUsageCostRecord) reconciledCost(other string, currentRatio float64) (int64, bool) {
+	var meta struct {
+		Root struct {
+			Ratio *float64 `json:"platform_site_conversion_ratio"`
+		} `json:"root_info"`
+	}
+	if other != "" {
+		if err := common.UnmarshalJsonStr(other, &meta); err != nil {
+			return 0, false
+		}
+		if meta.Root.Ratio != nil {
+			currentRatio = *meta.Root.Ratio
+		}
+	}
+	return record.convertedCost(currentRatio)
 }
 
 type PlatformSiteUsageCostTaskResult struct {
@@ -193,36 +226,19 @@ func ResolvePlatformSiteUsageCost(ctx *gin.Context, request PlatformSiteUsageCos
 		return nil
 	}
 
-	if request.CarriedCost != nil &&
-		request.CarriedCostPlatform == account.Platform &&
-		*request.CarriedCost >= 0 {
-		clearPlatformSiteUsageCostFallbackDiagnostic(request.Other)
-		return model.UpsertPlatformSiteUsageCost(model.PlatformSiteUsageCost{
-			RequestID:         request.RequestID,
-			ChannelID:         request.ChannelID,
-			UpstreamRequestID: request.UpstreamRequestID,
-			Cost:              *request.CarriedCost,
-			Source:            model.PlatformSiteUsageCostSourceUpstream,
-			UpdatedAt:         request.CreatedAt.Unix(),
-		})
+	// 与消费日志一并落库，避免延迟对账时套用后来调整的渠道价格。
+	ratio := account.ConversionRatio
+	if !math.IsNaN(ratio) && !math.IsInf(ratio, 0) {
+		request.Other.SetRoot("platform_site_conversion_ratio", ratio)
 	}
-	if carriedCost, ok := common.GetContextKeyType[platformSiteCarriedCost](
-		ctx,
-		constant.ContextKeyPlatformSiteUsageCost,
-	); ok && carriedCost.Platform == account.Platform && carriedCost.Cost >= 0 {
-		clearPlatformSiteUsageCostFallbackDiagnostic(request.Other)
-		return model.UpsertPlatformSiteUsageCost(model.PlatformSiteUsageCost{
-			RequestID:         request.RequestID,
-			ChannelID:         request.ChannelID,
-			UpstreamRequestID: request.UpstreamRequestID,
-			Cost:              carriedCost.Cost,
-			Source:            model.PlatformSiteUsageCostSourceUpstream,
-			UpdatedAt:         request.CreatedAt.Unix(),
-		})
-	}
-
 	var record *platformSiteUsageCostRecord
-	if !state.queryAttempted {
+	carried, ok := common.GetContextKeyType[platformSiteCarriedCost](ctx, constant.ContextKeyPlatformSiteUsageCost)
+	switch {
+	case request.CarriedCost != nil && request.CarriedCostPlatform == account.Platform && *request.CarriedCost >= 0:
+		record = &platformSiteUsageCostRecord{requestID: request.UpstreamRequestID, cost: decimal.NewFromInt(*request.CarriedCost)}
+	case ok && carried.Platform == account.Platform && carried.Cost >= 0:
+		record = &platformSiteUsageCostRecord{requestID: request.UpstreamRequestID, cost: decimal.NewFromInt(carried.Cost)}
+	case !state.queryAttempted:
 		state.queryAttempted = true
 		matchRequest := platformSiteUsageCostMatchRequestForPlatform(request, account.Platform)
 		var diagnostic platformSiteUsageCostDiagnostic
@@ -238,10 +254,18 @@ func ResolvePlatformSiteUsageCost(ctx *gin.Context, request PlatformSiteUsageCos
 	source := model.PlatformSiteUsageCostSourceEstimated
 	upstreamRequestID := request.UpstreamRequestID
 	if record != nil {
-		cost = record.cost
-		source = model.PlatformSiteUsageCostSourceUpstream
-		upstreamRequestID = record.requestID
-	} else {
+		if converted, valid := record.convertedCost(ratio); valid {
+			cost = converted
+			source = model.PlatformSiteUsageCostSourceUpstream
+			upstreamRequestID = record.requestID
+			clearPlatformSiteUsageCostFallbackDiagnostic(request.Other)
+		} else {
+			setPlatformSiteUsageCostFallbackDiagnostic(request.Other, platformSiteUsageCostDiagnostic{
+				reason: model.PlatformSiteUsageCostFallbackInvalidRecord,
+			})
+		}
+	}
+	if source == model.PlatformSiteUsageCostSourceEstimated {
 		cost, _ = estimatePlatformSiteUsageCost(model.Log{
 			RequestId:         request.RequestID,
 			ChannelId:         request.ChannelID,
@@ -251,9 +275,6 @@ func ResolvePlatformSiteUsageCost(ctx *gin.Context, request PlatformSiteUsageCos
 			Quota:             request.Quota,
 			Other:             request.Other.JSONString(),
 		})
-	}
-	if source == model.PlatformSiteUsageCostSourceUpstream {
-		clearPlatformSiteUsageCostFallbackDiagnostic(request.Other)
 	}
 	return model.UpsertPlatformSiteUsageCost(model.PlatformSiteUsageCost{
 		RequestID:         request.RequestID,
@@ -265,8 +286,8 @@ func ResolvePlatformSiteUsageCost(ctx *gin.Context, request PlatformSiteUsageCos
 	})
 }
 
-// lookupPlatformSiteUsageCost 只在平台成功响应且精确 ID 尚不可见时补查一次。
-// 两次读取共用超时预算。等待前已归还会话，其他请求仍可使用该渠道。
+// lookupPlatformSiteUsageCost 仅在平台成功响应且精确 ID 尚不可见时按间隔补查。
+// 多次读取共用超时预算。等待前已归还会话，其他请求仍可使用该渠道。
 func lookupPlatformSiteUsageCost(ctx context.Context, account *model.PlatformSiteAccount, request PlatformSiteUsageCostRequest) (*platformSiteUsageCostRecord, platformSiteUsageCostDiagnostic, error) {
 	ctx, cancel := context.WithTimeout(ctx, platformSiteUsageCostLookupTimeout)
 	defer cancel()
@@ -474,8 +495,26 @@ func syncPlatformSiteUsageCostWindow(
 	if err != nil {
 		return false, 0, 0, false, err
 	}
+	// 已确认的实付不再查账。匹配阶段仍读取完整邻近日志，防止误用其他请求的记录。
+	pending := localLogs[:0]
+	for batch := range slices.Chunk(localLogs, 400) {
+		ids := make([]string, 0, len(batch))
+		for i := range batch {
+			ids = append(ids, batch[i].RequestId)
+		}
+		costs, err := model.GetPlatformSiteUsageCosts(ids)
+		if err != nil {
+			return false, 0, 0, false, err
+		}
+		for i := range batch {
+			id := batch[i].RequestId
+			if id != "" && costs[id].Source != model.PlatformSiteUsageCostSourceUpstream {
+				pending = append(pending, batch[i])
+			}
+		}
+	}
 	attemptNumber := window.Attempts + 1
-	if len(localLogs) == 0 {
+	if len(pending) == 0 {
 		if err := model.SavePlatformSiteUsageCostWindow(window, now, 0); err != nil {
 			return false, 0, 0, false, err
 		}
@@ -488,34 +527,25 @@ func syncPlatformSiteUsageCostWindow(
 		return false, 0, 0, false, err
 	}
 	matched := matchPlatformSiteUsageCostRecordsForPlatform(account.Platform, matchingLogs, upstreamRecords)
-	upstreamCount := 0
-	for _, log := range localLogs {
-		record, ok := matched[log.RequestId]
-		if !ok {
-			continue
-		}
-		if err := model.UpsertPlatformSiteUsageCost(model.PlatformSiteUsageCost{
-			RequestID:         log.RequestId,
-			ChannelID:         account.ChannelID,
-			UpstreamRequestID: record.requestID,
-			Cost:              record.cost,
-			Source:            model.PlatformSiteUsageCostSourceUpstream,
-			UpdatedAt:         now,
-		}); err != nil {
-			return false, upstreamCount, 0, upstreamErr != nil, err
-		}
-		upstreamCount++
-	}
-
-	estimatedCount := 0
+	upstreamCount, estimatedCount := 0, 0
 	missingUpstreamCost := false
-	for i := range localLogs {
-		log := &localLogs[i]
-		if log.RequestId == "" {
-			continue
-		}
-		if _, ok := matched[log.RequestId]; ok {
-			continue
+	for i := range pending {
+		log := &pending[i]
+		if record, ok := matched[log.RequestId]; ok {
+			if cost, valid := record.reconciledCost(log.Other, account.ConversionRatio); valid {
+				if err := model.UpsertPlatformSiteUsageCost(model.PlatformSiteUsageCost{
+					RequestID:         log.RequestId,
+					ChannelID:         account.ChannelID,
+					UpstreamRequestID: record.requestID,
+					Cost:              cost,
+					Source:            model.PlatformSiteUsageCostSourceUpstream,
+					UpdatedAt:         now,
+				}); err != nil {
+					return false, upstreamCount, estimatedCount, upstreamErr != nil, err
+				}
+				upstreamCount++
+				continue
+			}
 		}
 		if estimate, ok := estimatePlatformSiteUsageCost(*log); ok {
 			if err := model.UpsertPlatformSiteUsageCost(model.PlatformSiteUsageCost{
@@ -1230,19 +1260,20 @@ func parsePlatformSiteUsageCostRecord(value any, platform string) (platformSiteU
 	if !ok || math.IsNaN(costValue) || math.IsInf(costValue, 0) || costValue < 0 {
 		return platformSiteUsageCostRecord{}, false
 	}
-	var cost int
-	var err error
+	cost := decimal.NewFromFloat(costValue)
 	if platform == model.PlatformSub2API {
-		cost, err = common.QuotaRoundStrict(costValue * common.QuotaPerUnit)
-	} else {
-		cost, err = common.QuotaRoundStrict(costValue)
+		unit := common.QuotaPerUnit
+		if unit <= 0 || math.IsNaN(unit) || math.IsInf(unit, 0) {
+			return platformSiteUsageCostRecord{}, false
+		}
+		cost = cost.Mul(decimal.NewFromFloat(unit))
 	}
-	if err != nil {
+	if cost.GreaterThan(decimal.NewFromInt(common.MaxQuota)) {
 		return platformSiteUsageCostRecord{}, false
 	}
 	// 平台响应头对应这一跳的 request_id。upstream_request_id 可能属于下一跳。
 	requestID := firstMapString(object, "request_id", "requestId", "upstream_request_id", "upstreamRequestId")
-	if cost < 0 || (requestID == "" && (modelName == "" || createdAt.IsZero())) {
+	if requestID == "" && (modelName == "" || createdAt.IsZero()) {
 		return platformSiteUsageCostRecord{}, false
 	}
 	return platformSiteUsageCostRecord{
@@ -1250,7 +1281,7 @@ func parsePlatformSiteUsageCostRecord(value any, platform string) (platformSiteU
 		model:      modelName,
 		modelNames: modelNames,
 		createdAt:  createdAt,
-		cost:       int64(cost),
+		cost:       cost,
 	}, true
 }
 
