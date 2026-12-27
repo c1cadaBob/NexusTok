@@ -568,7 +568,7 @@ func testChannelWithOptions(
 	if resp != nil {
 		httpResp = resp.(*http.Response)
 		if httpResp.StatusCode != http.StatusOK {
-			err := service.RelayErrorHandler(c.Request.Context(), httpResp, true)
+			err := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 			common.SysError(fmt.Sprintf(
 				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v",
 				channel.Id,
@@ -577,7 +577,7 @@ func testChannelWithOptions(
 				testModel,
 				endpointType,
 				httpResp.StatusCode,
-				err,
+				err.MaskSensitiveError(),
 			))
 			return testResult{
 				context:     c,
@@ -726,7 +726,7 @@ func recordManualChannelTestError(result testResult, channel *model.Channel, tes
 		other.SetPublic("error_code", result.newAPIError.GetErrorCode())
 		other.SetPublic("status_code", result.newAPIError.StatusCode)
 	} else if result.localErr != nil {
-		content = result.localErr.Error()
+		content = common.PublicError(result.localErr).Error()
 		other.SetPublic("error_type", "channel_test_error")
 		other.SetPublic("error_code", "channel_test_error")
 	}
@@ -757,7 +757,7 @@ func channelTestErrorSummary(result testResult) string {
 		return result.newAPIError.MaskSensitiveErrorWithStatusCode()
 	}
 	if result.localErr != nil {
-		return result.localErr.Error()
+		return common.PublicError(result.localErr).Error()
 	}
 	return ""
 }
@@ -1091,11 +1091,12 @@ func TestChannel(c *gin.Context) {
 		recordManualChannelTestError(result, channel, testUserID, tik)
 		resp := gin.H{
 			"success": false,
-			"message": result.localErr.Error(),
+			"message": common.PublicError(result.localErr).Error(),
 			"time":    0.0,
 		}
 		if result.newAPIError != nil {
-			resp["error_code"] = result.newAPIError.GetErrorCode()
+			resp["message"] = result.newAPIError.MaskSensitiveError()
+			resp["error_code"] = common.PublicErrorText(string(result.newAPIError.GetErrorCode()))
 		}
 		c.JSON(http.StatusOK, resp)
 		return
@@ -1108,9 +1109,9 @@ func TestChannel(c *gin.Context) {
 		recordManualChannelTestError(result, channel, testUserID, tik)
 		c.JSON(http.StatusOK, gin.H{
 			"success":    false,
-			"message":    result.newAPIError.Error(),
+			"message":    result.newAPIError.MaskSensitiveError(),
 			"time":       consumedTime,
-			"error_code": result.newAPIError.GetErrorCode(),
+			"error_code": common.PublicErrorText(string(result.newAPIError.GetErrorCode())),
 		})
 		return
 	}

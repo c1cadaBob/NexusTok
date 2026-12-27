@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
+	taskdto "github.com/c1cadaBob/NexusTok/dto"
+	"github.com/c1cadaBob/NexusTok/middleware"
 	"github.com/c1cadaBob/NexusTok/model"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
@@ -238,5 +241,215 @@ func testInterruptedRelay(t *testing.T, db *gorm.DB) {
 			}
 			require.NoError(t, db.Where("user_id = ?", user.Id).Delete(&model.Log{}).Error)
 		})
+	}
+}
+
+func TestPublicConnectionErrors(t *testing.T) {
+	const public = "Network connection failed or server not responding"
+	for _, detail := range []string{
+		"read tcp backend.test:8080: i/o timeout", "dial tcp [fd00::7]:16379: i/o timeout",
+		"lookup db.test on dns.test:53: no such host", "MOVED 81 cache.test:6380",
+		"getaddrinfo ENOTFOUND api.test", "x509: certificate is valid for api.test",
+		"Authorization: Bearer example-value", "POST \"https://backend.test/private?key=test\": EOF",
+	} {
+		err := errors.New(detail)
+		relayErr := types.NewError(err, types.ErrorCodeBadResponse)
+		assert.Equal(t, public, relayErr.ToOpenAIError().Message)
+		assert.Equal(t, public, relayErr.ToClaudeError().Message)
+		assert.Equal(t, public, relayErr.MaskSensitiveError())
+		assert.ErrorIs(t, relayErr, err)
+		assert.Equal(t, detail, relayErr.Error())
+	}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	transport := &url.Error{Op: "请求", URL: "https://backend.test/private", Err: errors.New("EOF")}
+	relayErr := types.NewOpenAIError(transport, types.ErrorCodeDoRequestFailed, http.StatusBadGateway)
+	assert.ErrorIs(t, relayErr, transport)
+	assert.Equal(t, public, relayErr.ToOpenAIError().Message)
+	common.ApiError(c, transport)
+	assert.JSONEq(t, `{"message":"Network connection failed or server not responding","success":false}`, rec.Body.String())
+
+	provider := types.WithOpenAIError(types.OpenAIError{Message: "Service unavailable", Code: "unavailable", Metadata: []byte(`{"cause":{"host":"redis.internal","port":6379}}`)}, http.StatusBadGateway)
+	apiError := provider.ToOpenAIError()
+	assert.Equal(t, public, apiError.Message)
+	assert.Empty(t, apiError.Metadata)
+	assert.Equal(t, public, provider.ToClaudeError().Message)
+	domainErr := errors.New("model not found")
+	assert.Same(t, domainErr, common.PublicError(domainErr))
+	assert.Equal(t, "model not found", types.NewError(domainErr, types.ErrorCodeBadResponse).ToOpenAIError().Message)
+	assert.Equal(t, "请求失败 (request id: trace)", common.MessageWithRequestId("请求失败", "trace"))
+
+	encoded := ` {"balance_detail":{"keys":{"0":{"error":"dial tcp \u0031\u0030.0.0.1:6379: i/o timeout"}}},"base_url":"http://10.0.0.1:6379","id":9007199254740993}`
+	expected := ` {"balance_detail":{"keys":{"0":{"error":"Network connection failed or server not responding"}}},"base_url":"http://10.0.0.1:6379","id":9007199254740993}`
+	assert.Equal(t, expected, common.PublicErrorFieldsJSON(encoded))
+	assert.JSONEq(t, `{"error":{"message":"Network connection failed or server not responding","address":null,"port":null},"status":502}`,
+		common.PublicErrorFieldsJSON(`{"error":{"message":"getaddrinfo ENOTFOUND redis.internal","address":"redis.internal","port":6379},"status":502}`))
+}
+
+func TestDiagnosticLogVisibility(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	setupOptionalClickHouseLogs(t)
+	require.NoError(t, db.Create(&model.User{Id: 17, Username: "owner"}).Error)
+	const detail = "read tcp backend.test:8080: i/o timeout"
+	const public = "Network connection failed or server not responding"
+	other := model.NewLogOther()
+	other.SetPublic("status_code", 502)
+	other.SetPublic("stream_status", gin.H{"end_error": detail, "errors": []string{detail, "Overloaded"}})
+	other.SetAdmin("reject_reason", detail)
+	other.SetRoot("error", detail)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	ctx.Set(common.RequestIdKey, "current")
+	model.RecordErrorLog(ctx, 17, 0, "test-model", "", detail, 42, 1, true, "default", other)
+	var stored model.Log
+	require.NoError(t, model.LOG_DB.Where("request_id = ?", "current").Take(&stored).Error)
+	assert.Equal(t, public, stored.Content)
+	assert.NotContains(t, stored.Other, "backend.test")
+	assert.Contains(t, stored.Other, "root_info")
+
+	legacy := model.Log{RequestId: "legacy", TokenId: 42, UserId: 17, CreatedAt: time.Now().Unix(), Type: model.LogTypeRefund, Content: detail, Other: other.JSONString()}
+	require.NoError(t, model.LOG_DB.Create(&legacy).Error)
+	personal, total, err := model.GetUserLogs(17, 0, 0, 0, "", "", 0, 10, "", "", "")
+	require.NoError(t, err)
+	require.EqualValues(t, 2, total)
+	token, err := model.GetLogByTokenId(42)
+	require.NoError(t, err)
+	admin := []*model.Log{{Type: legacy.Type, Content: legacy.Content, Other: legacy.Other}}
+	model.FormatAdminLogs(admin)
+	root := []*model.Log{&legacy}
+	model.FormatRootLogs(root)
+	for _, entries := range [][]*model.Log{personal, token, admin, root} {
+		require.NotEmpty(t, entries)
+		for _, entry := range entries {
+			assert.Equal(t, public, entry.Content)
+			assert.NotContains(t, entry.Other, "backend.test")
+			assert.Contains(t, entry.Other, "Overloaded")
+			assert.Contains(t, entry.Other, "502")
+		}
+	}
+	for _, entries := range [][]*model.Log{personal, token} {
+		require.Len(t, entries, 2)
+		for _, entry := range entries {
+			assert.NotContains(t, entry.Other, "admin_info")
+			assert.NotContains(t, entry.Other, "root_info")
+		}
+	}
+	assert.Contains(t, admin[0].Other, "admin_info")
+	assert.NotContains(t, admin[0].Other, "root_info")
+	assert.Contains(t, root[0].Other, "root_info")
+}
+
+func TestFailedTaskDiagnostics(t *testing.T) {
+	db := setupManageUserTestDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}))
+	task := &model.Task{TaskID: "failed", UserId: 7, Status: model.TaskStatusInProgress}
+	require.NoError(t, db.Create(task).Error)
+	task.Status = model.TaskStatusFailure
+	task.FailReason = "dial tcp backend.test:8010: i/o timeout"
+	task.PrivateData.ResultURL = "https://backend.test/invalid"
+	task.Data = []byte(`{"error":{"host":"backend.test","message":"getaddrinfo ENOTFOUND backend.test"},"code":"unavailable"}`)
+	won, err := task.UpdateWithStatus(model.TaskStatusInProgress)
+	require.NoError(t, err)
+	require.True(t, won)
+	assert.Contains(t, task.FailReason, "backend.test")
+	assert.Empty(t, task.GetResultURL())
+	var stored model.Task
+	require.NoError(t, db.First(&stored, task.ID).Error)
+	assert.Equal(t, "Network connection failed or server not responding", stored.FailReason)
+	assert.Empty(t, stored.PrivateData.ResultURL)
+	assert.NotContains(t, string(stored.Data), "backend.test")
+	assert.Contains(t, string(stored.Data), "unavailable")
+
+	// 旧库保留的原始失败也不能由详情、列表或任务插件输出。
+	require.NoError(t, db.Save(task).Error)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Set("id", task.UserId)
+	c.Params = gin.Params{{Key: "key", Value: task.TaskID}}
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/tasks/failed", nil)
+	GetTask(c)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), stored.FailReason)
+	view, err := service.BuildTaskPluginView(task)
+	require.NoError(t, err)
+	data, err := common.Marshal([]any{view, tasksToDto([]*model.Task{task}, false, common.RoleCommonUser)})
+	require.NoError(t, err)
+	assert.NotContains(t, string(data), "backend.test")
+	assert.Contains(t, string(data), "unavailable")
+}
+
+func TestDiagnosticFailureResponses(t *testing.T) {
+	const detail = "dial tcp backend.test:8443: i/o timeout"
+	for _, status := range []int{http.StatusBadGateway, http.StatusTooManyRequests} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		raw := service.TaskErrorWrapper(errors.New(detail), "upstream_error", status)
+		raw.Message = detail
+		raw.Data = gin.H{"host": "backend.test", "errors": []string{detail, "Overloaded"}}
+		respondTaskError(c, raw)
+		assert.Equal(t, status, rec.Code)
+		assert.Equal(t, detail, raw.Message)
+		assert.EqualError(t, raw.Error, detail)
+		assert.NotContains(t, rec.Body.String(), "backend.test")
+		assert.Contains(t, rec.Body.String(), "Overloaded")
+		var body taskdto.TaskError
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &body))
+		if status == http.StatusTooManyRequests {
+			assert.Equal(t, "当前分组上游负载已饱和，请稍后再试", body.Message)
+		} else {
+			assert.Equal(t, "Network connection failed or server not responding", body.Message)
+		}
+	}
+
+	router := gin.New()
+	router.Use(middleware.RelayPanicRecover())
+	router.GET("/panic", func(c *gin.Context) { panic(detail) })
+	router.GET("/stream", func(c *gin.Context) {
+		c.Data(http.StatusOK, "text/event-stream", []byte("data: first\n\n"))
+		panic(detail)
+	})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.JSONEq(t, `{"error":{"message":"Internal server error","type":"new_api_panic"}}`, rec.Body.String())
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/stream", nil))
+	assert.Equal(t, "data: first\n\n", rec.Body.String())
+}
+
+func TestDiscoveryAndWeChatFailureMessages(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"message":"upstream-error-body"}`))
+	}))
+	t.Cleanup(upstream.Close)
+	oldAddress, oldEnabled, oldToken := common.WeChatServerAddress, common.WeChatAuthEnabled, common.WeChatServerToken
+	common.WeChatServerAddress, common.WeChatAuthEnabled, common.WeChatServerToken = upstream.URL, true, ""
+	t.Cleanup(func() {
+		common.WeChatServerAddress, common.WeChatAuthEnabled, common.WeChatServerToken = oldAddress, oldEnabled, oldToken
+	})
+	for _, closed := range []bool{false, true} {
+		if closed {
+			upstream.Close()
+		}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/custom-oauth-provider/discovery", strings.NewReader(`{"well_known_url":"`+upstream.URL+`/internal-discovery"}`))
+		FetchCustomOAuthDiscovery(c)
+		assert.NotContains(t, rec.Body.String(), "upstream-error-body")
+		assert.NotContains(t, rec.Body.String(), upstream.URL)
+		if closed {
+			assert.Contains(t, rec.Body.String(), "无法连接到 OIDC 服务")
+		} else {
+			assert.Contains(t, rec.Body.String(), "HTTP 502")
+		}
+		rec = httptest.NewRecorder()
+		c, _ = gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/oauth/wechat?code=example-verification", nil)
+		WeChatAuth(c)
+		assert.Contains(t, rec.Body.String(), `"success":false`)
+		assert.NotContains(t, rec.Body.String(), "upstream-error-body")
+		assert.NotContains(t, rec.Body.String(), upstream.URL)
+		assert.NotContains(t, rec.Body.String(), "example-verification")
 	}
 }

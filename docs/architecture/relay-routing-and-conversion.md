@@ -285,3 +285,11 @@ NewAPI 与 Sub2API 的管理地址和 Relay 地址分开保存：
 **变更前** 渠道展示可带出敏感设置，应用上游模型变更会把整份设置按当前版本重新编码，模型列表和能力索引分别提交。
 
 **变更后** 管理响应按权限在副本上选取配置。模型检测和应用复用 `Channel.SaveModelUpdates`，复核原模型和设置，只更新模型与同步状态。模型变化时用事务中读到的渠道分组、状态和权重重建能力索引。平台站点继续使用平台映射。不改变密钥优先级为 0 时跨渠道同档调度的规则、重试和计费来源。详见[密钥调度策略](../key-routing-strategy.md)。
+
+## 2026-12-27 中继错误和流式失败事件
+
+**变更前** 连接异常可能携带地址、查询参数或上游元数据，错误消息与流式终态的过滤范围不同。
+
+**变更后** `relaykit/types/error.go` 保留内部错误链，OpenAI、Claude 和实时接口在输出时将识别出的连接故障转为 `Network connection failed or server not responding`。处理范围包括 URL 请求、TCP、DNS、证书、Redis 重定向和已知凭据格式。OpenAI 错误的敏感元数据和参数一并清除。`controller/relay.go` 在转换后附加请求 ID。正常的业务错误仍可用于定位问题。
+
+`ChatToResponsesStreamState.Fail` 对 `error` 与 `response.failed` 使用同一条安全消息。宿主此前已通过 `helper.StreamErrorEvent` 发送固定的中断提示，继续沿用已写出响应时的处理规则。`stream_status.end_error` 和 `errors` 写入前过滤，保留结束原因、状态及普通业务提示。渠道重试、自动停用判定、部分输出计费和无候选状态码均未调整。

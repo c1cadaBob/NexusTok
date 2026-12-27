@@ -47,7 +47,7 @@ func getWeChatIdByCode(code string) (string, error) {
 		return "", err
 	}
 	if !res.Success {
-		return "", errors.New(res.Message)
+		return "", errors.New("验证码错误或已过期")
 	}
 	if res.Data == "" {
 		return "", errors.New("验证码错误或已过期")
@@ -66,10 +66,7 @@ func WeChatAuth(c *gin.Context) {
 	code := c.Query("code")
 	wechatId, err := getWeChatIdByCode(code)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"message": err.Error(),
-			"success": false,
-		})
+		common.ApiError(c, err)
 		return
 	}
 	user := model.User{
@@ -80,7 +77,7 @@ func WeChatAuth(c *gin.Context) {
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"message": common.PublicError(err).Error(),
 			})
 			return
 		}
@@ -101,7 +98,7 @@ func WeChatAuth(c *gin.Context) {
 			if err := user.Insert(0); err != nil {
 				c.JSON(http.StatusOK, gin.H{
 					"success": false,
-					"message": err.Error(),
+					"message": common.PublicError(err).Error(),
 				})
 				return
 			}
@@ -164,10 +161,7 @@ func WeChatBind(c *gin.Context) {
 	}
 	wechatId, err := getWeChatIdByCode(code)
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{
-			"message": err.Error(),
-			"success": false,
-		})
+		common.ApiError(c, err)
 		return
 	}
 	if model.IsWeChatIdAlreadyTaken(wechatId) {

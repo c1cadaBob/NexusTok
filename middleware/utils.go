@@ -32,15 +32,15 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 		})
 	}
 	c.Abort()
-	logger.LogError(c.Request.Context(), fmt.Sprintf("user %d | %s", userId, message))
+	logger.LogError(c.Request.Context(), fmt.Sprintf("user %d | %s", userId, common.PublicErrorText(message)))
 }
 
 func abortWithMidjourneyMessage(c *gin.Context, statusCode int, code int, description string) {
 	c.JSON(statusCode, gin.H{
-		"description": description,
+		"description": common.PublicErrorText(description),
 		"type":        "new_api_error",
 		"code":        code,
 	})
 	c.Abort()
-	logger.LogError(c.Request.Context(), description)
+	logger.LogError(c.Request.Context(), common.PublicErrorText(description))
 }

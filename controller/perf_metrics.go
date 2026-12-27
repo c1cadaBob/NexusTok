@@ -48,7 +48,7 @@ func getPerfMetricsSummary(c *gin.Context, activeGroups []string) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": common.PublicError(err).Error(),
 		})
 		return
 	}
@@ -84,7 +84,7 @@ func GetPerfMetrics(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": common.PublicError(err).Error(),
 		})
 		return
 	}

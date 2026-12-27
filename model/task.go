@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"strings"
 	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
@@ -179,10 +180,40 @@ func (t *Task) GetUpstreamTaskID() string {
 // GetResultURL 获取任务结果 URL（视频地址等）
 // 新数据存在 PrivateData.ResultURL 中；旧数据回退到 FailReason（历史兼容）
 func (t *Task) GetResultURL() string {
+	if t.Status == TaskStatusFailure {
+		return ""
+	}
 	if t.PrivateData.ResultURL != "" {
 		return t.PrivateData.ResultURL
 	}
-	return t.FailReason
+	if t.HasLegacyResultURL() {
+		return t.FailReason
+	}
+	return ""
+}
+
+func (t *Task) HasLegacyResultURL() bool {
+	if t.Status == TaskStatusFailure {
+		return false
+	}
+	scheme, rest, ok := strings.Cut(strings.TrimSpace(t.FailReason), ":")
+	return ok && (strings.EqualFold(scheme, "data") || strings.HasPrefix(rest, "//") &&
+		(strings.EqualFold(scheme, "https") || strings.EqualFold(scheme, "http")))
+}
+
+// 历史成功任务曾用失败原因字段存放媒体地址。
+func (t *Task) PublicFailReason() string {
+	if t.Status == TaskStatusSuccess && t.HasLegacyResultURL() {
+		return t.FailReason
+	}
+	return common.PublicErrorText(t.FailReason)
+}
+
+func (t *Task) PublicData() json.RawMessage {
+	if t.Status == TaskStatusFailure && len(t.Data) > 0 {
+		return json.RawMessage(common.PublicErrorFieldsJSON(string(t.Data)))
+	}
+	return t.Data
 }
 
 // GenerateTaskID 生成对外暴露的 task_xxxx 格式 ID
@@ -471,8 +502,17 @@ func (Task *Task) Insert() error {
 	return Task.InsertWithContext(context.Background())
 }
 
-func (Task *Task) InsertWithContext(ctx context.Context) error {
-	return DB.WithContext(ctx).Create(Task).Error
+func (t *Task) InsertWithContext(ctx context.Context) error {
+	t.sanitizeFailure()
+	return DB.WithContext(ctx).Create(t).Error
+}
+
+func (t *Task) sanitizeFailure() {
+	if t.Status == TaskStatusFailure {
+		t.FailReason = t.PublicFailReason()
+		t.Data = t.PublicData()
+		t.PrivateData.ResultURL = ""
+	}
 }
 
 type taskSnapshot struct {
@@ -533,7 +573,14 @@ func (t *Task) UpdateQuota() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+	// 失败终态只保存公开诊断，原始结果仍供本轮插件结算使用。
+	stored := t
+	if t.Status == TaskStatusFailure {
+		snapshot := *t
+		snapshot.sanitizeFailure()
+		stored = &snapshot
+	}
+	result := DB.Model(stored).Where("status = ?", fromStatus).Select("*").Updates(stored)
 	if result.Error != nil {
 		return false, result.Error
 	}

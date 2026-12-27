@@ -12,8 +12,6 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"gorm.io/driver/mysql"
-	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -256,54 +254,27 @@ func TestSystemUpdateTaskResponseMasksSensitivePayloadStateResultAndError(t *tes
 }
 
 func TestSystemTaskDatabaseCompatibility(t *testing.T) {
-	tests := []struct {
-		name      string
-		env       string
-		dialector func(string) gorm.Dialector
-		dsn       func(*testing.T) string
-	}{
-		{
-			name: "sqlite",
-			dialector: func(dsn string) gorm.Dialector {
-				return sqlite.Open(dsn)
-			},
-			dsn: func(t *testing.T) string {
-				return filepath.Join(t.TempDir(), "system-task.db")
-			},
-		},
-		{
-			name: "mysql",
-			env:  "TEST_MYSQL_DSN",
-			dialector: func(dsn string) gorm.Dialector {
-				return mysql.Open(dsn)
-			},
-		},
-		{
-			name: "postgres",
-			env:  "TEST_POSTGRES_DSN",
-			dialector: func(dsn string) gorm.Dialector {
-				return postgres.New(postgres.Config{
-					DSN:                  dsn,
-					PreferSimpleProtocol: true,
-				})
-			},
-		},
-	}
-
-	for _, test := range tests {
+	for _, test := range []struct{ name, env string }{
+		{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"},
+	} {
 		t.Run(test.name, func(t *testing.T) {
-			dsn := ""
-			if test.env != "" {
+			dsn := "local"
+			if test.env == "" {
+				previous := common.SQLitePath
+				common.SQLitePath = filepath.Join(t.TempDir(), "system-task.db")
+				t.Cleanup(func() { common.SQLitePath = previous })
+			} else {
 				dsn = strings.TrimSpace(os.Getenv(test.env))
 				if dsn == "" {
-					t.Skip(test.env + " is not configured")
+					t.Skip("未配置 " + test.env)
 				}
-			} else {
-				dsn = test.dsn(t)
 			}
-
-			db, err := gorm.Open(test.dialector(dsn), &gorm.Config{})
+			t.Setenv("SYSTEM_TASK_TEST_DSN", dsn)
+			db, _, err := chooseDB("SYSTEM_TASK_TEST_DSN", false)
 			require.NoError(t, err)
+			var value int
+			err = db.Raw("SELECT id FROM missing_system_task_test_table").Scan(&value).Error
+			require.EqualError(t, err, "Database error, please contact the administrator")
 			sqlDB, err := db.DB()
 			require.NoError(t, err)
 			sqlDB.SetMaxOpenConns(4)
@@ -329,6 +300,11 @@ func TestSystemTaskDatabaseCompatibility(t *testing.T) {
 				nil,
 			)
 			require.NoError(t, err)
+			existing, created, err := CreateSystemTaskWithActiveKeyIfAbsent(SystemTaskTypeSystemUpdate, "system_binary_update", nil, nil)
+			require.NoError(t, err)
+			require.False(t, created)
+			require.NotNil(t, existing)
+			assert.Equal(t, task.TaskID, existing.TaskID)
 			claimed, ok, err := ClaimSystemTask(
 				task.ID,
 				SystemTaskTypeSystemUpdate,

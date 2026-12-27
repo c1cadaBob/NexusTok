@@ -290,13 +290,13 @@ func GetAllChannels(c *gin.Context) {
 		}
 		tags, err := model.GetPaginatedChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter), tagOffset, tagLimit)
 		if err != nil {
-			common.SysError("failed to get paginated tags: " + err.Error())
+			common.SysError("failed to get paginated tags: " + common.PublicError(err).Error())
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取标签失败，请稍后重试"})
 			return
 		}
 		total, err = model.CountChannelTags(buildChannelListQuery(groupFilter, statusFilter, typeFilter))
 		if err != nil {
-			common.SysError("failed to count tags: " + err.Error())
+			common.SysError("failed to count tags: " + common.PublicError(err).Error())
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取标签数量失败，请稍后重试"})
 			return
 		}
@@ -309,7 +309,7 @@ func GetAllChannels(c *gin.Context) {
 				Omit("key").
 				Find(&tagChannels).Error
 			if err != nil {
-				common.SysError("failed to get channels by tag: " + err.Error())
+				common.SysError("failed to get channels by tag: " + common.PublicError(err).Error())
 				c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取标签渠道失败，请稍后重试"})
 				return
 			}
@@ -327,7 +327,7 @@ func GetAllChannels(c *gin.Context) {
 		}
 	} else {
 		if err := buildChannelListQuery(groupFilter, statusFilter, typeFilter).Count(&total).Error; err != nil {
-			common.SysError("failed to count channels: " + err.Error())
+			common.SysError("failed to count channels: " + common.PublicError(err).Error())
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道数量失败，请稍后重试"})
 			return
 		}
@@ -338,7 +338,7 @@ func GetAllChannels(c *gin.Context) {
 		}
 		err := query.Omit("key").Find(&channelData).Error
 		if err != nil {
-			common.SysError("failed to get channels: " + err.Error())
+			common.SysError("failed to get channels: " + common.PublicError(err).Error())
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道列表失败，请稍后重试"})
 			return
 		}
@@ -359,7 +359,7 @@ func GetAllChannels(c *gin.Context) {
 		Count int64
 	}
 	if err := countQuery.Select("type, count(*) as count").Group("type").Find(&results).Error; err != nil {
-		common.SysError("failed to count channel types: " + err.Error())
+		common.SysError("failed to count channel types: " + common.PublicError(err).Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道类型统计失败，请稍后重试"})
 		return
 	}
@@ -441,7 +441,7 @@ func FetchUpstreamModels(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("获取模型列表失败: %s", err.Error()),
+			"message": fmt.Sprintf("获取模型列表失败: %s", common.PublicError(err).Error()),
 		})
 		return
 	}
@@ -502,7 +502,7 @@ func SearchChannels(c *gin.Context) {
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"message": common.PublicError(err).Error(),
 			})
 			return
 		}
@@ -515,7 +515,7 @@ func SearchChannels(c *gin.Context) {
 				if err != nil {
 					c.JSON(http.StatusOK, gin.H{
 						"success": false,
-						"message": err.Error(),
+						"message": common.PublicError(err).Error(),
 					})
 					return
 				}
@@ -527,7 +527,7 @@ func SearchChannels(c *gin.Context) {
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"message": common.PublicError(err).Error(),
 			})
 			return
 		}
@@ -695,7 +695,7 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
-		return fmt.Errorf("渠道额外设置[channel setting] 格式错误：%s", err.Error())
+		return fmt.Errorf("渠道额外设置[channel setting] 格式错误：%s", common.PublicError(err).Error())
 	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
 		pluginKey := strings.TrimSpace(channel.GetSetting().TaskPluginKey)
@@ -793,7 +793,7 @@ func RefreshCodexChannelCredential(c *gin.Context) {
 
 	oauthKey, ch, err := service.RefreshCodexChannelCredential(ctx, channelId, service.CodexCredentialRefreshOptions{ResetCaches: true})
 	if err != nil {
-		common.SysError("failed to refresh codex channel credential: " + err.Error())
+		common.SysError("failed to refresh codex channel credential: " + common.PublicError(err).Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "刷新凭证失败，请稍后重试"})
 		return
 	}
@@ -934,7 +934,7 @@ func AddChannel(c *gin.Context) {
 		if err := ensurePlatformSiteChannel(addChannelRequest.Channel, addChannelRequest.PlatformSite); err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"message": common.PublicError(err).Error(),
 			})
 			return
 		}
@@ -972,7 +972,7 @@ func AddChannel(c *gin.Context) {
 	if err := validateChannel(addChannelRequest.Channel, true); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": common.PublicError(err).Error(),
 		})
 		return
 	}
@@ -988,7 +988,7 @@ func AddChannel(c *gin.Context) {
 			if err != nil {
 				c.JSON(http.StatusOK, gin.H{
 					"success": false,
-					"message": err.Error(),
+					"message": common.PublicError(err).Error(),
 				})
 				return
 			}
@@ -1014,7 +1014,7 @@ func AddChannel(c *gin.Context) {
 			if err != nil {
 				c.JSON(http.StatusOK, gin.H{
 					"success": false,
-					"message": err.Error(),
+					"message": common.PublicError(err).Error(),
 				})
 				return
 			}
@@ -1366,7 +1366,7 @@ func UpdateChannel(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": common.PublicError(err).Error(),
 		})
 		return
 	}
@@ -1449,7 +1449,7 @@ func UpdateChannel(c *gin.Context) {
 	if err := validateChannel(&channel.Channel, false); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": common.PublicError(err).Error(),
 		})
 		return
 	}
@@ -1458,7 +1458,7 @@ func UpdateChannel(c *gin.Context) {
 		if err := ensurePlatformSiteChannel(&channel.Channel, channel.PlatformSite); err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"message": common.PublicError(err).Error(),
 			})
 			return
 		}
@@ -1545,7 +1545,7 @@ func UpdateChannel(c *gin.Context) {
 						if err != nil {
 							c.JSON(http.StatusOK, gin.H{
 								"success": false,
-								"message": "追加密钥解析失败: " + err.Error(),
+								"message": "追加密钥解析失败: " + common.PublicError(err).Error(),
 							})
 							return
 						}
@@ -1851,7 +1851,7 @@ func FetchModels(c *gin.Context) {
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"message": common.PublicError(err).Error(),
 			})
 			return
 		}
@@ -1879,7 +1879,7 @@ func FetchModels(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("获取模型列表失败: %s", err.Error()),
+			"message": fmt.Sprintf("获取模型列表失败: %s", common.PublicError(err).Error()),
 		})
 		return
 	}
@@ -1931,7 +1931,7 @@ func GetTagModels(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": common.PublicError(err).Error(),
 		})
 		return
 	}
@@ -1982,7 +1982,7 @@ func CopyChannel(c *gin.Context) {
 	// fetch original channel with key
 	origin, err := model.GetChannelById(id, true)
 	if err != nil {
-		common.SysError("failed to get channel by id: " + err.Error())
+		common.SysError("failed to get channel by id: " + common.PublicError(err).Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道信息失败，请稍后重试"})
 		return
 	}
@@ -2005,14 +2005,14 @@ func CopyChannel(c *gin.Context) {
 	}
 
 	if err := clone.ValidateSettings(); err != nil {
-		common.SysError("failed to validate cloned channel: " + err.Error())
+		common.SysError("failed to validate cloned channel: " + common.PublicError(err).Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "Failed to copy channel: invalid channel settings"})
 		return
 	}
 
 	// insert
 	if err := clone.Insert(); err != nil {
-		common.SysError("failed to clone channel: " + err.Error())
+		common.SysError("failed to clone channel: " + common.PublicError(err).Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败，请稍后重试"})
 		return
 	}
@@ -2908,7 +2908,7 @@ func OllamaPullModel(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("Failed to load channel key: %s", err.Error()),
+			"message": fmt.Sprintf("Failed to load channel key: %s", common.PublicError(err).Error()),
 		})
 		return
 	}
@@ -2916,7 +2916,7 @@ func OllamaPullModel(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("Failed to pull model: %s", err.Error()),
+			"message": fmt.Sprintf("Failed to pull model: %s", common.PublicError(err).Error()),
 		})
 		return
 	}
@@ -2983,7 +2983,7 @@ func OllamaPullModelStream(c *gin.Context) {
 	key, err := model.GetChannelCredential(channel)
 	if err != nil {
 		errorData, _ := common.Marshal(gin.H{
-			"error": err.Error(),
+			"error": common.PublicError(err).Error(),
 		})
 		fmt.Fprintf(c.Writer, "data: %s\n\n", string(errorData))
 		fmt.Fprintf(c.Writer, "data: [DONE]\n\n")
@@ -2993,6 +2993,7 @@ func OllamaPullModelStream(c *gin.Context) {
 
 	// 创建进度回调函数
 	progressCallback := func(progress ollama.OllamaPullResponse) {
+		progress.Status = common.PublicErrorText(progress.Status)
 		data, _ := common.Marshal(progress)
 		fmt.Fprintf(c.Writer, "data: %s\n\n", string(data))
 		c.Writer.Flush()
@@ -3003,7 +3004,7 @@ func OllamaPullModelStream(c *gin.Context) {
 
 	if err != nil {
 		errorData, _ := common.Marshal(gin.H{
-			"error": err.Error(),
+			"error": common.PublicError(err).Error(),
 		})
 		fmt.Fprintf(c.Writer, "data: %s\n\n", string(errorData))
 	} else {
@@ -3069,7 +3070,7 @@ func OllamaDeleteModel(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("Failed to load channel key: %s", err.Error()),
+			"message": fmt.Sprintf("Failed to load channel key: %s", common.PublicError(err).Error()),
 		})
 		return
 	}
@@ -3077,7 +3078,7 @@ func OllamaDeleteModel(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("Failed to delete model: %s", err.Error()),
+			"message": fmt.Sprintf("Failed to delete model: %s", common.PublicError(err).Error()),
 		})
 		return
 	}
@@ -3125,7 +3126,7 @@ func OllamaVersion(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("获取渠道密钥失败: %s", err.Error()),
+			"message": fmt.Sprintf("获取渠道密钥失败: %s", common.PublicError(err).Error()),
 		})
 		return
 	}
@@ -3133,7 +3134,7 @@ func OllamaVersion(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("获取Ollama版本失败: %s", err.Error()),
+			"message": fmt.Sprintf("获取Ollama版本失败: %s", common.PublicError(err).Error()),
 		})
 		return
 	}

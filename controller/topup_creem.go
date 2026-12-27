@@ -105,7 +105,7 @@ func (*CreemAdaptor) RequestPay(c *gin.Context, req *CreemPayRequest) {
 		err = model.ValidateTopUpQuotaCapacity(id, quota)
 	}
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": err.Error()})
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": common.PublicError(err).Error()})
 		return
 	}
 

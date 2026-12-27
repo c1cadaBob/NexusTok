@@ -282,7 +282,13 @@ func (s *ChatToResponsesStreamState) Fail(code string, message string, param str
 	if code == "" {
 		code = "server_error"
 	}
-	message = strings.TrimSpace(message)
+	message = kitutil.PublicErrorText(strings.TrimSpace(message))
+	if kitutil.PublicErrorText(code) != code {
+		code = "server_error"
+	}
+	if message == kitutil.NetworkErrorMessage || kitutil.PublicErrorText(param) != param {
+		param = ""
+	}
 	if message == "" {
 		message = "upstream response stream failed"
 	}

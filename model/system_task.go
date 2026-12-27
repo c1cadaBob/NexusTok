@@ -599,7 +599,8 @@ func FinishSystemTask(taskID string, lockedBy string, status SystemTaskStatus, r
 	if err != nil {
 		return err
 	}
-	errorMessage = sanitizeSystemTaskResponseText(errorMessage)
+	errorMessage = common.PublicErrorText(sanitizeSystemTaskResponseText(errorMessage))
+	resultText = common.PublicErrorFieldsJSON(resultText)
 	now := common.GetTimestamp()
 	result := DB.Model(&SystemTask{}).
 		Where("task_id = ? AND status = ? AND locked_by = ?", taskID, SystemTaskStatusRunning, lockedBy).
@@ -638,16 +639,15 @@ func (task *SystemTask) DecodeResult(v any) error {
 // ToResponse 将数据库记录转换成 API 响应视图。
 func (task *SystemTask) ToResponse() SystemTaskResponse {
 	payload := decodeSystemTaskJSONValue(task.Payload)
-	state := decodeSystemTaskJSONValue(task.State)
-	result := decodeSystemTaskJSONValue(task.Result)
-	errorMessage := common.MaskSensitiveInfo(task.Error)
+	state := decodeSystemTaskJSONValue(common.PublicErrorFieldsJSON(task.State))
+	result := decodeSystemTaskJSONValue(common.PublicErrorFieldsJSON(task.Result))
+	errorMessage := common.PublicErrorText(sanitizeSystemTaskResponseText(task.Error))
 	activeKey := task.ActiveKey
 	lockedBy := task.LockedBy
 	if task.Type == SystemTaskTypeSystemUpdate || task.Type == SystemTaskTypeSystemRollback {
 		payload = sanitizeSystemUpdateTaskPayload(payload)
 		state = sanitizeSystemUpdateTaskState(state)
 		result = sanitizeSystemUpdateTaskResult(result)
-		errorMessage = sanitizeSystemTaskResponseText(errorMessage)
 		// 更新任务的 ActiveKey 和租约执行者只属于内部调度信息，
 		// 管理页只需要任务标识、状态、进度和脱敏结果。
 		activeKey = nil
@@ -837,6 +837,10 @@ func isSystemTaskActiveKeyConflict(err error) bool {
 		return false
 	}
 
+	// 只在内部冲突识别时检查原始约束名。
+	if dbErr, ok := errors.AsType[*databaseError](err); ok {
+		err = dbErr.cause
+	}
 	message := strings.ToLower(err.Error())
 	if !strings.Contains(message, "unique") &&
 		!strings.Contains(message, "duplicate") &&

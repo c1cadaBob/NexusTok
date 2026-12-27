@@ -7,9 +7,10 @@ import (
 )
 
 var (
-	maskURLPattern    = regexp.MustCompile(`(http|https)://[^\s/$.?#].[^\s]*`)
-	maskDomainPattern = regexp.MustCompile(`\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b`)
-	maskIPPattern     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	maskURLPattern    = regexp.MustCompile(`(?i)(?:https?|wss?)://[^\s"<>{}]+`)
+	maskDomainPattern = regexp.MustCompile(`\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b(?::[0-9]+)?`)
+	maskIPv6Pattern   = regexp.MustCompile(`\[[a-fA-F0-9:.]*:[a-fA-F0-9:.]*(?:%[^\]\s]+)?\](?::[0-9]+)?`)
+	maskIPPattern     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b(?::[0-9]+)?`)
 	// maskApiKeyPattern matches patterns like 'api_key:xxx' or "api_key:xxx" to mask the API key value
 	maskApiKeyPattern = regexp.MustCompile(`(['"]?)api_key:([^\s'"]+)(['"]?)`)
 )
@@ -67,12 +68,12 @@ func MaskSensitiveInfo(str string) string {
 	str = maskURLPattern.ReplaceAllStringFunc(str, func(urlStr string) string {
 		u, err := url.Parse(urlStr)
 		if err != nil {
-			return urlStr
+			return "***"
 		}
 
-		host := u.Host
+		host := u.Hostname()
 		if host == "" {
-			return urlStr
+			return "***"
 		}
 
 		// Mask host with unified logic
@@ -104,8 +105,12 @@ func MaskSensitiveInfo(str string) string {
 				result += "?***"
 			} else {
 				maskedParams := make([]string, 0, len(values))
-				for key := range values {
-					maskedParams = append(maskedParams, key+"=***")
+				for key, val := range values {
+					if len(val) == 1 && val[0] == "" {
+						maskedParams = append(maskedParams, "***")
+						continue
+					}
+					maskedParams = append(maskedParams, url.QueryEscape(key)+"=***")
 				}
 				if len(maskedParams) > 0 {
 					result += "?" + strings.Join(maskedParams, "&")
@@ -118,10 +123,12 @@ func MaskSensitiveInfo(str string) string {
 
 	// Mask domain names without protocol (like openai.com, www.openai.com)
 	str = maskDomainPattern.ReplaceAllStringFunc(str, func(domain string) string {
-		return maskHostForPlainDomain(domain)
+		host, _, _ := strings.Cut(domain, ":")
+		return maskHostForPlainDomain(host)
 	})
 
 	// Mask IP addresses
+	str = maskIPv6Pattern.ReplaceAllString(str, "[***]")
 	str = maskIPPattern.ReplaceAllString(str, "***.***.***.***")
 
 	// Mask API keys (e.g., "api_key:AIzaSyAAAaUooTUni8AdaOkSRMda30n_Q4vrV70" -> "api_key:***")

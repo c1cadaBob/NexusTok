@@ -79,13 +79,13 @@ func fetchCodexChannelWhamData(
 	}
 	key, err := model.GetChannelCredential(ch)
 	if err != nil {
-		common.SysError("failed to load codex channel key: " + err.Error())
+		common.SysError("failed to load codex channel key: " + common.PublicError(err).Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "读取渠道凭据失败"})
 		return
 	}
 	oauthKey, err := codex.ParseOAuthKey(strings.TrimSpace(key))
 	if err != nil {
-		common.SysError("failed to parse oauth key: " + err.Error())
+		common.SysError("failed to parse oauth key: " + common.PublicError(err).Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "解析凭证失败，请检查渠道配置"})
 		return
 	}
@@ -111,7 +111,7 @@ func fetchCodexChannelWhamData(
 
 	statusCode, body, err := fetch(ctx, client, ch.GetBaseURL(), accessToken, accountID)
 	if err != nil {
-		common.SysError(logPrefix + ": " + err.Error())
+		common.SysError(logPrefix + ": " + common.PublicError(err).Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": userMessage})
 		return
 	}
@@ -140,19 +140,22 @@ func fetchCodexChannelWhamData(
 			defer cancel2()
 			statusCode, body, err = fetch(ctx2, client, ch.GetBaseURL(), oauthKey.AccessToken, accountID)
 			if err != nil {
-				common.SysError(logPrefix + " after refresh: " + err.Error())
+				common.SysError(logPrefix + " after refresh: " + common.PublicError(err).Error())
 				c.JSON(http.StatusOK, gin.H{"success": false, "message": userMessage})
 				return
 			}
 		}
 	}
 
+	ok := statusCode >= 200 && statusCode < 300
+	if !ok {
+		body = []byte(common.PublicDiagnosticJSON(string(body)))
+	}
 	var payload any
 	if common.Unmarshal(body, &payload) != nil {
 		payload = string(body)
 	}
 
-	ok := statusCode >= 200 && statusCode < 300
 	resp := gin.H{
 		"success":         ok,
 		"message":         "",

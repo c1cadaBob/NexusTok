@@ -300,7 +300,7 @@ func proxyTaskMedia(c *gin.Context, task *model.Task, descriptor *relaychannel.T
 			return nil
 		}
 		if _, err := io.Copy(c.Writer, resp.Body); err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to stream task media: %v", err))
+			logger.LogError(c.Request.Context(), fmt.Sprintf("任务媒体输出失败，%v", common.PublicError(err)))
 		}
 		return nil
 	case http.StatusUnauthorized, http.StatusForbidden:
@@ -572,7 +572,7 @@ func setTaskMediaResponseSecurityHeaders(header http.Header) {
 
 func writeTaskMediaProxyError(c *gin.Context, err error) {
 	if c.Writer.Written() {
-		logger.LogError(c.Request.Context(), err.Error())
+		logger.LogError(c.Request.Context(), common.PublicError(err).Error())
 		return
 	}
 	var proxyErr *taskMediaProxyError

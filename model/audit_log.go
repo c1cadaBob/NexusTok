@@ -126,7 +126,11 @@ func RecordAuditLog(c *gin.Context, entry AuditLog) {
 		}
 		// 24.8 的实验性 JSON 会把布尔值变为数字，日期格式的字符串也会被重新推断。
 		// 在原列内保存完整文本，保留嵌套字段类型。其他版本保持原有 JSON 结构。
-		if driver, ok := LOG_DB.Dialector.(*chdriver.Dialector); ok && strings.HasPrefix(driver.Version, "24.8.") {
+		driver, _ := LOG_DB.Dialector.(*chdriver.Dialector)
+		if wrapped, ok := LOG_DB.Dialector.(clickHouseDialector); ok {
+			driver = wrapped.Dialector
+		}
+		if driver != nil && strings.HasPrefix(driver.Version, "24.8.") {
 			encoded, encodeErr = common.Marshal(map[string]string{"nexustok_audit_v1": string(encoded)})
 			if encodeErr != nil {
 				logger.LogError(ctx, fmt.Sprintf("audit log write failed (request_id=%s): %v", entry.RequestId, encodeErr))

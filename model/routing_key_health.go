@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/kitutil"
 	"github.com/c1cadaBob/NexusTok/setting/ratio_setting"
 
 	"gorm.io/gorm"
@@ -433,6 +434,11 @@ func healthSamplesFromJSON(raw string) ([]RoutingKeyHealthSample, error) {
 	if err := common.Unmarshal([]byte(raw), &samples); err != nil {
 		return nil, err
 	}
+	for i := range samples {
+		if samples[i].ErrorSummary != "" {
+			samples[i].ErrorSummary = sanitizeRoutingKeyHealthErrorSummary(samples[i].ErrorSummary)
+		}
+	}
 	return samples, nil
 }
 
@@ -456,7 +462,7 @@ func summarizeHealthSamples(samples []RoutingKeyHealthSample) (int, int, int64, 
 
 func sanitizeRoutingKeyHealthErrorSummary(summary string) string {
 	text := strings.Join(strings.Fields(summary), " ")
-	text = common.MaskSensitiveInfo(text)
+	text = common.MaskSensitiveInfo(kitutil.PublicConnectionText(text))
 	for _, pattern := range routingKeyHealthSensitivePatterns {
 		text = pattern.ReplaceAllString(text, "$1***")
 	}

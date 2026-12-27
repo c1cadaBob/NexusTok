@@ -498,6 +498,9 @@ func TestRoutingKeyHealthSamplePersistenceDatabaseMatrix(t *testing.T) {
 			now := time.Unix(2_100_000_000, 0)
 			for index := range 6 {
 				errorSummary := ""
+				if index == 2 {
+					errorSummary = "dial tcp db.internal:5432: i/o timeout"
+				}
 				if index == 1 {
 					errorSummary = "status_code=503 Authorization: Bearer secret-token api_key:secret-key sk-very-secret-key Cookie: session=secret-cookie; X-Session: raw-cookie {\"access_token\":\"json-secret\"} " + strings.Repeat("x", 300)
 				}
@@ -518,6 +521,7 @@ func TestRoutingKeyHealthSamplePersistenceDatabaseMatrix(t *testing.T) {
 			assert.Equal(t, int64(2_100_000_001), summary.HealthSamples[0].CreatedAt)
 			assert.Equal(t, int64(2_100_000_005), summary.HealthSamples[4].CreatedAt)
 			assert.Equal(t, 1, summary.SuccessCount)
+			assert.Equal(t, "Network connection failed or server not responding", summary.HealthSamples[1].ErrorSummary)
 			assert.Contains(t, summary.HealthSamples[0].ErrorSummary, "status_code=503")
 			assert.Contains(t, summary.HealthSamples[0].ErrorSummary, "Authorization: Bearer ***")
 			assert.Contains(t, summary.HealthSamples[0].ErrorSummary, "Cookie: ***")

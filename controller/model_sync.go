@@ -456,7 +456,7 @@ func SyncUpstreamModels(c *gin.Context) {
 		if errors.Is(err, model.ErrMetadataSyncConflict) {
 			status = http.StatusConflict
 		}
-		c.JSON(status, gin.H{"success": false, "message": err.Error()})
+		c.JSON(status, gin.H{"success": false, "message": common.PublicError(err).Error()})
 		return
 	}
 	recordManageAudit(c, "model.metadata.sync", map[string]any{"created_models": result.CreatedModels, "updated_models": result.UpdatedModels, "created_vendors": result.CreatedVendors})

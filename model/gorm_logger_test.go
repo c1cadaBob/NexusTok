@@ -2,6 +2,7 @@ package model
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -75,9 +76,9 @@ func TestSanitizeDBErrorSQLiteDriver(t *testing.T) {
 	assert.NotContains(t, got.Error(), "secret-value")
 }
 
-func TestSanitizeDBErrorKeepsNonDriverErrors(t *testing.T) {
+func TestSanitizeDBErrorHidesConnectionDetails(t *testing.T) {
 	err := fmt.Errorf("dial tcp 127.0.0.1:3306: connect: connection refused")
-	assert.Equal(t, err, sanitizeDBError(err))
+	assert.EqualError(t, sanitizeDBError(err), "Network connection failed or server not responding")
 }
 
 // 保护契约:经 gorm 真实链路,错误日志同时满足 SQL 参数化、驱动错误脱敏、
@@ -88,9 +89,18 @@ func TestGormLoggerEndToEndSanitizedOutput(t *testing.T) {
 
 	execQuery := func() string {
 		var buf bytes.Buffer
-		db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: newGormLogger(&buf)})
+		db, err := openDatabase(sqliteDialector{sqlite.Dialector{DSN: ":memory:"}}, true)
 		require.NoError(t, err)
-		db.Exec("SELECT * FROM missing_table WHERE k = ?", "secret-value")
+		pool, err := db.DB()
+		require.NoError(t, err)
+		defer pool.Close()
+		db = db.Session(&gorm.Session{Logger: newGormLogger(&buf)})
+		err = db.Exec("SELECT * FROM missing_table WHERE k = ?", "secret-value").Error
+		require.EqualError(t, err, "Database error, please contact the administrator")
+		var row string
+		scanErr := db.Raw("SELECT k FROM missing_table").Scan(&row).Error
+		require.EqualError(t, scanErr, "Database error, please contact the administrator")
+		require.ErrorContains(t, errors.Unwrap(scanErr), "no such table")
 		return buf.String()
 	}
 

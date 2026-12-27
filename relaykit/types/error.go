@@ -152,11 +152,48 @@ func (e *NewAPIError) MaskSensitiveError() string {
 	if e.Err == nil {
 		return string(e.errorCode)
 	}
-	errStr := e.Err.Error()
-	if e.errorCode == ErrorCodeCountTokenFailed {
-		return errStr
+	return e.publicMessage(e.Err.Error())
+}
+
+func (e *NewAPIError) publicMessage(message string) string {
+	if kitutil.IsNetworkError(e.Err) || kitutil.PublicErrorText(message) != message {
+		return kitutil.NetworkErrorMessage
 	}
-	return kitutil.MaskSensitiveInfo(errStr)
+	// 上游可能将连接参数拆分到多个字段，元数据也可能已被拼入错误消息。
+	if len(e.Metadata) != 0 {
+		var detail any
+		if kitutil.Unmarshal(e.Metadata, &detail) != nil || containsNetworkErrorDetail(detail) {
+			return kitutil.NetworkErrorMessage
+		}
+	}
+	if e.errorCode == ErrorCodeCountTokenFailed {
+		return message
+	}
+	return kitutil.MaskSensitiveInfo(message)
+}
+
+func containsNetworkErrorDetail(detail any) bool {
+	switch value := detail.(type) {
+	case string:
+		return kitutil.PublicErrorText(value) != value
+	case []any:
+		for _, item := range value {
+			if containsNetworkErrorDetail(item) {
+				return true
+			}
+		}
+	case map[string]any:
+		for key, item := range value {
+			switch strings.ToLower(key) {
+			case "ip", "hostname", "host", "address", "port", "endpoint", "url", "authorization", "cookie", "token", "api_key", "password", "access_token", "refresh_token", "client_secret":
+				return true
+			}
+			if containsNetworkErrorDetail(item) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (e *NewAPIError) MaskSensitiveErrorWithStatusCode() string {
@@ -201,8 +238,19 @@ func (e *NewAPIError) ToOpenAIError() OpenAIError {
 			Code:    e.errorCode,
 		}
 	}
-	if e.errorCode != ErrorCodeCountTokenFailed {
-		result.Message = kitutil.MaskSensitiveInfo(result.Message)
+	result.Message = e.publicMessage(result.Message)
+	if result.Message == kitutil.NetworkErrorMessage {
+		result.Metadata = nil
+		result.Param = ""
+	}
+	if kitutil.PublicErrorText(result.Param) != result.Param {
+		result.Param = ""
+	}
+	if kitutil.PublicErrorText(result.Type) != result.Type {
+		result.Type = string(ErrorTypeUpstreamError)
+	}
+	if code := fmt.Sprint(result.Code); kitutil.PublicErrorText(code) != code || containsNetworkErrorDetail(result.Code) {
+		result.Code = ErrorCodeBadResponseStatusCode
 	}
 	if result.Message == "" {
 		result.Message = string(e.errorType)
@@ -219,6 +267,9 @@ func (e *NewAPIError) ToClaudeError() ClaudeError {
 				Message: e.Error(),
 				Type:    fmt.Sprintf("%v", openAIError.Code),
 			}
+			if containsNetworkErrorDetail(openAIError.Code) {
+				result.Type = string(ErrorTypeUpstreamError)
+			}
 		}
 	case ErrorTypeClaudeError:
 		if claudeError, ok := e.RelayError.(ClaudeError); ok {
@@ -230,8 +281,9 @@ func (e *NewAPIError) ToClaudeError() ClaudeError {
 			Type:    string(e.errorType),
 		}
 	}
-	if e.errorCode != ErrorCodeCountTokenFailed {
-		result.Message = kitutil.MaskSensitiveInfo(result.Message)
+	result.Message = e.publicMessage(result.Message)
+	if kitutil.PublicErrorText(result.Type) != result.Type {
+		result.Type = string(ErrorTypeUpstreamError)
 	}
 	if result.Message == "" {
 		result.Message = string(e.errorType)
@@ -285,7 +337,13 @@ func NewOpenAIError(err error, errorCode ErrorCode, statusCode int, ops ...NewAP
 		Type:    string(errorCode),
 		Code:    errorCode,
 	}
-	return WithOpenAIError(openaiError, statusCode, ops...)
+	// 保留原始传输错误供内部判断，选项仍可显式覆盖公开提示。
+	e := WithOpenAIError(openaiError, statusCode)
+	e.Err = err
+	for _, op := range ops {
+		op(e)
+	}
+	return e
 }
 
 func InitOpenAIError(errorCode ErrorCode, statusCode int, ops ...NewAPIErrorOptions) *NewAPIError {

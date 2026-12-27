@@ -159,3 +159,17 @@ func mustResponsesEventsFromChatChunk(t *testing.T, state *ChatToResponsesStream
 	require.NoError(t, err)
 	return events
 }
+
+func TestFailedResponseHidesConnectionInBothEvents(t *testing.T) {
+	state := &ChatToResponsesStreamState{}
+	events := state.Fail("server_error", "read tcp backend.test:8080: i/o timeout", "backend.test")
+	require.GreaterOrEqual(t, len(events), 2)
+	plain, terminal := events[len(events)-2], events[len(events)-1]
+	assert.Equal(t, "error", plain.Type)
+	assert.Equal(t, "Network connection failed or server not responding", plain.Payload.Message)
+	assert.Empty(t, plain.Payload.Param)
+	assert.Equal(t, "response.failed", terminal.Type)
+	require.NotNil(t, terminal.Payload.Response)
+	assert.Equal(t, map[string]any{"code": "server_error", "message": plain.Payload.Message}, terminal.Payload.Response.Error)
+	assert.Empty(t, state.Fail("server_error", "重复终态", ""))
+}

@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/gin-gonic/gin"
 )
@@ -45,7 +46,7 @@ func ClearChannelAffinityCache(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": common.PublicError(err).Error(),
 		})
 		return
 	}

@@ -155,12 +155,12 @@ func (f LogFilter) SumUpstreamCost() (*int64, error) {
 			var requestID string
 			var channelID int
 			if err := rows.Scan(&requestID, &channelID); err != nil {
-				return nil, err
+				return nil, protectDatabaseError(err)
 			}
 			pairs = append(pairs, []any{requestID, channelID})
 		}
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return nil, protectDatabaseError(err)
 		}
 		if len(pairs) == 0 {
 			return total, nil

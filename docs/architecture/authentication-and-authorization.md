@@ -543,3 +543,9 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 | `POST /:id/key` | 独立经过 Root、关键操作限流、禁止缓存、安全验证，再记录 `channel.key_view`。一般渠道响应中即使是 Root 也拿不到渠道密钥字段的值 |
 
 普通更新保留原敏感配置，空密钥不会触发替换。状态变更继续走独立操作接口。`channel.update` 只记渠道标识、名称、变动字段名及适用的地址来源，`channel.upstream_apply` 只记渠道标识。个人与管理员的审计查询仍分别走 `/api/audit/self` 和 `/api/audit`，按查看者身份裁剪。
+
+## 2026-12-27 身份服务错误和日志权限
+
+**变更前** 微信登录与绑定可能返回第三方错误原文。自定义 OAuth 的 Discovery 查询可能回显服务地址和失败响应体。日志权限仅限制可见字段，仍可能显示连接细节。
+
+**变更后** 微信授权码服务明确拒绝或未返回用户标识时使用固定提示，连接错误经过通用处理。`POST /api/custom-oauth-provider/discovery` 仍由 `RootAuth` 保护，连接和解析失败使用固定提示，非成功响应只附带 HTTP 状态码。登录、会话和绑定权限未变。个人、令牌、管理员和超级管理员的使用日志保留[原有可见范围](data-cache-and-background-jobs.md)，均过滤诊断内容。
