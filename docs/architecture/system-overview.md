@@ -116,12 +116,13 @@ HTTP
 Redis 兼容模式。SQLite 文件不会自动迁移到 PostgreSQL；已有生产数据切换前必须备份，
 并单独执行经过验证的数据迁移。
 
-本次发布的目标镜像为 `c1cadabob/nexustok:v0.2.11` 和 `c1cadabob/nexustok:latest`。
-Dockerfile 通过当前 `web/` 的 Bun/Rsbuild `bun run build` 生成并嵌入前端。
-v0.2.11 修复密钥恢复测试选模、恢复计划退出和管理端状态刷新，详见第 7.1 节。
-本版本沿用 v0.2.10 的 Docker Compose 更新能力，无需新增数据库字段或迁移。
-GitHub Release、Docker 多架构镜像、Cosign 签名及 Electron 产物以标签触发后的
-远端工作流结果为准。发布不执行生产部署。
+### v0.2.12 升级边界（2026-12-27）
+
+**变更前** v0.2.11 修复密钥恢复测试选模、恢复计划退出和管理端状态刷新，当时未新增数据库字段。
+
+**变更后** 目标镜像为 `c1cadabob/nexustok:v0.2.12` 和 `c1cadabob/nexustok:latest`。
+Dockerfile 通过当前 `web/` 的 Bun/Rsbuild 构建并嵌入前端。相对 v0.2.11，主库迁移涉及充值快照、两步验证、跨节点同步等。先备份并核对旧 Stripe 订单、系统任务保留期及无输出失败收费设置，再由主节点迁移并统一升级各节点。具体步骤见[发布说明](../../.github/release-notes/v0.2.12.md)。
+GitHub Release、Docker 多架构镜像、Cosign 签名及 Electron 产物以标签触发后的远端工作流结果为准。发布不执行生产部署。
 
 ### v0.2.3 部署文档与发布边界（2026-10-01）
 
