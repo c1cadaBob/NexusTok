@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,6 +15,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/dto"
 	"github.com/c1cadaBob/NexusTok/model"
 	"github.com/c1cadaBob/NexusTok/pkg/billingexpr"
+	"github.com/c1cadaBob/NexusTok/pkg/jsplugin"
 	"github.com/c1cadaBob/NexusTok/relay/channel"
 	"github.com/c1cadaBob/NexusTok/relay/channel/task/taskcommon"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
@@ -354,6 +356,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
+		if value, ok := c.Get(jsplugin.ContextKeyPinnedRoute); ok {
+			if pin, ok := value.(jsplugin.PinnedRoute); ok && pin.Route.UpstreamError == jsplugin.RouteUpstreamErrorStructured {
+				failure := service.TaskErrorWrapper(fmt.Errorf("上游任务请求失败 (HTTP %d)", resp.StatusCode), "fail_to_fetch_task", resp.StatusCode)
+				failure.Upstream = structuredTaskUpstreamError(resp)
+				return nil, failure
+			}
+		}
 		responseBody, _ := io.ReadAll(resp.Body)
 		return nil, service.TaskErrorWrapper(fmt.Errorf("%s", string(responseBody)), "fail_to_fetch_task", resp.StatusCode)
 	}
@@ -646,4 +655,55 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		Username:   task.Username,
 		Data:       task.PublicData(),
 	}
+}
+
+func structuredTaskUpstreamError(resp *http.Response) *dto.TaskUpstreamError {
+	if resp == nil {
+		return nil
+	}
+	upstream := &dto.TaskUpstreamError{Status: resp.StatusCode}
+	if values := resp.Header.Values("Retry-After"); len(values) == 1 {
+		value := strings.Trim(values[0], " \t")
+		if seconds, err := strconv.ParseUint(value, 10, 32); err == nil {
+			upstream.RetryAfter = strconv.FormatUint(seconds, 10)
+		} else if date, err := http.ParseTime(value); err == nil {
+			upstream.RetryAfter = date.UTC().Format(http.TimeFormat)
+		}
+	}
+	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity {
+		return upstream
+	}
+	if resp.Body == nil {
+		return upstream
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, jsplugin.MaxRejectedBodyBytes+1))
+	if err != nil || len(body) > jsplugin.MaxRejectedBodyBytes {
+		return upstream
+	}
+	var fields map[string]json.RawMessage
+	if common.Unmarshal(body, &fields) != nil {
+		return upstream
+	}
+	raw, present := fields["code"]
+	if !present {
+		var nested map[string]json.RawMessage
+		if common.Unmarshal(fields["error"], &nested) != nil {
+			return upstream
+		}
+		raw = nested["code"]
+	}
+
+	if code, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 32); err == nil {
+		upstream.Code = int32(code)
+	} else {
+		var name string
+		if common.Unmarshal(raw, &name) == nil {
+			switch name {
+			case "invalid_request_error", "invalid_parameter", "invalid_value", "content_policy_violation":
+				upstream.Code = name
+			}
+		}
+	}
+	return upstream
 }

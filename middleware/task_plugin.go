@@ -1165,9 +1165,20 @@ func renderTaskPluginQuery(
 	for _, task := range tasks {
 		tasksByID[task.TaskID] = task
 	}
+	collect := multiple && pinned.Route.Missing == pluginruntime.RouteMissingCollect
+	missed := []string{}
+	seenMissed := map[string]bool{}
 	views := make([]map[string]any, 0, len(taskIDs))
 	for _, taskID := range taskIDs {
 		task := tasksByID[taskID]
+		if task == nil && collect {
+			// 归属不符、平台不符与不存在对调用方完全一致。
+			if !seenMissed[taskID] {
+				missed = append(missed, taskID)
+				seenMissed[taskID] = true
+			}
+			continue
+		}
 		if task == nil {
 			logger.LogDebug(
 				c,
@@ -1203,7 +1214,11 @@ func renderTaskPluginQuery(
 		rendererInput = views[0]
 	}
 	renderStarted := time.Now()
-	result, err := pinned.Plugin.Engine.CallPath(c.Request.Context(), "native", []string{renderer}, requestContext.JSValue(), rendererInput)
+	renderContext := requestContext.JSValue()
+	if collect {
+		renderContext["missedTaskIds"] = missed
+	}
+	result, err := pinned.Plugin.Engine.CallPath(c.Request.Context(), "native", []string{renderer}, renderContext, rendererInput)
 	if err != nil {
 		logger.LogDebug(
 			c,
@@ -1250,13 +1265,24 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 	requestValue, exists := c.Get(pluginruntime.ContextKeyRouteRequest)
 	requestContext, ok := requestValue.(pluginruntime.RouteRequestContext)
 	if err == nil && hasRenderer && exists && ok {
-		body, callErr := pinned.Plugin.Engine.CallMember(c.Request.Context(), "native", "error", requestContext.JSValue(), map[string]any{
+		errorView := map[string]any{
 			"code":       sanitized.Code,
 			"message":    sanitized.Message,
 			"httpStatus": sanitized.HTTPStatus,
 			"retryable":  sanitized.Retryable,
 			"requestId":  requestID,
-		})
+		}
+		if up := taskErr.Upstream; up != nil && !taskErr.LocalError && up.Status == taskErr.StatusCode && pinned.Route.UpstreamError == pluginruntime.RouteUpstreamErrorStructured {
+			fields := map[string]any{"status": up.Status}
+			if up.Code != nil {
+				fields["code"] = up.Code
+			}
+			if up.RetryAfter != "" {
+				fields["retryAfter"] = up.RetryAfter
+			}
+			errorView["upstream"] = fields
+		}
+		body, callErr := pinned.Plugin.Engine.CallMember(c.Request.Context(), "native", "error", requestContext.JSValue(), errorView)
 		if callErr == nil {
 			logger.LogDebug(
 				c,

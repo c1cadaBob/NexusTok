@@ -10,6 +10,9 @@ var GetMediaToken bool
 var GetMediaTokenNotStream bool
 var UpdateTask bool
 var MaxRequestBodyMB int
+var PluginConcurrency int
+var PluginMaxParked int
+var PluginIdlePoolSize int
 var AnonymousRequestBodyLimitKB int
 var AzureDefaultAPIVersion string
 var NotifyLimitCount int

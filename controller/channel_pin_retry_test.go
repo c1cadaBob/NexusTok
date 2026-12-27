@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"github.com/c1cadaBob/NexusTok/dto"
-	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
+	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -44,6 +44,7 @@ func TestShouldRetryTaskRelayHonorsPinRetryMode(t *testing.T) {
 
 	c := newPinRetryContext()
 	assert.True(t, shouldRetryTaskRelay(c, 1, taskErr, 1))
+	assert.False(t, shouldRetryTaskRelay(c, 1, &dto.TaskError{StatusCode: http.StatusBadGateway, LocalError: true, Code: "plugin_submit_response_too_large"}, 1))
 
 	origin := newPinRetryContext()
 	service.GetChannelConstraints(origin).AddPin(dto.ChannelPin{

@@ -16,19 +16,24 @@ import (
 type RouteType string
 
 const (
-	RouteTypeSubmit  RouteType = "submit"
-	RouteTypeQuery   RouteType = "query"
-	RouteTypeDynamic RouteType = "dynamic"
+	RouteTypeSubmit              RouteType = "submit"
+	RouteTypeQuery               RouteType = "query"
+	RouteTypeDynamic             RouteType = "dynamic"
+	RouteMissingCollect                    = "collect"
+	RouteUpstreamErrorStructured           = "structured"
+	MaxRejectedBodyBytes                   = 64 << 10
 )
 
 type Route struct {
-	Method      string    `json:"method"`
-	Path        string    `json:"path"`
-	Type        RouteType `json:"type"`
-	Action      string    `json:"action,omitempty"`
-	Decode      string    `json:"decode,omitempty"`
-	Render      string    `json:"render,omitempty"`
-	TaskIDParam string    `json:"taskIdParam,omitempty"`
+	Missing       string    `json:"missing,omitempty"`
+	UpstreamError string    `json:"upstreamError,omitempty"`
+	Method        string    `json:"method"`
+	Path          string    `json:"path"`
+	Type          RouteType `json:"type"`
+	Action        string    `json:"action,omitempty"`
+	Decode        string    `json:"decode,omitempty"`
+	Render        string    `json:"render,omitempty"`
+	TaskIDParam   string    `json:"taskIdParam,omitempty"`
 	// Models restricts this route to the listed models. The host matches the
 	// canonical top-level "model" body field before any JS hook runs; empty
 	// means unrestricted. Must be a subset of meta.models.
@@ -685,6 +690,12 @@ func validateRoute(route *Route) error {
 	}
 	if namespace, reserved := intersectingReservedNamespace(route.Path); reserved {
 		return fmt.Errorf("plugin route path %q intersects reserved namespace %s", route.Path, namespace)
+	}
+	if route.Missing != "" && (route.Type != RouteTypeDynamic || route.Missing != RouteMissingCollect) {
+		return fmt.Errorf("仅动态路由允许声明 missing=collect")
+	}
+	if route.UpstreamError != "" && (route.Type != RouteTypeSubmit || route.UpstreamError != RouteUpstreamErrorStructured) {
+		return fmt.Errorf("仅提交路由允许声明 upstreamError=structured")
 	}
 	switch route.Type {
 	case RouteTypeSubmit:

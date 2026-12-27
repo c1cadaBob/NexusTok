@@ -1723,3 +1723,75 @@ func insertTaskPluginRouteTask(t *testing.T, task *model.Task) {
 	t.Helper()
 	require.NoError(t, model.DB.Create(task).Error)
 }
+
+func TestNativeTaskRouteQueryAndStructuredError(t *testing.T) {
+	setupTaskPluginRouteDB(t)
+	const source = `
+export const meta = {
+ apiVersion:1, key:"batch-native", name:"Batch", version:"1.0.0", author:{name:"Test"},
+ models:["m"], fetchMode:"per_task", routes:[
+ {method:"POST",path:"/vendor/query",type:"dynamic",decode:"decode",render:"show",missing:"collect"},
+ {method:"POST",path:"/vendor/submit",type:"submit",decode:"decode",render:"show",upstreamError:"structured"},
+ {method:"POST",path:"/vendor/default",type:"dynamic",decode:"decode",render:"show"}]
+};
+export const native = {
+ decode(){return {kind:"query",taskIds:["gone","a","foreign","other","a","gone"]}},
+ show(ctx,tasks){return {ids:tasks.map(t=>t.task_id),missed:ctx.missedTaskIds}},
+ error(ctx,err){return {upstream:err.upstream || null}}
+};
+export function buildSubmitRequest(){return {}}
+export function parseSubmitResponse(){return {}}
+export function buildQueryRequest(){return {}}
+export function parseTaskResult(){return {}}
+`
+	plugin := compileTaskRoutePlugin(t, source)
+	for _, item := range [][2]string{
+		{`missing:"collect"`, `missing:"ignore"`}, {`missing:"collect"`, `upstreamError:"structured"`},
+		{`upstreamError:"structured"`, `missing:"collect"`}, {"error(ctx,err)", "other(ctx,err)"},
+	} {
+		_, err := jsplugin.NewRegistry().Register(strings.Replace(source, item[0], item[1], 1), jsplugin.Options{})
+		require.Error(t, err)
+	}
+	for _, task := range []*model.Task{
+		{TaskID: "a", UserId: 7, Platform: "batch-native", Status: model.TaskStatusSuccess},
+		{TaskID: "foreign", UserId: 8, Platform: "batch-native", Status: model.TaskStatusSuccess},
+		{TaskID: "other", UserId: 7, Platform: "different", Status: model.TaskStatusSuccess},
+	} {
+		insertTaskPluginRouteTask(t, task)
+	}
+	for _, tc := range []struct {
+		route, user, status int
+		body                string
+	}{
+		{0, 7, 200, `{"ids":["a","a"],"missed":["gone","foreign","other"]}`},
+		{0, 9, 200, `{"ids":[],"missed":["gone","a","foreign","other"]}`},
+		{2, 7, 404, `{"upstream":null}`},
+	} {
+		r := gin.New()
+		path := plugin.Meta.Routes[tc.route].Path
+		r.POST(path, pinTaskPluginRoute(plugin, tc.route), func(c *gin.Context) { c.Set("id", tc.user) }, PrepareTaskPluginRoute())
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		require.Equal(t, tc.status, w.Code, w.Body.String())
+		assert.JSONEq(t, tc.body, w.Body.String())
+	}
+	for _, tc := range []struct {
+		route int
+		local bool
+		want  string
+	}{
+		{1, false, `{"upstream":{"status":422,"code":0,"retryAfter":"2"}}`},
+		{2, false, `{"upstream":null}`}, {1, true, `{"upstream":null}`},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin, Route: plugin.Meta.Routes[tc.route]})
+		c.Set(jsplugin.ContextKeyRouteRequest, jsplugin.RouteRequestContext{})
+		require.True(t, RespondTaskPluginError(c, &dto.TaskError{StatusCode: 422, LocalError: tc.local, Upstream: &dto.TaskUpstreamError{Status: 422, Code: int32(0), RetryAfter: "2"}}))
+		assert.Equal(t, 422, w.Code)
+		assert.JSONEq(t, tc.want, w.Body.String())
+	}
+}

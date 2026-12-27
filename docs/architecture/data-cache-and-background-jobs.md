@@ -802,3 +802,9 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 **变更前** 易支付参数逐个写入，无法把商户与签名材料一起切换。
 
 **变更后** Root 通过 `PUT /api/option/` 的 `payment_setting.epay` 对象提交变更项，限 PayAddress、EpayId、EpayKey 和 payment_setting 下的 epay_sign_type、epay_merchant_private_key、epay_platform_public_key。校验合并值后复用 UpdateOptionsBulk 事务，提交后一次发布到进程缓存。其他节点沿用定时刷新，存在刷新时间差。RSA 公私钥至少 2048 位，支持 PEM 和 Base64。公钥规范化为 PKCS#1 Base64，私钥用现有凭据加密函数保存，所有节点必须使用同一持久化 CRYPTO_SECRET，未单独设置时沿用会话密钥。更换加密密钥前应安排重新录入，解密失败将停用 RSA 支付。没有新增表或列。
+
+## 2026-12-27 插件批量查询、错误字段和 Sobek 资源限制
+
+**变更前** 动态查询缺少任意任务即返回 404。插件无法区分部分上游拒绝原因。执行槽默认 8，排队数和空闲池没有独立上限，宿主无限制读取提交和轮询响应。
+
+**变更后** 每个引擎的 PLUGIN_CONCURRENCY 默认 8、最高 128，PLUGIN_MAX_PARKED 控制等待数量，默认取 64 与并发数四倍的较大值，最高 4096。PLUGIN_IDLE_POOL_SIZE 默认 2，负数禁用，上限为并发数。空闲实例使用弱引用，超时与取消中断的实例不复用。提交成功和轮询响应受 MAX_FILE_DOWNLOAD_MB 限制，默认 64 MiB，提交错误响应最多读取 64 KiB。单任务和批量轮询读取超限都进入既有传输失败处理，保留原租约及状态转换。

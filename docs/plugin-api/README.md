@@ -185,3 +185,9 @@ pricing and clamps billing conversions.
 **变更前** 原生路由错误码无法区分模型未配置和任务不存在。
 
 **变更后** 提交阶段识别 `model_not_found`，查询阶段保留 `task_not_found`。详见[原生路由的模型错误](v1.md#2026-12-27-原生路由的模型错误)。
+
+## 2026-12-27 插件批量查询、错误字段和 Sobek 资源限制
+
+**变更前** 动态查询缺少任意任务即返回 404。插件无法区分部分上游拒绝原因。执行槽默认 8，排队数和空闲池没有独立上限，宿主无限制读取提交和轮询响应。
+
+**变更后** 动态路由可选 missing=collect，按原顺序保留可见任务及重复项，ctx.missedTaskIds 按首次出现去重，未找到、其他用户和其他平台统一处理，全部未命中时传空任务数组。默认仍为 404。提交路由可选 upstreamError=structured，要求 native.error，当前尝试的 error.upstream 仅含 status、合法 retryAfter 及 400/422 的受限 code。每个引擎的 PLUGIN_CONCURRENCY 默认 8、最高 128，PLUGIN_MAX_PARKED 控制等待数量，默认取 64 与并发数四倍的较大值，最高 4096。PLUGIN_IDLE_POOL_SIZE 默认 2，负数禁用，上限为并发数。空闲实例使用弱引用，超时与取消中断的实例不复用。提交成功和轮询响应受 MAX_FILE_DOWNLOAD_MB 限制，默认 64 MiB，提交错误响应最多读取 64 KiB。仅允许十进制秒数或 HTTP 日期作为重试提示。错误码允许 32 位有符号整数，或 invalid_request_error、invalid_parameter、invalid_value、content_policy_violation。未开启结构化选项时沿用旧错误格式。认证失败仍由宿主处理。

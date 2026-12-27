@@ -4,13 +4,21 @@ import (
 	"encoding/json"
 )
 
+// 仅供当前尝试的原生错误钩子使用，禁止序列化到通用任务响应。
+type TaskUpstreamError struct {
+	Status     int    `json:"status"`
+	Code       any    `json:"code,omitempty"`
+	RetryAfter string `json:"retryAfter,omitempty"`
+}
+
 type TaskError struct {
-	Code       string `json:"code"`
-	Message    string `json:"message"`
-	Data       any    `json:"data"`
-	StatusCode int    `json:"-"`
-	LocalError bool   `json:"-"`
-	Error      error  `json:"-"`
+	Upstream   *TaskUpstreamError `json:"-"`
+	Code       string             `json:"code"`
+	Message    string             `json:"message"`
+	Data       any                `json:"data"`
+	StatusCode int                `json:"-"`
+	LocalError bool               `json:"-"`
+	Error      error              `json:"-"`
 }
 
 type TaskData interface {

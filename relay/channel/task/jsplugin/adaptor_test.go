@@ -1457,6 +1457,21 @@ export function parseTaskResult(){return {status:"SUCCESS"}}
 	require.Nil(t, taskErr)
 	require.NotNil(t, parsed)
 	assert.JSONEq(t, `{"req_key":"from-submit"}`, string(parsed.PluginState))
+	require.NoError(t, resp.Body.Close())
+	old := constant.MaxFileDownloadMB
+	constant.MaxFileDownloadMB = 2
+	t.Cleanup(func() { constant.MaxFileDownloadMB = old })
+	// 恰好达到预算的大响应可以传给插件，超出一字节则拒绝。
+	bodyText := strings.Repeat("A", 2<<20)
+	resp.Body = io.NopCloser(strings.NewReader(bodyText))
+	_, taskErr = adaptor.ParseResponse(c, resp, info)
+	require.Nil(t, taskErr)
+	resp.Body = io.NopCloser(strings.NewReader(bodyText + "A"))
+	_, taskErr = adaptor.ParseResponse(c, resp, info)
+	require.NotNil(t, taskErr)
+	assert.Equal(t, "plugin_submit_response_too_large", taskErr.Code)
+	assert.True(t, taskErr.LocalError)
+	assert.Equal(t, http.StatusBadGateway, taskErr.StatusCode)
 }
 
 func TestTaskAdaptorBatchQueryReceivesTaskObjects(t *testing.T) {

@@ -300,7 +300,11 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 		return nil, fmt.Errorf("plugin %s must export listArtifacts and buildContentRequest together", meta.Key)
 	}
 	for _, route := range meta.Routes {
-		for kind, member := range map[string]string{"decode": route.Decode, "render": route.Render} {
+		members := map[string]string{"decode": route.Decode, "render": route.Render}
+		if route.UpstreamError == RouteUpstreamErrorStructured {
+			members["error"] = "error"
+		}
+		for kind, member := range members {
 			if member == "" {
 				continue
 			}
@@ -1542,7 +1546,7 @@ func decodeRoutes(value any) ([]Route, error) {
 		}
 		for key := range object {
 			switch key {
-			case "method", "path", "type", "action", "decode", "render", "taskIdParam", "models":
+			case "method", "path", "type", "action", "decode", "render", "taskIdParam", "models", "missing", "upstreamError":
 			default:
 				return nil, fmt.Errorf("plugin meta route %d has unknown field %q", index, key)
 			}
@@ -1568,6 +1572,18 @@ func decodeRoutes(value any) ([]Route, error) {
 		}
 		if route.Render, err = stringMetaField(object, "render"); err != nil {
 			return nil, err
+		}
+		if raw, ok := object["missing"]; ok {
+			if raw != RouteMissingCollect {
+				return nil, fmt.Errorf("路由 %d 的 missing 必须是 collect", index)
+			}
+			route.Missing = RouteMissingCollect
+		}
+		if raw, ok := object["upstreamError"]; ok {
+			if raw != RouteUpstreamErrorStructured {
+				return nil, fmt.Errorf("路由 %d 的 upstreamError 必须是 structured", index)
+			}
+			route.UpstreamError = RouteUpstreamErrorStructured
 		}
 		if route.TaskIDParam, err = stringMetaField(object, "taskIdParam"); err != nil {
 			return nil, err

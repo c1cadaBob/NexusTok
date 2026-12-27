@@ -1,15 +1,17 @@
 package jsplugin
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"time"
+	"weak"
 
+	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/c1cadaBob/NexusTok/logger"
 	"github.com/grafana/sobek"
 	"github.com/grafana/sobek/parser"
@@ -102,12 +104,14 @@ func hookErrorFromException(hook string, exc *sobek.Exception, wrapped error) (h
 var forbiddenSyntax = regexp.MustCompile(`(?m)(^|[^A-Za-z0-9_$])(async|await|import)([^A-Za-z0-9_$]|$)`)
 
 type Options struct {
-	Key         string
-	Version     string
-	Timeout     time.Duration
-	Concurrency int
-	Now         func() time.Time
-	Log         func(string)
+	Key          string
+	Version      string
+	Timeout      time.Duration
+	Concurrency  int
+	MaxParked    int
+	IdlePoolSize int
+	Now          func() time.Time
+	Log          func(string)
 }
 
 type Engine struct {
@@ -117,7 +121,8 @@ type Engine struct {
 	now       func() time.Time
 	log       func(string)
 	module    *sobek.SourceTextModuleRecord
-	pool      sync.Pool
+	pool      chan weak.Pointer[runtimeInstance]
+	waiting   chan struct{}
 	semaphore chan struct{}
 }
 
@@ -155,10 +160,20 @@ func Compile(source string, options Options) (*Engine, error) {
 	if timeout <= 0 {
 		timeout = DefaultCallTimeout
 	}
-	concurrency := options.Concurrency
+	concurrency := cmp.Or(options.Concurrency, constant.PluginConcurrency)
 	if concurrency <= 0 {
 		concurrency = DefaultConcurrency
 	}
+	concurrency = min(concurrency, 128)
+	maxParked := cmp.Or(options.MaxParked, constant.PluginMaxParked)
+	if maxParked <= 0 {
+		maxParked = max(64, concurrency*4)
+	}
+	idle := cmp.Or(options.IdlePoolSize, constant.PluginIdlePoolSize)
+	if idle == 0 {
+		idle = 2
+	}
+
 	now := options.Now
 	if now == nil {
 		now = time.Now
@@ -172,43 +187,31 @@ func Compile(source string, options Options) (*Engine, error) {
 		log:       options.Log,
 		module:    module,
 		semaphore: make(chan struct{}, concurrency),
+		waiting:   make(chan struct{}, min(maxParked, 4096)),
+		pool:      make(chan weak.Pointer[runtimeInstance], min(max(idle, 0), concurrency)),
 	}
 	instance, err := engine.newRuntime(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	instance.logContext.context = nil
-	engine.pool.Put(instance)
+	engine.recycle(instance)
 	return engine, nil
 }
 
 // Export returns one module export without exposing Sobek values outside the
 // engine boundary. It is used for declarative exports such as meta.
 func (e *Engine) Export(ctx context.Context, exportName string) (result any, err error) {
-	select {
-	case e.semaphore <- struct{}{}:
-		defer func() { <-e.semaphore }()
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	if err := e.acquireCallSlot(ctx, 0); err != nil {
+		return nil, err
 	}
+	defer func() { <-e.semaphore }()
 
 	instance, err := e.getRuntime(ctx)
 	if err != nil {
 		return nil, err
 	}
 	reusable := true
-	defer func() {
-		instance.runtime.ClearInterrupt()
-		instance.logContext.context = nil
-		if reusable {
-			e.pool.Put(instance)
-		}
-	}()
-	timedOut := errors.New("plugin export timed out")
-	timer := time.AfterFunc(e.timeout, func() { instance.runtime.Interrupt(timedOut) })
-	stopContext := context.AfterFunc(ctx, func() { instance.runtime.Interrupt(ctx.Err()) })
-	defer stopContext()
-	defer timer.Stop()
+	defer e.guardRuntime(ctx, instance, &reusable, "plugin export timed out")()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			reusable = false
@@ -232,20 +235,15 @@ func (e *Engine) Export(ctx context.Context, exportName string) (result any, err
 // HasExport reports whether a module export exists. Optional contract hooks
 // should be detected with this method instead of relying on engine errors.
 func (e *Engine) HasExport(ctx context.Context, exportName string) (bool, error) {
-	select {
-	case e.semaphore <- struct{}{}:
-		defer func() { <-e.semaphore }()
-	case <-ctx.Done():
-		return false, ctx.Err()
+	if err := e.acquireCallSlot(ctx, 0); err != nil {
+		return false, err
 	}
+	defer func() { <-e.semaphore }()
 	instance, err := e.getRuntime(ctx)
 	if err != nil {
 		return false, err
 	}
-	defer func() {
-		instance.logContext.context = nil
-		e.pool.Put(instance)
-	}()
+	defer e.recycle(instance)
 	value := instance.module.GetBindingValue(exportName)
 	return value != nil && !sobek.IsUndefined(value), nil
 }
@@ -253,29 +251,16 @@ func (e *Engine) HasExport(ctx context.Context, exportName string) (bool, error)
 // HasCallablePath reports whether an exported value, or a nested member below
 // it, exists and is callable.
 func (e *Engine) HasCallablePath(ctx context.Context, exportName string, members ...string) (found bool, err error) {
-	select {
-	case e.semaphore <- struct{}{}:
-		defer func() { <-e.semaphore }()
-	case <-ctx.Done():
-		return false, ctx.Err()
+	if err := e.acquireCallSlot(ctx, 0); err != nil {
+		return false, err
 	}
+	defer func() { <-e.semaphore }()
 	instance, err := e.getRuntime(ctx)
 	if err != nil {
 		return false, err
 	}
 	reusable := true
-	defer func() {
-		instance.runtime.ClearInterrupt()
-		instance.logContext.context = nil
-		if reusable {
-			e.pool.Put(instance)
-		}
-	}()
-	timedOut := errors.New("plugin inspection timed out")
-	timer := time.AfterFunc(e.timeout, func() { instance.runtime.Interrupt(timedOut) })
-	stopContext := context.AfterFunc(ctx, func() { instance.runtime.Interrupt(ctx.Err()) })
-	defer stopContext()
-	defer timer.Stop()
+	defer e.guardRuntime(ctx, instance, &reusable, "plugin inspection timed out")()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			reusable = false
@@ -346,20 +331,8 @@ func (e *Engine) call(
 		return nil, err
 	}
 	reusable := true
-	defer func() {
-		instance.runtime.ClearInterrupt()
-		instance.logContext.context = nil
-		if reusable {
-			e.pool.Put(instance)
-		}
-	}()
-
 	hookName := strings.Join(append([]string{exportName}, members...), ".")
-	timedOut := errors.New("plugin call timed out")
-	timer := time.AfterFunc(e.timeout, func() { instance.runtime.Interrupt(timedOut) })
-	stopContext := context.AfterFunc(ctx, func() { instance.runtime.Interrupt(ctx.Err()) })
-	defer stopContext()
-	defer timer.Stop()
+	defer e.guardRuntime(ctx, instance, &reusable, "plugin call timed out")()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			reusable = false
@@ -413,28 +386,63 @@ func (e *Engine) call(
 	return value.Export(), nil
 }
 
+// Sobek 同步执行，所有入口共用执行槽和有界等待队列。
 func (e *Engine) acquireCallSlot(ctx context.Context, admissionTimeout time.Duration) error {
-	if admissionTimeout <= 0 {
-		select {
-		case e.semaphore <- struct{}{}:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-
-	timer := time.NewTimer(admissionTimeout)
-	defer timer.Stop()
 	select {
 	case e.semaphore <- struct{}{}:
 		return nil
+	default:
+	}
+	select {
+	case e.waiting <- struct{}{}:
+		defer func() { <-e.waiting }()
+	default:
+		return fmt.Errorf("%w: 插件 %s@%s 等待队列已满", ErrCallAdmissionTimeout, e.key, e.version)
+	}
+	var deadline <-chan time.Time
+	if admissionTimeout > 0 {
+		timer := time.NewTimer(admissionTimeout)
+		defer timer.Stop()
+		deadline = timer.C
+	}
+	select {
+	case e.semaphore <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-e.semaphore
+			return err
+		}
+		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	case <-timer.C:
+	case <-deadline:
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		return fmt.Errorf("%w: plugin %s@%s", ErrCallAdmissionTimeout, e.key, e.version)
+	}
+}
+
+// 超时或取消回调已开始运行时丢弃实例，避免迟到的中断影响下次调用。
+func (e *Engine) guardRuntime(ctx context.Context, instance *runtimeInstance, reusable *bool, message string) func() {
+	timer := time.AfterFunc(e.timeout, func() { instance.runtime.Interrupt(errors.New(message)) })
+	stopContext := context.AfterFunc(ctx, func() { instance.runtime.Interrupt(ctx.Err()) })
+	return func() {
+		stopped := timer.Stop()
+		if stopContext() && stopped && *reusable && ctx.Err() == nil {
+			e.recycle(instance)
+		}
+	}
+}
+
+func (e *Engine) recycle(instance *runtimeInstance) {
+	instance.logContext.context = nil
+	// 弱引用保留原有空闲实例可被垃圾回收的语义。
+	select {
+	case e.pool <- weak.Make(instance):
+	default:
 	}
 }
 
@@ -460,12 +468,17 @@ func resolveExportPath(instance *runtimeInstance, exportName string, members []s
 }
 
 func (e *Engine) getRuntime(ctx context.Context) (*runtimeInstance, error) {
-	if pooled := e.pool.Get(); pooled != nil {
-		instance := pooled.(*runtimeInstance)
-		instance.logContext.context = ctx
-		return instance, nil
+	for {
+		select {
+		case pooled := <-e.pool:
+			if instance := pooled.Value(); instance != nil {
+				instance.logContext.context = ctx
+				return instance, nil
+			}
+		default:
+			return e.newRuntime(ctx)
+		}
 	}
-	return e.newRuntime(ctx)
 }
 
 func (e *Engine) newRuntime(ctx context.Context) (instance *runtimeInstance, err error) {
@@ -484,7 +497,12 @@ func (e *Engine) newRuntime(ctx context.Context) (instance *runtimeInstance, err
 	}
 	timedOut := errors.New("plugin initialization timed out")
 	timer := time.AfterFunc(e.timeout, func() { runtime.Interrupt(timedOut) })
-	defer timer.Stop()
+	defer func() {
+		if !timer.Stop() && err == nil {
+			instance = nil
+			err = timedOut
+		}
+	}()
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			if interrupted, ok := recovered.(*sobek.InterruptedError); ok {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -372,4 +373,31 @@ func TestValidateRequestURL(t *testing.T) {
 			assert.True(t, strings.Contains(err.Error(), test.wantError), err.Error())
 		})
 	}
+}
+
+func TestEngineBoundedAdmissionAndCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		started, release := make(chan struct{}), make(chan struct{})
+		engine, err := Compile(`export function work(wait) { if (wait) console.log("working");return 42; }`, Options{Key: "queue", Concurrency: 1, MaxParked: 1, IdlePoolSize: -1, Log: func(string) { close(started); <-release }})
+		require.NoError(t, err)
+		done := make(chan error, 1)
+		go func() { _, err := engine.Call(t.Context(), "work", true); done <- err }()
+		<-started
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		queued := make(chan error, 1)
+		go func() { _, err := engine.Call(ctx, "work", false); queued <- err }()
+		synctest.Wait()
+		_, err = engine.HasCallablePath(t.Context(), "work")
+		assert.ErrorIs(t, err, ErrCallAdmissionTimeout)
+		cancel()
+		require.ErrorIs(t, <-queued, context.Canceled)
+		close(release)
+		require.NoError(t, <-done)
+		_, err = engine.Call(ctx, "work", false)
+		require.ErrorIs(t, err, context.Canceled)
+		result, err := engine.Call(t.Context(), "work", false)
+		require.NoError(t, err)
+		assert.EqualValues(t, 42, result)
+	})
 }

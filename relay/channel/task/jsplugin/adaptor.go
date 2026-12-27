@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -436,13 +437,22 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, bod
 		c.Request.Method = strings.ToUpper(a.submit.Method)
 		defer func() { c.Request.Method = originalMethod }()
 	}
-	return channel.DoTaskApiRequest(a, c, info, body)
+	resp, err := channel.DoTaskApiRequest(a, c, info, body)
+	if err == nil && resp != nil && resp.StatusCode != http.StatusOK && resp.Body != nil {
+		resp.Body = http.MaxBytesReader(nil, resp.Body, pluginruntime.MaxRejectedBodyBytes)
+	}
+	return resp, err
 }
 
 func (a *TaskAdaptor) ParseResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (*channel.TaskSubmitResponse, *dto.TaskError) {
 	started := time.Now()
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(http.MaxBytesReader(nil, resp.Body, maxInlineFileBytes()))
 	if err != nil {
+		var exceeded *http.MaxBytesError
+		if errors.As(err, &exceeded) {
+			// 上游可能已经受理任务，禁止自动重投。
+			return nil, service.TaskErrorWrapperLocal(err, "plugin_submit_response_too_large", http.StatusBadGateway)
+		}
 		logger.LogDebug(c, "task_plugin subsystem=adaptor event=parse_submit_failed plugin=%q stage=read_response reason=read_failed status=%d", a.plugin.Meta.Key, resp.StatusCode)
 		return nil, service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusInternalServerError)
 	}
@@ -614,6 +624,7 @@ func (a *TaskAdaptor) doFetchDescriptor(baseURL, proxy string, value any) (*http
 		resp.StatusCode,
 		time.Since(started).Milliseconds(),
 	)
+	resp.Body = http.MaxBytesReader(nil, resp.Body, maxInlineFileBytes())
 	return resp, nil
 }
 
