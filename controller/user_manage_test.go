@@ -1,12 +1,13 @@
 package controller
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -695,52 +696,36 @@ func TestManageUserQuotaConcurrentSnapshots(t *testing.T) {
 	db := setupManageUserTestDB(t)
 	user := model.User{Username: "concurrent-quota", Quota: 1000}
 	require.NoError(t, db.Create(&user).Error)
-	var ready sync.WaitGroup
-	ready.Add(2)
+	// SQLite 立即写事务在开始时就互斥，两个请求必须在事务外同步。
+	values := []int{10, 20}
+	var ready, requests sync.WaitGroup
+	ready.Add(len(values))
 	release := make(chan struct{})
-	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:concurrent_quota_start", func(tx *gorm.DB) {
-		if tx.Statement.Table == "users" {
+	committed := make([]*model.UserQuotaAdjustment, len(values))
+	errs := make([]error, len(values))
+	for i, value := range values {
+		requests.Go(func() {
 			ready.Done()
 			<-release
-		}
-	}))
-	type result struct {
-		adjustment *model.UserQuotaAdjustment
-		err        error
-		value      int
-	}
-	results := make(chan result, 2)
-	for _, value := range []int{10, 20} {
-		go func(value int) {
-			adjustment, err := model.AdjustUserQuota(user.Id, common.RoleRootUser, "add", value)
-			results <- result{adjustment, err, value}
-		}(value)
+			committed[i], errs[i] = model.AdjustUserQuota(user.Id, common.RoleRootUser, "add", value)
+		})
 	}
 	ready.Wait()
 	close(release)
-	var committed []model.UserQuotaAdjustment
-	for range 2 {
-		result := <-results
-		if result.err != nil {
-			require.True(t, common.UsingMainDatabase(common.DatabaseTypeSQLite), "row-locking databases must serialize both adjustments: %v", result.err)
-			assert.Contains(t, strings.ToLower(result.err.Error()), "locked")
-			assert.Nil(t, result.adjustment)
-			continue
-		}
-		require.NotNil(t, result.adjustment)
-		assert.Equal(t, result.value, result.adjustment.After-result.adjustment.Before)
-		committed = append(committed, *result.adjustment)
+	requests.Wait()
+	for i, adjustment := range committed {
+		require.NoError(t, errs[i])
+		require.NotNil(t, adjustment)
+		assert.Equal(t, values[i], adjustment.After-adjustment.Before)
 	}
-	require.NoError(t, db.Callback().Query().Remove("test:concurrent_quota_start"))
-	require.NotEmpty(t, committed)
-	sort.Slice(committed, func(i, j int) bool { return committed[i].Before < committed[j].Before })
-	balance := 1000
-	for _, adjustment := range committed {
-		assert.Equal(t, balance, adjustment.Before)
-		balance = adjustment.After
-	}
+	slices.SortFunc(committed, func(a, b *model.UserQuotaAdjustment) int {
+		return cmp.Compare(a.Before, b.Before)
+	})
+	assert.Equal(t, 1000, committed[0].Before)
+	assert.Equal(t, committed[0].After, committed[1].Before)
+	assert.Equal(t, 1030, committed[1].After)
 	require.NoError(t, db.First(&user, user.Id).Error)
-	assert.Equal(t, balance, user.Quota)
+	assert.Equal(t, 1030, user.Quota)
 }
 
 func TestManageUserQuotaCacheUsesCommittedIntegerDifference(t *testing.T) {

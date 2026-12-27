@@ -522,6 +522,10 @@ relaykit 独立构建和全部测试、根模块 relay、relay/common、service�
 
 **变更后** 测试库沿用 common.SQLitePath 的 30 秒 busy_timeout、WAL、立即写事务。SQLite 连续十次、MySQL 和 PostgreSQL 各一次均只有一次注销成功，并验证删除标记和会话版本。生产连接配置、身份验证和注销逻辑未修改。
 
+**2026-12-27 并发调额测试** 变更前，两次调额在事务内等待对方开始查询，SQLite 的立即写锁会阻止第二次请求进入该同步点。变更后，两个请求在事务前同时放行，三库均要求两次成功、快照首尾连续，余额从 1,000 分别增加 10 和 20 后为 1,030。未修改生产调额或数据库连接逻辑。
+
+使用 SQLite 3.50.4、MySQL 8.2.0、PostgreSQL 15.19 和各自独立的日志库，分别执行 `TEST_MANAGE_USER_DIALECT=<sqlite|mysql|postgres> TEST_MANAGE_USER_SEPARATE_LOG_DB=1 GOMAXPROCS=4 go test -p 1 ./controller -run '^TestManageUserQuotaConcurrentSnapshots$' -count=3 -timeout=90s -v`，九次全部通过。
+
 ### 第六阶段验证记录
 
 2026-12-27，核对代码提交 [6efefe5c](https://github.com/c1cadaBob/NexusTok/commit/6efefe5c92530a59a15a13a4e82128900583a0d0)。本阶段仅修改首次选渠状态判定、相关错误处理与架构文档，没有修改数据库结构、独立日志库、前端或独立 <code>relaykit</code> 模块。
