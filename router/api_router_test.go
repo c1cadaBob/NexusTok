@@ -105,3 +105,11 @@ func TestDashboardPerfMetricsRejectsAnonymousRequests(t *testing.T) {
 	assert.Equal(t, http.StatusUnauthorized, rec.Code)
 	assert.Contains(t, rec.Header().Get("Cache-Control"), "no-store")
 }
+
+func TestNodeSyncRejectsAnonymousRequests(t *testing.T) {
+	engine := gin.New()
+	SetApiRouter(engine)
+	rec := httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/system-info/sync", nil))
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+}

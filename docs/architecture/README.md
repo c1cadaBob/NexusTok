@@ -41,6 +41,7 @@
 | Sobek 插件、协议和插件版本 | [`tasks-and-plugins.md`](./tasks-and-plugins.md) | [`plugin-api/README.md`](../plugin-api/README.md)、[`plugin-api/v1.md`](../plugin-api/v1.md)、`pkg/jsplugin/` |
 | 数据库、缓存、迁移、后台任务 | [`data-cache-and-background-jobs.md`](./data-cache-and-background-jobs.md) | `model/main.go`、`common/redis.go`、`service/system_task.go` |
 | 平台站点使用日志成本 | [`data-cache-and-background-jobs.md`](./data-cache-and-background-jobs.md)、[`../upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md) | `service/platform_site_usage_cost.go`、`model/platform_site_usage_cost.go`、`controller/log.go` |
+| 跨节点配置刷新、历史系统任务保留 | [缓存与后台任务](./data-cache-and-background-jobs.md#2026-12-27-跨节点配置刷新和历史系统任务清理) | `service/node_sync.go`、`model/system_sync_task.go`、`model/system_task.go`、系统信息和日志维护页面 |
 | 系统维护、版本更新与可重复回滚 | [`system-overview.md`](./system-overview.md)、[`tasks-and-plugins.md`](./tasks-and-plugins.md) | `controller/system_update.go`、`service/system_update.go`、`service/system_update_docker.go`、`model/system_task.go`、维护页面 |
 | 新增或调整渠道能力 | [`provider-capability-matrix.md`](./provider-capability-matrix.md) | `constant/channel.go`、`common/api_type.go`、`relay/relay_adaptor.go` |
 | 已确认的未实现或行为不一致 | [`implementation-deviations.md`](./implementation-deviations.md) | 具体路由、Adaptor 方法和测试证据 |
@@ -295,3 +296,9 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 **变更前** 第 7 项仅隔离 HTTP 上传与重试游标，已落盘请求仍有多处整包读取。
 
 **变更后** [第九阶段迁移清单](../new-api-updates-2026-11-08.md#第九阶段请求体存储与运行库)覆盖第 7、15、40、148 项。参见[请求体读取](relay-routing-and-conversion.md#2026-12-27-请求体按需读取)、[磁盘缓存](data-cache-and-background-jobs.md#2026-12-27-请求体缓存与历史数据)、[计费快照](billing-and-quota.md#2026-12-27-按需保留请求体与图片数量复核)和[兼容性验证](../new-api-updates-2026-11-08.md#第九阶段验证记录)。
+
+## 2026-12-27 第十阶段跨节点配置刷新和历史任务清理
+
+**变更前** 各节点独立刷新，系统任务历史没有统一保留期限。
+
+**变更后** [后台任务](./data-cache-and-background-jobs.md#2026-12-27-跨节点配置刷新和历史系统任务清理)说明版本确认、重试和保留边界。[授权](./authentication-and-authorization.md#2026-12-27-跨节点权限和登录配置刷新)说明权限生效窗口和自定义提供商更新。[第十阶段验证记录](../new-api-updates-2026-11-08.md#第十阶段验证记录)列出三库和双进程验收结果。

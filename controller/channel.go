@@ -456,7 +456,7 @@ func FetchUpstreamModels(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
-		model.InitChannelCache()
+		model.PublishChannelChanges()
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -1075,6 +1075,7 @@ func AddChannel(c *gin.Context) {
 				common.SysError("平台站点认证流程消费失败: " + consumeErr.Error())
 			}
 		}
+		model.BumpSyncTopic(model.SyncTopicChannels)
 		_, _, _ = service.EnqueueUpstreamSiteSync(channel.Id)
 		recordManageAudit(c, "channel.upstream_site_create", map[string]any{
 			"id":       channel.Id,
@@ -1125,7 +1126,7 @@ func DeleteChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	if channelLookupFailed {
 		service.ResetProxyClientCache()
 	} else {
@@ -1148,7 +1149,7 @@ func DeleteDisabledChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	if rows > 0 {
 		service.ResetProxyClientCache()
 	}
@@ -1190,7 +1191,7 @@ func DisableTagChannels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	recordManageAudit(c, "channel.tag_disable", map[string]any{
 		"tag": channelTag.Tag,
 	})
@@ -1216,7 +1217,7 @@ func EnableTagChannels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	recordManageAudit(c, "channel.tag_enable", map[string]any{
 		"tag": channelTag.Tag,
 	})
@@ -1276,7 +1277,7 @@ func EditTagChannels(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	recordManageAudit(c, "channel.tag_edit", map[string]any{
 		"tag": channelTag.Tag,
 	})
@@ -1307,7 +1308,7 @@ func DeleteChannelBatch(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	if deletedCount > 0 {
 		service.ResetProxyClientCache()
 	}
@@ -1619,7 +1620,7 @@ func UpdateChannel(c *gin.Context) {
 			return
 		}
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	if proxyChanged {
 		service.InvalidateProxyClient(originProxy)
 	}
@@ -1650,6 +1651,7 @@ func UpdateChannel(c *gin.Context) {
 				common.SysError("平台站点认证流程消费失败: " + consumeErr.Error())
 			}
 		}
+		model.BumpSyncTopic(model.SyncTopicChannels)
 		_, _, _ = service.EnqueueUpstreamSiteSync(channel.Id)
 		recordManageAudit(c, "channel.upstream_site_update", map[string]any{
 			"id":       channel.Id,
@@ -1905,7 +1907,7 @@ func BatchSetChannelTag(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	recordManageAudit(c, "channel.tag_batch_set", map[string]any{
 		"count": len(channelBatch.Ids),
 	})
@@ -2031,7 +2033,7 @@ func CopyChannel(c *gin.Context) {
 			}
 		}
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	recordManageAudit(c, "channel.copy", map[string]any{
 		"sourceId": id,
 		"id":       clone.Id,
@@ -2294,7 +2296,7 @@ func handleChannelKeysManage(c *gin.Context, channel *model.Channel, request Mul
 				common.ApiError(c, err)
 				return true
 			}
-			model.InitChannelCache()
+			model.PublishChannelChanges()
 			c.JSON(http.StatusOK, gin.H{"success": true, "message": "密钥已删除"})
 			return true
 		case "update_key":
@@ -2329,7 +2331,7 @@ func handleChannelKeysManage(c *gin.Context, channel *model.Channel, request Mul
 				common.ApiError(c, err)
 				return true
 			}
-			model.InitChannelCache()
+			model.PublishChannelChanges()
 			c.JSON(http.StatusOK, gin.H{"success": true, "message": "密钥已更新"})
 			return true
 		}
@@ -2377,7 +2379,7 @@ func handleChannelKeysManage(c *gin.Context, channel *model.Channel, request Mul
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "没有需要删除的自动禁用密钥"})
 			return true
 		}
-		model.InitChannelCache()
+		model.PublishChannelChanges()
 		c.JSON(http.StatusOK, gin.H{"success": true, "message": fmt.Sprintf("已删除 %d 个自动禁用的密钥", deletedCount), "data": deletedCount})
 		return true
 	}
@@ -2575,7 +2577,7 @@ func ManageMultiKeys(c *gin.Context) {
 			return
 		}
 
-		model.InitChannelCache()
+		model.PublishChannelChanges()
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"message": "密钥已禁用",
@@ -2617,7 +2619,7 @@ func ManageMultiKeys(c *gin.Context) {
 			return
 		}
 
-		model.InitChannelCache()
+		model.PublishChannelChanges()
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"message": "密钥已启用",
@@ -2641,7 +2643,7 @@ func ManageMultiKeys(c *gin.Context) {
 			return
 		}
 
-		model.InitChannelCache()
+		model.PublishChannelChanges()
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"message": fmt.Sprintf("已启用 %d 个密钥", enabledCount),
@@ -2688,7 +2690,7 @@ func ManageMultiKeys(c *gin.Context) {
 			return
 		}
 
-		model.InitChannelCache()
+		model.PublishChannelChanges()
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"message": fmt.Sprintf("已禁用 %d 个密钥", disabledCount),
@@ -2768,7 +2770,7 @@ func ManageMultiKeys(c *gin.Context) {
 			return
 		}
 
-		model.InitChannelCache()
+		model.PublishChannelChanges()
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"message": "密钥已删除",
@@ -2836,7 +2838,7 @@ func ManageMultiKeys(c *gin.Context) {
 			return
 		}
 
-		model.InitChannelCache()
+		model.PublishChannelChanges()
 		c.JSON(http.StatusOK, gin.H{
 			"success": true,
 			"message": fmt.Sprintf("已删除 %d 个自动禁用的密钥", deletedCount),

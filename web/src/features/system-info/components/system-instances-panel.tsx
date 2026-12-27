@@ -64,9 +64,15 @@ import { cn } from '@/lib/utils'
 import {
   deleteStaleSystemInstance,
   deleteStaleSystemInstances,
+  getNodeSyncStatus,
   listSystemInstances,
 } from '../api'
-import type { SystemInstance, SystemInstanceStatus } from '../types'
+import type {
+  NodeSyncStatus,
+  SystemInstance,
+  SystemInstanceStatus,
+} from '../types'
+import { NodeSyncIndicator } from './node-sync-indicator'
 
 const INSTANCE_POLL_INTERVAL_MS = 30_000
 const INSTANCE_SKELETON_KEYS = [
@@ -229,6 +235,7 @@ function ResourceCell(props: ResourceCellProps) {
 
 type SystemInstancesTableProps = {
   instances: SystemInstance[]
+  sync?: NodeSyncStatus
   deletingNodeName: string | null
   isDeletingInstance: boolean
   onDeleteStaleInstance: (instance: SystemInstance) => void
@@ -236,6 +243,7 @@ type SystemInstancesTableProps = {
 
 function SystemInstancesList(props: SystemInstancesTableProps) {
   const { t, i18n } = useTranslation()
+  const nodes = new Map(props.sync?.nodes.map((node) => [node.node_name, node]))
 
   return (
     <div className='overflow-x-auto rounded-md border'>
@@ -247,6 +255,9 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
             </TableHead>
             <TableHead className='h-9 w-[110px] text-xs'>
               {t('Status')}
+            </TableHead>
+            <TableHead className='h-9 min-w-28 text-xs'>
+              {t('Sync status')}
             </TableHead>
             <TableHead className='h-9 w-[100px] text-xs'>{t('Role')}</TableHead>
             <TableHead className='h-9 w-[96px] text-xs'>{t('CPU')}</TableHead>
@@ -367,6 +378,12 @@ function SystemInstancesList(props: SystemInstancesTableProps) {
                     />
                     {t(instance.status)}
                   </Badge>
+                </TableCell>
+                <TableCell className='py-2.5 align-middle'>
+                  <NodeSyncIndicator
+                    topics={props.sync?.topics ?? []}
+                    node={nodes.get(instance.node_name)}
+                  />
                 </TableCell>
                 <TableCell className='py-2.5 align-middle'>
                   <TooltipProvider delay={100}>
@@ -511,6 +528,22 @@ export function SystemInstancesPanel() {
     refetchInterval: INSTANCE_POLL_INTERVAL_MS,
   })
 
+  const syncQuery = useQuery({
+    queryKey: ['system-info', 'sync'],
+    queryFn: async () => {
+      const res = await getNodeSyncStatus()
+      if (
+        !res.success ||
+        !Array.isArray(res.data?.topics) ||
+        !Array.isArray(res.data?.nodes)
+      ) {
+        throw createServerError(res, t('Unknown'))
+      }
+      return res.data
+    },
+    retry: false,
+    refetchInterval: 5000,
+  })
   const instances = instancesQuery.data ?? []
   const staleInstances = instances.filter(
     (instance) => instance.status === 'stale'
@@ -618,6 +651,7 @@ export function SystemInstancesPanel() {
       <div className='p-4 sm:p-5'>
         <SystemInstancesList
           instances={instances}
+          sync={syncQuery.isError ? undefined : syncQuery.data}
           deletingNodeName={deletingNodeName}
           isDeletingInstance={
             isMutatingInstance || deleteStaleInstancesMutation.isPending
@@ -683,7 +717,10 @@ export function SystemInstancesPanel() {
               type='button'
               variant='outline'
               size='sm'
-              onClick={() => void instancesQuery.refetch()}
+              onClick={() => {
+                void instancesQuery.refetch()
+                void syncQuery.refetch()
+              }}
               disabled={instancesQuery.isFetching}
               aria-label={t('Refresh')}
             >

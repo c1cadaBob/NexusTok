@@ -580,6 +580,7 @@ func checkAndPersistChannelUpstreamModelUpdates(
 }
 
 func refreshChannelRuntimeCache() {
+	model.BumpSyncTopic(model.SyncTopicChannels)
 	if common.MemoryCacheEnabled {
 		func() {
 			defer func() {

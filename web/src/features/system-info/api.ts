@@ -19,6 +19,7 @@ For commercial licensing, please contact support@c1cadabob.dev
 import { api } from '@/lib/api'
 
 import type {
+  NodeSyncResponse,
   SystemInstanceDeleteResponse,
   SystemInstanceListResponse,
 } from './types'
@@ -41,5 +42,10 @@ export async function deleteStaleSystemInstance(nodeName: string) {
   const res = await api.delete<SystemInstanceDeleteResponse>(
     `/api/system-info/instances/${encodeURIComponent(nodeName)}`
   )
+  return res.data
+}
+
+export async function getNodeSyncStatus() {
+  const res = await api.get<NodeSyncResponse>('/api/system-info/sync')
   return res.data
 }

@@ -726,6 +726,7 @@ func syncTaskPluginsOnceContext(ctx context.Context) error {
 	for _, plugin := range databasePlugins {
 		seen[plugin.Key] = true
 		if current := currentOverrides[plugin.Key]; current != nil && taskPluginSyncState.hashes[plugin.Key] == plugin.SourceHash {
+			delete(taskPluginSyncState.errors, plugin.Key)
 			nextOverrides = append(nextOverrides, current)
 			nextHashes[plugin.Key] = plugin.SourceHash
 			logger.LogDebug(
@@ -831,8 +832,20 @@ func SyncTaskPluginsOnce() {
 	}
 }
 
+// 部分编译失败时旧插件仍可用，但不能确认新版本已经生效。
+func ReloadTaskPlugins() error {
+	if err := syncTaskPluginsOnce(); err != nil {
+		return err
+	}
+	taskPluginSyncState.Lock()
+	defer taskPluginSyncState.Unlock()
+	if taskPluginSyncState.lastRebuild.Status != "success" {
+		return fmt.Errorf("任务插件未全部加载")
+	}
+	return nil
+}
+
 func SyncTaskPlugins() {
-	SyncTaskPluginsOnce()
 	for range time.NewTicker(30 * time.Second).C {
 		SyncTaskPluginsOnce()
 	}

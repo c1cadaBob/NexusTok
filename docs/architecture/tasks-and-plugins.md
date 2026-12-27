@@ -227,3 +227,11 @@ Capability URL 不是上游 URL。读取时 Host 仍要加载任务、用户和�
 **变更前** 任务协议判断 `stream`、`background` 和读取 multipart 前均会将磁盘缓存还原成整份字节。
 
 **变更后** 协议标志通过 `ReadBodyJSONFields` 读取，仅 JSON 布尔真值生效。multipart 从独立读取器分段解析，保留原有文件、字段、分段及大小限制。插件确实需要完整 JSON 时仍读取整包、校验 UTF-8 并允许借用只读字节。插件注册、路由和适配器的 Go 正则采用 `moego/regexp`，JavaScript 引擎继续使用 Sobek，插件协议、授权与资源上限未改。
+
+## 2026-12-27 同步记录与历史清理
+
+**变更前** 数据库任务插件定期重建，缺少跨节点确认。系统任务历史长期保留。
+
+**变更后** 插件保存、启停、切换和删除提交后发布 `sync_plugins`。`controller.ReloadTaskPlugins` 复用插件编译和切换逻辑，部分失败时保留可用的旧插件，暂缓确认并重试。仍保留原有 30 秒定时检查。Sobek 执行环境和用户任务协议不变。
+
+`sync_*` 按在线节点的版本汇总，不进入普通任务领取流程。`system_task_cleanup` 由主节点持租约每日执行，结果中的 `deleted_count` 表示实际删除的系统任务记录数。`log_cleanup`、异步任务轮询和系统更新备份各自独立。详见[保留与删除范围](./data-cache-and-background-jobs.md#保留与删除范围)。

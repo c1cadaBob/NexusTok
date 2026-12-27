@@ -232,3 +232,82 @@ func TestEnqueueSystemTaskReportsCreatedAndExistingActive(t *testing.T) {
 	require.NotNil(t, second)
 	assert.NotEqual(t, first.TaskID, second.TaskID)
 }
+
+func TestNodeSyncConfirmsOnlyLoadedRevisions(t *testing.T) {
+	setupSystemTaskServiceTestDB(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.SystemInstance{}))
+	original := nodeSync
+	nodeSync = &nodeSyncRegistry{states: map[string]NodeSyncTopicState{}}
+	t.Cleanup(func() { nodeSync = original })
+	const topic = model.SyncTopicOptions
+	model.BumpSyncTopic(topic)
+	ReadStartupSyncRevisions()
+	first := NodeSyncStates()[topic]
+	require.Positive(t, first.Revision)
+	model.BumpSyncTopic(topic)
+	SyncTopicLoadFailed(model.SyncTopicPlugins)
+	calls := 0
+	reloads := map[string]func() error{
+		topic: func() error {
+			calls++
+			if calls == 1 {
+				panic("错误内容不得写入心跳")
+			}
+			if calls == 2 {
+				model.BumpSyncTopic(topic)
+			}
+			return nil
+		},
+		model.SyncTopicPlugins: func() error { return nil },
+	}
+	require.True(t, nodeSync.refresh(reloads))
+	failed := NodeSyncStates()
+	assert.Equal(t, first.Revision, failed[topic].Revision)
+	assert.Equal(t, "reload_failed", failed[topic].Error)
+	assert.Positive(t, failed[model.SyncTopicPlugins].AppliedAt)
+	require.True(t, nodeSync.refresh(reloads))
+	intermediate := NodeSyncStates()
+	assert.Empty(t, intermediate[topic].Error)
+	assert.Greater(t, intermediate[topic].Revision, first.Revision)
+	require.True(t, nodeSync.refresh(reloads))
+	current := NodeSyncStates()
+	assert.Greater(t, current[topic].Revision, intermediate[topic].Revision)
+	assert.False(t, nodeSync.refresh(reloads))
+	require.NoError(t, finishAppliedSyncTasks())
+	taskType := model.SyncTaskType(topic)
+	task, err := model.GetLatestSystemTask(taskType)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+	assert.Equal(t, model.SystemTaskStatusPending, task.Status)
+	assert.Nil(t, task.ActiveKey)
+	now := common.GetTimestamp()
+	require.NoError(t, model.UpsertSystemInstance("a", SystemInstanceInfo{Sync: current}, now, now))
+	require.NoError(t, model.UpsertSystemInstance("b", SystemInstanceInfo{Sync: failed}, now, now))
+	require.NoError(t, model.UpsertSystemInstance("legacy", nil, now, now))
+	require.NoError(t, finishAppliedSyncTasks())
+	task, err = model.GetLatestSystemTask(taskType)
+	require.NoError(t, err)
+	require.NotNil(t, task)
+	var progress SystemTaskProgress
+	require.NoError(t, task.DecodeState(&progress))
+	assert.Equal(t, SystemTaskProgress{Processed: 1, Total: 3, Progress: 33}, progress)
+	assert.Equal(t, "reload_failed", task.Error)
+	status, err := GetNodeSyncStatus()
+	require.NoError(t, err)
+	require.Len(t, status.Nodes, 3)
+	for _, node := range status.Nodes {
+		assert.Equal(t, node.NodeName == "a", node.Topics[topic].Synced)
+	}
+	require.NoError(t, model.UpsertSystemInstance("legacy", nil, now, now-model.SystemInstanceStaleAfterSeconds-1))
+	require.NoError(t, model.UpsertSystemInstance("b", SystemInstanceInfo{Sync: intermediate}, now, now))
+	require.NoError(t, finishAppliedSyncTasks())
+	pending, err := model.FindPendingSystemTasks(taskType, 10)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.Equal(t, current[topic].Revision, pending[0].ID)
+	require.NoError(t, model.UpsertSystemInstance("b", SystemInstanceInfo{Sync: current}, now, now))
+	require.NoError(t, finishAppliedSyncTasks())
+	pending, err = model.FindPendingSystemTasks(taskType, 10)
+	require.NoError(t, err)
+	assert.Empty(t, pending)
+}

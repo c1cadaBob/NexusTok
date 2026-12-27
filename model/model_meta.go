@@ -375,8 +375,11 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 	if err != nil {
 		return ModelDeleteResult{}, err
 	}
+	if removePricing {
+		BumpSyncTopic(SyncTopicModels)
+	}
 	if result.UpdatedChannels > 0 {
-		InitChannelCache()
+		PublishChannelChanges()
 	}
 	RefreshPricing()
 	return result, nil

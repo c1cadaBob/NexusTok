@@ -85,3 +85,30 @@ export type SystemInstanceDeleteResponse = {
     deleted_count: number
   }
 }
+
+export type NodeSyncTopicState = {
+  revision: number
+  applied_at: number
+  error?: string
+  synced: boolean
+}
+
+export type NodeSyncStatus = {
+  topics: {
+    topic: string
+    revision: number
+    updated_at: number
+    updated_by: string
+  }[]
+  nodes: {
+    node_name: string
+    online: boolean
+    topics: Record<string, NodeSyncTopicState>
+  }[]
+}
+
+export type NodeSyncResponse = {
+  success: boolean
+  message: string
+  data?: NodeSyncStatus
+}

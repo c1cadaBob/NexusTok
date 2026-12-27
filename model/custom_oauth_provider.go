@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type accessPolicyPayload struct {
@@ -104,12 +106,31 @@ func GetCustomOAuthProviderBySlug(slug string) (*CustomOAuthProvider, error) {
 	return &provider, nil
 }
 
+const oauthSyncLockKey = "oauth_providers_sync_lock"
+
+// 自定义 OAuth 没有全量定时刷新。用固定行串行化同类写入，首次创建也按提交顺序分配同步版本。
+func mutateOAuthProviders(change func(*gorm.DB) error) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		anchor := Option{Key: oauthSyncLockKey}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&anchor).Error; err != nil {
+			return err
+		}
+		if err := lockForUpdate(tx).Where(&Option{Key: oauthSyncLockKey}).Take(&anchor).Error; err != nil {
+			return err
+		}
+		if err := change(tx); err != nil {
+			return err
+		}
+		return addSyncTask(tx, SyncTopicOAuthProviders)
+	})
+}
+
 // CreateCustomOAuthProvider creates a new custom OAuth provider
 func CreateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 	if err := validateCustomOAuthProvider(provider); err != nil {
 		return err
 	}
-	return DB.Create(provider).Error
+	return mutateOAuthProviders(func(tx *gorm.DB) error { return tx.Create(provider).Error })
 }
 
 // UpdateCustomOAuthProvider updates an existing custom OAuth provider
@@ -117,16 +138,24 @@ func UpdateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 	if err := validateCustomOAuthProvider(provider); err != nil {
 		return err
 	}
-	return DB.Save(provider).Error
+	return mutateOAuthProviders(func(tx *gorm.DB) error {
+		// 请求解析后提供商可能已在另一节点被删除，不能让 Save 再次插入旧配置。
+		var existing CustomOAuthProvider
+		if err := tx.Select("id").First(&existing, provider.Id).Error; err != nil {
+			return err
+		}
+		return tx.Save(provider).Error
+	})
 }
 
 // DeleteCustomOAuthProvider deletes a custom OAuth provider by ID
 func DeleteCustomOAuthProvider(id int) error {
-	// First, delete all user bindings for this provider
-	if err := DB.Where("provider_id = ?", id).Delete(&UserOAuthBinding{}).Error; err != nil {
-		return err
-	}
-	return DB.Delete(&CustomOAuthProvider{}, id).Error
+	return mutateOAuthProviders(func(tx *gorm.DB) error {
+		if err := tx.Where("provider_id = ?", id).Delete(&UserOAuthBinding{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&CustomOAuthProvider{}, id).Error
+	})
 }
 
 // IsSlugTaken checks if a slug is already taken by another provider

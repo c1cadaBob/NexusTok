@@ -654,3 +654,9 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 | 图片编辑 multipart | 在入口拒绝重名或文件型 `n`，单值沿用张数上限。适配器返回的表单缓冲区不按 JSON 解码 |
 
 复核拒绝重复数量、超限或有效张数与入口不一致的出站 JSON。该检查不覆盖异步任务插件的私有协议。验证使用本地模拟上游。
+
+## 2026-12-27 站点运维能力边界
+
+**变更前** 实例管理缺少配置版本视图，系统任务记录没有自动保留策略。
+
+**变更后** 站点新增超级管理员接口 `GET /api/system-info/sync`，沿用 `PUT /api/option/` 保存 `system_task_setting.retention_days`，主节点调度 `system_task_cleanup`。这些能力适用于站点本身，各供应商的 Endpoint、Relay Format、流式能力、模型获取和计费协议均未变化。

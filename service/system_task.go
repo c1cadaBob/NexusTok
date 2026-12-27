@@ -152,6 +152,9 @@ func StartSystemTaskRunner() {
 				}
 				if now.Sub(lastScheduler) >= systemTaskSchedulerInterval {
 					lastScheduler = now
+					if err := finishAppliedSyncTasks(); err != nil {
+						common.SysError("汇总节点同步进度失败")
+					}
 					runSystemTaskScheduler()
 				}
 				runSystemTaskClaimPass(runnerID)

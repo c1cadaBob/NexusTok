@@ -6,9 +6,19 @@ import (
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/model"
+	"github.com/c1cadaBob/NexusTok/service"
 
 	"github.com/gin-gonic/gin"
 )
+
+func GetNodeSyncStatus(c *gin.Context) {
+	status, err := service.GetNodeSyncStatus()
+	if err != nil {
+		common.ApiErrorMsg(c, "读取节点同步状态失败")
+		return
+	}
+	common.ApiSuccess(c, status)
+}
 
 func ListSystemInstances(c *gin.Context) {
 	instances, err := model.ListSystemInstances()

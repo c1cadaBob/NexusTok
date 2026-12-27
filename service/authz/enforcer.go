@@ -75,12 +75,7 @@ func ReloadPolicy() error {
 	return enforcer.LoadPolicy()
 }
 
-// StartPolicySync periodically reloads the authorization policy from the database.
-// The enforcer keeps an in-memory snapshot, and permission changes are written
-// straight to the DB (see SetUserPermissionsInTx) with only the local node's
-// snapshot refreshed afterwards. Without this loop other instances in a
-// multi-node deployment would keep serving stale permissions (including not
-// honoring a revoked grant) until restart. Mirrors model.SyncOptions polling.
+// StartPolicySync 定期从主库重载授权策略，兜底处理跨节点变更通知遗漏。
 func StartPolicySync(frequency int) {
 	if frequency <= 0 {
 		return

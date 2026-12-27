@@ -369,3 +369,9 @@ NewAPI 与 Sub2API 的管理地址和 Relay 地址分开保存：
 - `relay/helper/valid_request.go` 用 `UnmarshalBodyReusableNoCopy` 允许借用只读内存。磁盘请求用独立文件读取器解码。两者只允许一个 JSON 值和尾随空白，常规流式 `DecodeJson` 保持单次读取一个值的语义。含自定义反序列化的 DTO 仍可能分配完整数据。
 - multipart 用原始 boundary 和独立读取器。通用表单转对象入口在缺少 boundary 时保留 JSON 回退。重放对象直接读取使用独立区间，HTTP 传输层由 `ApplyUpstreamBodyMetadata` 为每次发送打开独立读取器，仍由传输层负责关闭。重试先复制再修改请求。
 - 图片透传保留原文，发送前的数量检查见[能力矩阵](provider-capability-matrix.md#2026-12-27-图片出站数量检查)。
+
+## 2026-12-27 渠道及端点跨节点刷新
+
+**变更前** 一台实例更新渠道、可用模型或厂商后，其他实例主要等待周期重载或缓存过期。
+
+**变更后** `sync_channels` 驱动渠道缓存、任务别名、代理客户端、定价和端点刷新。`sync_models` 驱动模型资料、厂商和端点重算。重载失败的节点不确认对应新版本，下一轮重试。别名查询失败时只复用同一插件代的已有视图。模型候选、分档权重、回退、Relay 转换和错误状态码不变。详见[密钥调度](../key-routing-strategy.md#2026-12-27-渠道与密钥配置跨节点刷新)。

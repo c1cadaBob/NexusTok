@@ -32,9 +32,10 @@ func AllOption() ([]*Option, error) {
 	return options, err
 }
 
-func InitOptionMap() {
+func InitOptionMap() error {
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap = make(map[string]string)
+	common.OptionMap[systemTaskRetentionKey] = strconv.Itoa(defaultSystemTaskRetentionDays)
 	autoSync, _ := common.Marshal(defaultModelAutoSync)
 	common.OptionMap[ModelAutoSyncOption] = string(autoSync)
 
@@ -195,28 +196,59 @@ func InitOptionMap() {
 	maps.Copy(common.OptionMap, modelConfigs)
 
 	common.OptionMapRWMutex.Unlock()
-	loadOptionsFromDatabase()
+	return loadOptionsFromDatabase(true)
 }
 
-// 防止当前进程的定时刷新与易支付配置保存交错发布旧值。
-var epayOptionMu sync.Mutex
+// 同一节点的周期刷新、版本刷新、批量保存共用发布锁，避免旧快照覆盖已保存的配置。
+var optionSyncMu sync.Mutex
 
-func loadOptionsFromDatabase() {
-	epayOptionMu.Lock()
-	defer epayOptionMu.Unlock()
-	options, _ := AllOption()
+func LoadOptionsFromDatabase() error {
+	return loadOptionsFromDatabase(false)
+}
+
+func loadOptionsFromDatabase(initial bool) error {
+	optionSyncMu.Lock()
+	defer optionSyncMu.Unlock()
+	modelPricingMutationMu.Lock()
+	defer modelPricingMutationMu.Unlock()
+	options, err := AllOption()
+	if err != nil {
+		return err
+	}
 	epayOptions := make(map[string]string)
+	var loadErr error
+	pricingChanged := false
 	for _, option := range options {
 		if operation_setting.IsEpayOption(option.Key) {
 			epayOptions[option.Key] = option.Value
 			continue
 		}
-		err := updateOptionMap(option.Key, option.Value)
-		if err != nil {
-			common.SysLog("failed to update option map: " + err.Error())
+		if !initial {
+			common.OptionMapRWMutex.RLock()
+			current, ok := common.OptionMap[option.Key]
+			common.OptionMapRWMutex.RUnlock()
+			if ok && current == option.Value {
+				continue
+			}
 		}
+		if option.Key == systemTaskRetentionKey {
+			if _, err := parseSystemTaskRetentionDays(option.Value); err != nil {
+				loadErr = err
+				continue
+			}
+		}
+		if err := updateOptionMap(option.Key, option.Value); err != nil {
+			loadErr = errors.New("部分系统配置加载失败")
+			continue
+		}
+		pricingChanged = pricingChanged || IsModelPricingOption(option.Key)
 	}
 	publishEpayOptions(epayOptions)
+	if pricingChanged && !initial {
+		InvalidatePricingCache()
+		ratio_setting.InvalidateExposedDataCache()
+	}
+	return loadErr
 }
 
 func publishEpayOptions(values map[string]string) {
@@ -233,11 +265,20 @@ func SyncOptions(frequency int) {
 	for {
 		time.Sleep(time.Duration(frequency) * time.Second)
 		common.SysLog("syncing options from database")
-		loadOptionsFromDatabase()
+		if err := LoadOptionsFromDatabase(); err != nil {
+			common.SysError("定时加载系统配置失败")
+		}
 	}
 }
 
 func validateOptionValue(key string, value string) error {
+	if strings.EqualFold(strings.TrimSpace(key), oauthSyncLockKey) {
+		return errors.New("禁止修改内部同步锁")
+	}
+	if key == systemTaskRetentionKey {
+		_, err := parseSystemTaskRetentionDays(value)
+		return err
+	}
 	if strings.EqualFold(strings.TrimSpace(key), autoPricingVersionsOption) {
 		return errors.New("禁止修改自动同步价格的内部版本")
 	}
@@ -258,28 +299,10 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == ModelAutoSyncOption || operation_setting.IsEpayOption(key) {
-		return UpdateOptionsBulk(map[string]string{key: value})
-	}
 	if IsModelPricingOption(key) {
 		return UpdateModelPricingOptions(map[string]string{key: value})
 	}
-	if err := validateOptionValue(key, value); err != nil {
-		return err
-	}
-	// Save to database first
-	option := Option{
-		Key: key,
-	}
-	// https://gorm.io/docs/update.html#Save-All-Fields
-	DB.FirstOrCreate(&option, Option{Key: key})
-	option.Value = value
-	// Save is a combination function.
-	// If save value does not contain primary key, it will execute Create,
-	// otherwise it will execute Update (with all fields).
-	DB.Save(&option)
-	// Update OptionMap
-	return updateOptionMap(key, value)
+	return UpdateOptionsBulk(map[string]string{key: value})
 }
 
 // UpdateOptionsBulk persists multiple key/value pairs in a single database
@@ -298,9 +321,9 @@ func UpdateOptionsBulk(values map[string]string) error {
 			return err
 		}
 	}
+	optionSyncMu.Lock()
+	defer optionSyncMu.Unlock()
 	if hasEpay {
-		epayOptionMu.Lock()
-		defer epayOptionMu.Unlock()
 		prepared, err := operation_setting.PrepareEpayOptions(values)
 		if err != nil {
 			return err
@@ -323,6 +346,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if err != nil {
 		return err
 	}
+	BumpSyncTopic(SyncTopicOptions)
 	if hasEpay {
 		publishEpayOptions(values)
 	}
@@ -338,7 +362,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 }
 
 func updateOptionMap(key string, value string) (err error) {
-	if key == autoPricingVersionsOption {
+	if key == autoPricingVersionsOption || key == oauthSyncLockKey {
 		return nil
 	}
 	if key == retiredThemeOptionKey {
@@ -349,7 +373,16 @@ func updateOptionMap(key string, value string) (err error) {
 	}
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
-	return updateOptionMapLocked(key, value)
+	previous, exists := common.OptionMap[key]
+	if err := updateOptionMapLocked(key, value); err != nil {
+		if exists {
+			common.OptionMap[key] = previous
+		} else {
+			delete(common.OptionMap, key)
+		}
+		return err
+	}
+	return nil
 }
 
 func updateOptionMapLocked(key, value string) (err error) {

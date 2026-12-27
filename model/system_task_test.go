@@ -1,6 +1,8 @@
 package model
 
 import (
+	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,8 +272,17 @@ func TestSystemTaskDatabaseCompatibility(t *testing.T) {
 				}
 			}
 			t.Setenv("SYSTEM_TASK_TEST_DSN", dsn)
-			db, _, err := chooseDB("SYSTEM_TASK_TEST_DSN", false)
+			db, dbType, err := chooseDB("SYSTEM_TASK_TEST_DSN", false)
 			require.NoError(t, err)
+			prevType := common.MainDatabaseType()
+			common.SetMainDatabaseType(dbType)
+			initCol()
+			t.Cleanup(func() { common.SetMainDatabaseType(prevType); initCol() })
+			if test.env == "" {
+				var version string
+				require.NoError(t, db.Raw("SELECT sqlite_version()").Scan(&version).Error)
+				t.Logf("SQLite %s", version)
+			}
 			var value int
 			err = db.Raw("SELECT id FROM missing_system_task_test_table").Scan(&value).Error
 			require.EqualError(t, err, "Database error, please contact the administrator")
@@ -343,6 +354,8 @@ func TestSystemTaskDatabaseCompatibility(t *testing.T) {
 				Where("task_id = ?", claimed.TaskID).
 				Count(&lockCount).Error)
 			assert.Zero(t, lockCount)
+			t.Run("历史保留", testSystemTaskRetention)
+			t.Run("配置同步", testSystemSyncWrites)
 		})
 	}
 }
@@ -722,4 +735,140 @@ func runUpdateSystemTaskStateIdenticalPayloadKeepsLock(t *testing.T, taskType st
 	require.NoError(t, err)
 	require.NotNil(t, finished)
 	assert.Equal(t, SystemTaskStatusSucceeded, finished.Status)
+}
+
+func testSystemTaskRetention(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&Option{}))
+	require.NoError(t, DB.Where(&Option{Key: systemTaskRetentionKey}).Delete(&Option{}).Error)
+	now := common.GetTimestamp()
+	cutoff := now - 30*86400
+	activeKey := "in-use"
+	tasks := []SystemTask{
+		{TaskID: "pending", Status: SystemTaskStatusPending},
+		{TaskID: "running", Status: SystemTaskStatusRunning},
+		{TaskID: "active", Status: SystemTaskStatusSucceeded, ActiveKey: &activeKey},
+		{TaskID: "boundary", Status: SystemTaskStatusFailed, UpdatedAt: cutoff},
+		{TaskID: "recent", Status: SystemTaskStatusSucceeded, UpdatedAt: now - 2*86400},
+		{TaskID: "failed", Status: SystemTaskStatusFailed},
+	}
+	for i := range tasks {
+		tasks[i].Type = "batch"
+		if tasks[i].UpdatedAt == 0 {
+			tasks[i].UpdatedAt = cutoff - 1
+		}
+	}
+	for i := range 501 {
+		tasks = append(tasks, SystemTask{TaskID: fmt.Sprintf("old-%d", i), Type: "batch", Status: SystemTaskStatusSucceeded, UpdatedAt: cutoff - 1})
+	}
+	tasks = append(tasks, SystemTask{TaskID: "latest", Type: "batch", Status: SystemTaskStatusFailed, UpdatedAt: cutoff - 1},
+		SystemTask{TaskID: "only", Type: "other", Status: SystemTaskStatusSucceeded, UpdatedAt: cutoff - 1})
+	require.NoError(t, DB.CreateInBatches(&tasks, 40).Error)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := DeleteFinishedSystemTasks(ctx, cutoff)
+	require.Error(t, err)
+	deleted, err := DeleteFinishedSystemTasks(t.Context(), cutoff)
+	require.NoError(t, err)
+	assert.EqualValues(t, 502, deleted)
+	var remaining []string
+	require.NoError(t, DB.Model(&SystemTask{}).Where("type IN ?", []string{"batch", "other"}).Pluck("task_id", &remaining).Error)
+	assert.ElementsMatch(t, []string{"pending", "running", "active", "boundary", "recent", "latest", "only"}, remaining)
+	for _, value := range []string{"0", "-1", "0.1", "9999999999999999", "abc"} {
+		require.Error(t, UpdateOption(systemTaskRetentionKey, value))
+	}
+	require.NoError(t, DB.Create(&Option{Key: systemTaskRetentionKey, Value: "0"}).Error)
+	_, err = CleanupSystemTaskHistory(t.Context())
+	require.Error(t, err)
+	require.NoError(t, DB.Save(&Option{Key: systemTaskRetentionKey, Value: "1"}).Error)
+	deleted, err = CleanupSystemTaskHistory(t.Context())
+	require.NoError(t, err)
+	assert.EqualValues(t, 2, deleted)
+	deleted, err = CleanupSystemTaskHistory(t.Context())
+	require.NoError(t, err)
+	assert.Zero(t, deleted)
+}
+
+func testSystemSyncWrites(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&Option{}, &CustomOAuthProvider{}, &UserOAuthBinding{}))
+	previous := common.OptionMap
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() { common.OptionMap = previous })
+	require.NoError(t, UpdateOption(systemTaskRetentionKey, "14"))
+	first, err := GetLatestSyncRevisions()
+	require.NoError(t, err)
+	require.Positive(t, first[SyncTopicOptions])
+	require.Error(t, UpdateOption(systemTaskRetentionKey, "0"))
+	require.Error(t, UpdateOption(oauthSyncLockKey, "1"))
+	common.OptionMap[systemTaskRetentionKey] = "30"
+	require.NoError(t, LoadOptionsFromDatabase())
+	assert.Equal(t, "14", common.OptionMap[systemTaskRetentionKey])
+	require.NoError(t, DB.Save(&Option{Key: systemTaskRetentionKey, Value: "-1"}).Error)
+	require.Error(t, LoadOptionsFromDatabase())
+	assert.Equal(t, "14", common.OptionMap[systemTaskRetentionKey])
+	revisions, err := GetLatestSyncRevisions()
+	require.NoError(t, err)
+	assert.Equal(t, first, revisions)
+	require.NoError(t, UpdateOptionsBulk(map[string]string{systemTaskRetentionKey: "21"}))
+
+	provider := &CustomOAuthProvider{Name: "同步测试", Slug: "test-" + strings.ToLower(common.GetUUID()), ClientId: "example", AuthorizationEndpoint: "https://example.test/auth", TokenEndpoint: "https://example.test/token", UserInfoEndpoint: "https://example.test/info"}
+	require.NoError(t, CreateCustomOAuthProvider(provider))
+	provider.Enabled = true
+	require.NoError(t, UpdateCustomOAuthProvider(provider))
+	binding := &UserOAuthBinding{UserId: 1, ProviderId: provider.Id, ProviderUserId: "test"}
+	require.NoError(t, DB.Create(binding).Error)
+	// 同步版本无法写入时，配置删除和用户绑定删除必须一起回滚。
+	callback := DB.Callback().Create()
+	require.NoError(t, callback.Before("gorm:create").Register("test:sync_failure", func(tx *gorm.DB) {
+		if tx.Statement.Table == "system_tasks" {
+			tx.AddError(gorm.ErrInvalidData)
+		}
+	}))
+	err = DeleteCustomOAuthProvider(provider.Id)
+	require.NoError(t, callback.Remove("test:sync_failure"))
+	require.Error(t, err)
+	saved, err := GetCustomOAuthProviderById(provider.Id)
+	require.NoError(t, err)
+	assert.True(t, saved.Enabled)
+	_, err = GetUserOAuthBinding(1, provider.Id)
+	require.NoError(t, err)
+	require.NoError(t, DeleteCustomOAuthProvider(provider.Id))
+	require.ErrorIs(t, UpdateCustomOAuthProvider(provider), gorm.ErrRecordNotFound)
+	_, err = GetCustomOAuthProviderById(provider.Id)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	var count int64
+	require.NoError(t, DB.Model(&UserOAuthBinding{}).Where("provider_id = ?", provider.Id).Count(&count).Error)
+	assert.Zero(t, count)
+	require.NoError(t, LoadOptionsFromDatabase())
+	assert.NotContains(t, common.OptionMap, oauthSyncLockKey)
+	latest, err := GetLatestSyncRevisions()
+	require.NoError(t, err)
+	assert.Greater(t, latest[SyncTopicOptions], first[SyncTopicOptions])
+	types, err := PendingSyncTaskTypes()
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{SyncTaskType(SyncTopicOptions), SyncTaskType(SyncTopicOAuthProviders)}, types)
+	for topic, revision := range latest {
+		taskType := SyncTaskType(topic)
+		pending, err := FindPendingSystemTasks(taskType, 10)
+		require.NoError(t, err)
+		expected := 2
+		if topic == SyncTopicOAuthProviders {
+			expected = 3
+		}
+		require.Len(t, pending, expected)
+		for _, task := range pending {
+			var payload map[string]any
+			require.NoError(t, task.DecodePayload(&payload))
+			assert.Equal(t, map[string]any{"node": common.NodeName}, payload)
+			assert.Nil(t, task.ActiveKey)
+		}
+		require.NoError(t, UpdateSyncTaskProgress(pending[0], map[string]int{"progress": 50}, ""))
+		require.NoError(t, FinishSyncTasks(taskType, revision, nil))
+	}
+	require.NoError(t, DB.Model(&SystemTask{}).Where("type IN ?", types).Update("updated_at", 1).Error)
+	deleted, err := CleanupSystemTaskHistory(t.Context())
+	require.NoError(t, err)
+	assert.EqualValues(t, 3, deleted)
+	after, err := GetLatestSyncRevisions()
+	require.NoError(t, err)
+	assert.Equal(t, latest, after)
 }

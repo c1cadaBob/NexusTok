@@ -43,6 +43,8 @@ import { formatTimestampRelative, formatTimestampToDate } from '@/lib/format'
 import { createServerError } from '@/lib/server-error-message'
 import { cn } from '@/lib/utils'
 
+import { syncTopicLabel } from '../node-sync'
+
 const TASK_LIMIT = 20
 const ACTIVE_POLL_INTERVAL_MS = 8000
 
@@ -138,7 +140,26 @@ function SystemTasksTable(props: SystemTasksTableProps) {
         <TableBody>
           {props.tasks.map((task) => {
             const progress = getProgress(task)
+            let label = t(TYPE_LABEL[task.type] ?? task.type)
             let detail = task.error || '-'
+            if (task.type === 'system_task_cleanup') {
+              label = t('System task cleanup')
+              if (
+                task.status === 'succeeded' &&
+                typeof task.result?.deleted_count === 'number'
+              ) {
+                detail = t('Deleted {{count}} system task records', {
+                  count: task.result.deleted_count,
+                })
+              }
+            } else if (task.type.startsWith('sync_')) {
+              label = t('Sync {{topic}}', {
+                topic: syncTopicLabel(t, task.type.slice(5)),
+              })
+              if (task.error === 'reload_failed') {
+                detail = t('Reload failed, retrying')
+              }
+            }
             if (
               task.status === 'succeeded' &&
               (task.type === 'model_metadata_sync' ||
@@ -160,9 +181,7 @@ function SystemTasksTable(props: SystemTasksTableProps) {
               <TableRow key={task.task_id} className='hover:bg-muted/30'>
                 <TableCell className='px-4 py-3 align-middle'>
                   <div className='space-y-0.5'>
-                    <div className='font-medium'>
-                      {t(TYPE_LABEL[task.type] ?? task.type)}
-                    </div>
+                    <div className='font-medium'>{label}</div>
                     <div className='text-muted-foreground font-mono text-[11px]'>
                       {TYPE_DISPLAY_ID[task.type] ?? task.type}
                     </div>

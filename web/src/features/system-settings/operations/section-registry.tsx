@@ -98,6 +98,9 @@ const OPERATIONS_SECTIONS = [
     build: (settings: OperationsSettings) => (
       <LogSettingsSection
         defaultEnabled={Boolean(settings.LogConsumeEnabled)}
+        defaultRetentionDays={
+          settings['system_task_setting.retention_days'] ?? 30
+        }
       />
     ),
   },

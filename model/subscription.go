@@ -141,6 +141,15 @@ func InvalidateSubscriptionPlanCache(planId int) {
 	_, _ = cache.DeleteMany([]string{subscriptionPlanCacheKey(planId)})
 	infoCache := getSubscriptionPlanInfoCache()
 	_ = infoCache.Purge()
+	BumpSyncTopic(SyncTopicSubscriptionPlans)
+}
+
+// Redis 模式共享缓存，由写入节点按计划清理。独立内存缓存同时清理计划和订阅详情。
+func PurgeLocalSubscriptionPlanCache() error {
+	if common.RedisEnabled && common.RDB != nil {
+		return nil
+	}
+	return errors.Join(getSubscriptionPlanCache().Purge(), getSubscriptionPlanInfoCache().Purge())
 }
 
 // Subscription plan

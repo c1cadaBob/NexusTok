@@ -19,15 +19,17 @@ import (
 const systemInstanceReportInterval = 30 * time.Second
 
 var systemInstanceReporterOnce sync.Once
+var systemInstanceReportMu sync.Mutex
 
 type SystemInstanceInfo struct {
-	SchemaVersion int                       `json:"schema_version"`
-	Node          common.NodeIdentity       `json:"node"`
-	Role          SystemInstanceRoleInfo    `json:"role"`
-	Runtime       SystemInstanceRuntimeInfo `json:"runtime"`
-	Host          SystemInstanceHostInfo    `json:"host"`
-	Resources     SystemInstanceResources   `json:"resources"`
-	Extra         map[string]any            `json:"extra,omitempty"`
+	Sync          map[string]NodeSyncTopicState `json:"sync,omitempty"`
+	SchemaVersion int                           `json:"schema_version"`
+	Node          common.NodeIdentity           `json:"node"`
+	Role          SystemInstanceRoleInfo        `json:"role"`
+	Runtime       SystemInstanceRuntimeInfo     `json:"runtime"`
+	Host          SystemInstanceHostInfo        `json:"host"`
+	Resources     SystemInstanceResources       `json:"resources"`
+	Extra         map[string]any                `json:"extra,omitempty"`
 }
 
 type SystemInstanceRoleInfo struct {
@@ -77,6 +79,8 @@ func StartSystemInstanceReporter() {
 }
 
 func ReportCurrentSystemInstance() error {
+	systemInstanceReportMu.Lock()
+	defer systemInstanceReportMu.Unlock()
 	identity := common.GetNodeIdentity()
 	hostname, hostnameErr := os.Hostname()
 	if strings.TrimSpace(identity.Name) == "" {
@@ -92,6 +96,7 @@ func ReportCurrentSystemInstance() error {
 	diskInfo := common.GetDiskSpaceInfo()
 	info := SystemInstanceInfo{
 		SchemaVersion: 1,
+		Sync:          NodeSyncStates(),
 		Node:          identity,
 		Role: SystemInstanceRoleInfo{
 			IsMaster: common.IsMasterNode,

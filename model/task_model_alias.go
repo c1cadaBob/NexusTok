@@ -58,7 +58,13 @@ func loadFreshTaskAliasView(g *jsplugin.RoutingGeneration) *taskAliasView {
 	if taskAliasViewFresh(view, g.Number) {
 		return view
 	}
-	rebuilt := buildTaskAliasView(g)
+	rebuilt, err := buildTaskAliasView(g)
+	if err != nil {
+		if view != nil && view.generation == g.Number {
+			return view
+		}
+		return nil
+	}
 	taskAliasViewPtr.Store(rebuilt)
 	return rebuilt
 }
@@ -67,10 +73,15 @@ func taskAliasViewFresh(view *taskAliasView, generation uint64) bool {
 	return view != nil && view.generation == generation && time.Now().Before(view.expiresAt)
 }
 
-func rebuildTaskAliasView() {
+func rebuildTaskAliasView() error {
 	taskAliasRebuildMu.Lock()
 	defer taskAliasRebuildMu.Unlock()
-	taskAliasViewPtr.Store(buildTaskAliasView(jsplugin.DefaultRegistry.Generation()))
+	view, err := buildTaskAliasView(jsplugin.DefaultRegistry.Generation())
+	if err != nil {
+		return err
+	}
+	taskAliasViewPtr.Store(view)
+	return nil
 }
 
 type taskAliasDraft struct {
@@ -78,7 +89,7 @@ type taskAliasDraft struct {
 	byPlugin  map[string]map[string]struct{}
 }
 
-func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
+func buildTaskAliasView(generation *jsplugin.RoutingGeneration) (*taskAliasView, error) {
 	genNum := uint64(0)
 	if generation != nil {
 		genNum = generation.Number
@@ -89,7 +100,7 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 		byFold:     make(map[string]TaskAliasTarget),
 	}
 	if DB == nil {
-		return view
+		return view, nil
 	}
 
 	var channels []Channel
@@ -97,8 +108,7 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 		Where("status = ?", common.ChannelStatusEnabled).
 		Find(&channels).Error
 	if err != nil {
-		common.SysError(fmt.Sprintf("rebuild task alias view: %s", err.Error()))
-		return view
+		return nil, err
 	}
 
 	drafts := make(map[string]*taskAliasDraft)
@@ -186,7 +196,7 @@ func buildTaskAliasView(generation *jsplugin.RoutingGeneration) *taskAliasView {
 			PluginKey: pluginKey,
 		}
 	}
-	return view
+	return view, nil
 }
 
 // followChannelModelMapping walks one channel's mapping the same way

@@ -116,7 +116,8 @@ func main() {
 		func() {
 			defer func() {
 				if r := recover(); r != nil {
-					common.SysLog(fmt.Sprintf("InitChannelCache panic: %v, retrying once", r))
+					service.SyncTopicLoadFailed(model.SyncTopicChannels)
+					common.SysLog("启动时加载渠道缓存异常，尝试修复")
 					// Retry once
 					_, _, fixErr := model.FixAbility()
 					if fixErr != nil {
@@ -124,7 +125,10 @@ func main() {
 					}
 				}
 			}()
-			model.InitChannelCache()
+			if err := model.ReloadChannelCache(); err != nil {
+				service.SyncTopicLoadFailed(model.SyncTopicChannels)
+				common.SysError("启动时加载渠道缓存失败，将重试")
+			}
 		}()
 
 		go model.SyncChannelCache(common.SyncFrequency)
@@ -132,11 +136,32 @@ func main() {
 
 	// Warm pricing after channel cache initialization so Advanced Custom
 	// endpoint inference can read cached route settings on first request.
-	model.GetPricing()
+	if err := model.RefreshPricing(); err != nil {
+		service.SyncTopicLoadFailed(model.SyncTopicModels)
+		common.SysError("启动时加载模型定价与端点缓存失败，将重试")
+	}
 
 	// 热更新配置
 	go model.SyncOptions(common.SyncFrequency)
+	if err := controller.ReloadTaskPlugins(); err != nil {
+		service.SyncTopicLoadFailed(model.SyncTopicPlugins)
+	}
 	go controller.SyncTaskPlugins()
+	service.StartNodeSync(map[string]func() error{
+		model.SyncTopicOptions: model.LoadOptionsFromDatabase,
+		model.SyncTopicChannels: func() error {
+			if err := model.ReloadChannelCache(); err != nil {
+				return err
+			}
+			service.ResetProxyClientCache()
+			return model.RefreshPricing()
+		},
+		model.SyncTopicAuthz:             authz.ReloadPolicy,
+		model.SyncTopicPlugins:           controller.ReloadTaskPlugins,
+		model.SyncTopicOAuthProviders:    oauth.LoadCustomProviders,
+		model.SyncTopicModels:            model.RefreshPricing,
+		model.SyncTopicSubscriptionPlans: model.PurgeLocalSubscriptionPlanCache,
+	})
 
 	// 周期性重载授权策略，保证多节点/多 master 部署下权限变更能传播到每个实例
 	go authz.StartPolicySync(common.SyncFrequency)
@@ -372,9 +397,13 @@ func InitResources() error {
 		common.FatalLog("failed to initialize database: " + err.Error())
 		return err
 	}
+	service.ReadStartupSyncRevisions()
 	if err = authz.Init(model.DB); err != nil {
 		common.FatalLog("failed to initialize authorization: " + err.Error())
 		return err
+	}
+	if common.IsMasterNode {
+		model.BumpSyncTopic(model.SyncTopicAuthz)
 	}
 	if common.PasswordLoginEncryptionEnabled {
 		if err = model.InitPasswordEncryption(); err != nil {
@@ -394,7 +423,10 @@ func InitResources() error {
 			common.SysError("failed to migrate legacy brand options: " + err.Error())
 		}
 	}
-	model.InitOptionMap()
+	if err := model.InitOptionMap(); err != nil {
+		service.SyncTopicLoadFailed(model.SyncTopicOptions)
+		common.SysError("启动时加载系统配置失败，将重试")
+	}
 
 	// 清理旧的磁盘缓存文件
 	common.CleanupOldCacheFiles()
@@ -430,7 +462,8 @@ func InitResources() error {
 	// Load custom OAuth providers from database
 	err = oauth.LoadCustomProviders()
 	if err != nil {
-		common.SysError("failed to load custom OAuth providers: " + err.Error())
+		service.SyncTopicLoadFailed(model.SyncTopicOAuthProviders)
+		common.SysError("启动时加载自定义 OAuth 配置失败，将重试")
 		// Don't return error, custom OAuth is not critical
 	}
 

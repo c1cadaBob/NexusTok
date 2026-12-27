@@ -571,3 +571,13 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 **变更后** `oauth/generic.go` 使用 `moego/regexp` 匹配原有变量。回归用例验证拒绝决定、中文期望值与当前值、未配置条件的期望值不泄露其他资料。未调整认证流程、会话、权限判定或审计字段。
 
 核对 [OWASP ASVS 5.0.0](https://owasp.org/www-project-application-security-verification-standard/) V16.2.5、V16.5.1 和 [Authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[OAuth2](https://cheatsheetseries.owasp.org/cheatsheets/OAuth2_Cheat_Sheet.html) 指南。本次核对范围为错误提示和日志中的敏感数据，未开展完整认证合规审计。
+
+## 2026-12-27 跨节点权限和登录配置刷新
+
+**变更前** Casbin 主要依靠本机加载和周期同步，自定义 OAuth 提供商只更新写入节点。其他节点是否采用变更缺少可查询的版本。
+
+**变更后** 用户管理事务修改权限后发布 `sync_authz`，主节点初始化策略后也发布一次。节点继续使用 `authz.ReloadPolicy` 并保留周期加载。`GET /api/system-info/sync` 经 `RootAuth` 和 `DisableCache`，只公开节点、版本、时间和状态。同步载荷不含配置、密钥或会话数据，重载异常只上报 `reload_failed`。
+
+自定义 OAuth 写入在主库用内部选项行 `oauth_providers_sync_lock` 串行化。外部选项接口不能修改该行，配置列表排除它。提供商和 `sync_oauth_providers` 同事务提交，删除涉及的绑定也在事务内，已删除的提供商不能被迟到的编辑重新插入。各节点串行读取主库再替换注册表，读库失败保留上次快照。与内置名称冲突时保留内置对象，继续处理其他合法变更，冲突未解除前不确认该版本。`telegram` 冲突时继续拒绝登录。
+
+核对 OWASP [认证](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话管理](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[OAuth 2.0](https://cheatsheetseries.owasp.org/cheatsheets/OAuth2_Cheat_Sheet.html) 与 [ASVS 5.0.0](https://owasp.org/www-project-application-security-verification-standard/) V8.2.1、V8.3.1、V8.3.2、V16.2.5、V16.5.1。已验证匿名访问被拒绝、同步载荷最小化、故障重试、事务回滚和名称冲突保护。权限变动存在异步传播窗口，无法保证各节点瞬时撤权。未改会话签发或撤销流程，未做真实第三方登录及全站合规评估。

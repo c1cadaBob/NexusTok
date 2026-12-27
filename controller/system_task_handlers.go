@@ -21,6 +21,7 @@ import (
 // instances and each run is recorded as one task row. Call this before
 // service.StartSystemTaskRunner.
 func RegisterScheduledSystemTasks() {
+	service.RegisterSystemTaskHandler(systemTaskCleanupHandler{})
 	service.RegisterSystemTaskHandler(channelTestHandler{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(modelSyncHandler(model.SystemTaskTypeModelMetadataSync))
@@ -29,6 +30,22 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(routingKeyRecoveryHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
+}
+
+type systemTaskCleanupHandler struct{}
+
+func (systemTaskCleanupHandler) Type() string            { return model.SystemTaskTypeCleanup }
+func (systemTaskCleanupHandler) Enabled() bool           { return true }
+func (systemTaskCleanupHandler) Interval() time.Duration { return 24 * time.Hour }
+func (systemTaskCleanupHandler) NewPayload() any         { return nil }
+
+func (systemTaskCleanupHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	deleted, err := model.CleanupSystemTaskHistory(ctx)
+	status := model.SystemTaskStatusSucceeded
+	if err != nil {
+		status = model.SystemTaskStatusFailed
+	}
+	finishSystemTaskHandler(task, runnerID, status, map[string]int64{"deleted_count": deleted}, err)
 }
 
 type upstreamSiteSyncHandler struct{}

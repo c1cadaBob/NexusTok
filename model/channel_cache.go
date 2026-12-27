@@ -21,23 +21,36 @@ var channelsIDM map[int]*Channel                     // all channels include dis
 var channel2advancedCustomConfig map[int]*kitdto.AdvancedCustomConfig
 var channelSyncLock sync.RWMutex
 
+var channelReloadMu sync.Mutex
+
+// PublishChannelChanges 仅由写入方调用。启动、定时和跨节点重载不得再次发布通知。
+func PublishChannelChanges() {
+	BumpSyncTopic(SyncTopicChannels)
+	InitChannelCache()
+}
+
 func InitChannelCache() {
+	if err := ReloadChannelCache(); err != nil {
+		common.SysError("渠道加载失败，保留原有路由缓存")
+	}
+}
+
+func ReloadChannelCache() error {
+	channelReloadMu.Lock()
+	defer channelReloadMu.Unlock()
 	if !common.MemoryCacheEnabled {
 		InvalidatePricingCache()
-		rebuildTaskAliasView()
-		return
+		return rebuildTaskAliasView()
 	}
 	newChannelId2channel := make(map[int]*Channel)
 	newChannel2advancedCustomConfig := make(map[int]*kitdto.AdvancedCustomConfig)
 	var channels []*Channel
 	if err := DB.Find(&channels).Error; err != nil {
-		common.SysError("渠道加载失败，保留原有路由缓存")
-		return
+		return err
 	}
 	activePlatformChannels, err := getActivePlatformSiteChannels("")
 	if err != nil {
-		common.SysError("平台渠道加载失败，保留原有路由缓存")
-		return
+		return err
 	}
 	activePlatformIDs := make(map[int]struct{}, len(activePlatformChannels))
 	for _, channel := range activePlatformChannels {
@@ -109,8 +122,7 @@ func InitChannelCache() {
 	// loadPricingAdvancedCustomConfigs. channelSyncLock MUST be released before
 	// invalidating the pricing cache, otherwise the reversed order deadlocks.
 	InvalidatePricingCache()
-	rebuildTaskAliasView()
-	common.SysLog("channels synced from database")
+	return rebuildTaskAliasView()
 }
 
 func SyncChannelCache(frequency int) {

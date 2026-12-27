@@ -578,6 +578,7 @@ func UpdateRoutingKeyStatus(channelID int, routingKeyID uint, status int, reason
 		common.SysLog(fmt.Sprintf("failed to update routing key status: channel_id=%d key_id=%d status=%d error=%v", channelID, routingKeyID, status, err))
 		return false
 	}
+	BumpSyncTopic(SyncTopicChannels)
 	return true
 }
 

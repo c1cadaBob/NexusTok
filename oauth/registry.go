@@ -13,6 +13,7 @@ var (
 	providers = make(map[string]Provider)
 	mu        sync.RWMutex
 	// customProviderSlugs tracks which providers are custom (can be unregistered)
+	customLoadMu            sync.Mutex
 	customProviderSlugs     = make(map[string]bool)
 	customProviderConflicts = make(map[string]bool)
 )
@@ -28,6 +29,10 @@ func Register(name string, provider Provider) {
 func RegisterCustom(name string, provider Provider) error {
 	mu.Lock()
 	defer mu.Unlock()
+	return registerCustomLocked(name, provider)
+}
+
+func registerCustomLocked(name string, provider Provider) error {
 	if providers[name] != nil && !customProviderSlugs[name] {
 		customProviderConflicts[name] = true
 		return fmt.Errorf("custom OAuth provider %q conflicts with a built-in provider; rename the custom provider", name)
@@ -97,37 +102,27 @@ func IsCustomProvider(name string) bool {
 	return customProviderSlugs[name]
 }
 
-// LoadCustomProviders loads all custom OAuth providers from the database
+// LoadCustomProviders 读库失败时保留上次快照。替换全程持有写锁，读者不会看到中间的空注册表。
 func LoadCustomProviders() error {
-	// First, unregister all existing custom providers
+	customLoadMu.Lock()
+	defer customLoadMu.Unlock()
+	configs, err := model.GetAllCustomOAuthProviders()
+	if err != nil {
+		return err
+	}
 	mu.Lock()
+	defer mu.Unlock()
 	for name := range customProviderSlugs {
 		delete(providers, name)
 	}
-	customProviderSlugs = make(map[string]bool)
-	customProviderConflicts = make(map[string]bool)
-	mu.Unlock()
-
-	// Load all custom providers from database
-	customProviders, err := model.GetAllCustomOAuthProviders()
-	if err != nil {
-		common.SysError("Failed to load custom OAuth providers: " + err.Error())
-		return err
-	}
-
-	// Register each custom provider
+	clear(customProviderSlugs)
+	clear(customProviderConflicts)
 	var conflict error
-	for _, config := range customProviders {
-		provider := NewGenericOAuthProvider(config)
-		if err := RegisterCustom(config.Slug, provider); err != nil {
-			common.SysError(err.Error())
+	for _, config := range configs {
+		if err := registerCustomLocked(config.Slug, NewGenericOAuthProvider(config)); err != nil {
 			conflict = err
-			continue
 		}
-		common.SysLog("Loaded custom OAuth provider: " + config.Name + " (" + config.Slug + ")")
 	}
-
-	common.SysLog(fmt.Sprintf("Loaded %d custom OAuth providers", len(customProviders)))
 	return conflict
 }
 
@@ -138,6 +133,8 @@ func ReloadCustomProviders() error {
 
 // RegisterOrUpdateCustomProvider registers or updates a single custom provider
 func RegisterOrUpdateCustomProvider(config *model.CustomOAuthProvider) {
+	customLoadMu.Lock()
+	defer customLoadMu.Unlock()
 	provider := NewGenericOAuthProvider(config)
 	if err := RegisterCustom(config.Slug, provider); err != nil {
 		common.SysError(err.Error())
@@ -146,6 +143,8 @@ func RegisterOrUpdateCustomProvider(config *model.CustomOAuthProvider) {
 
 // UnregisterCustomProvider unregisters a custom provider by slug
 func UnregisterCustomProvider(slug string) {
+	customLoadMu.Lock()
+	defer customLoadMu.Unlock()
 	mu.Lock()
 	defer mu.Unlock()
 	if customProviderSlugs[slug] {

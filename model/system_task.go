@@ -5,7 +5,9 @@
 package model
 
 import (
+	"context"
 	"errors"
+	"strconv"
 	"strings"
 
 	"github.com/MoeForge/moego/regexp"
@@ -23,6 +25,10 @@ const (
 	SystemTaskStatusRunning   SystemTaskStatus = "running"
 	SystemTaskStatusSucceeded SystemTaskStatus = "succeeded"
 	SystemTaskStatusFailed    SystemTaskStatus = "failed"
+
+	SystemTaskTypeCleanup          = "system_task_cleanup"
+	systemTaskRetentionKey         = "system_task_setting.retention_days"
+	defaultSystemTaskRetentionDays = 30
 
 	SystemTaskTypeLogCleanup            = "log_cleanup"
 	SystemTaskTypeChannelTest           = "channel_test"
@@ -359,6 +365,69 @@ func GetLatestSystemTasks(taskTypes []string) (map[string]*SystemTask, error) {
 		tasksByType[task.Type] = task
 	}
 	return tasksByType, nil
+}
+
+func parseSystemTaskRetentionDays(value string) (int64, error) {
+	days, err := strconv.ParseInt(value, 10, 32)
+	if err != nil || days < 1 {
+		return 0, errors.New("系统任务保留天数必须是正整数，最大为 2147483647")
+	}
+	return days, nil
+}
+
+// CleanupSystemTaskHistory 在持有清理任务租约时直接读取主库，避免按旧缓存误删历史。
+func CleanupSystemTaskHistory(ctx context.Context) (int64, error) {
+	db := DB.WithContext(ctx)
+	var option Option
+	result := db.Where(&Option{Key: systemTaskRetentionKey}).Limit(1).Find(&option)
+	if result.Error != nil {
+		return 0, result.Error
+	}
+	days := int64(defaultSystemTaskRetentionDays)
+	if result.RowsAffected != 0 {
+		var err error
+		days, err = parseSystemTaskRetentionDays(option.Value)
+		if err != nil {
+			return 0, err
+		}
+	}
+	return DeleteFinishedSystemTasks(ctx, common.GetTimestamp()-days*86400)
+}
+
+// DeleteFinishedSystemTasks 保留每类任务最后一条，供调度器计算间隔和节点读取同步版本。
+func DeleteFinishedSystemTasks(ctx context.Context, cutoff int64) (int64, error) {
+	const batchSize = 500
+	db := DB.WithContext(ctx)
+	var latest []int64
+	if err := db.Model(&SystemTask{}).Group("type").Pluck("MAX(id)", &latest).Error; err != nil || len(latest) == 0 {
+		return 0, err
+	}
+	finished := db.Model(&SystemTask{}).
+		Where("status IN ? AND active_key IS NULL AND updated_at < ?", []SystemTaskStatus{SystemTaskStatusSucceeded, SystemTaskStatusFailed}, cutoff).
+		Session(&gorm.Session{})
+	var deleted, lastID int64
+	for {
+		if err := ctx.Err(); err != nil {
+			return deleted, err
+		}
+		// 分开读取和删除，兼容 MySQL 5.7 的子查询限制。删除时重新检查终态和时间。
+		var ids []int64
+		if err := finished.Where("id > ? AND id NOT IN ?", lastID, latest).Order("id").Limit(batchSize).Pluck("id", &ids).Error; err != nil {
+			return deleted, err
+		}
+		if len(ids) == 0 {
+			return deleted, nil
+		}
+		result := finished.Where("id IN ?", ids).Delete(&SystemTask{})
+		if result.Error != nil {
+			return deleted, result.Error
+		}
+		deleted += result.RowsAffected
+		if len(ids) < batchSize {
+			return deleted, nil
+		}
+		lastID = ids[len(ids)-1]
+	}
 }
 
 // ClaimSystemTask 尝试把 pending 任务切换为 running，并获取对应类型的执行租约。

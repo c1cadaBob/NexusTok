@@ -1595,7 +1595,7 @@ func syncPlatformSite(ctx context.Context, channelID int) error {
 		if updateErr := model.DB.Model(&account).Updates(failureUpdates).Error; updateErr != nil {
 			return errors.Join(err, updateErr)
 		}
-		model.InitChannelCache()
+		model.PublishChannelChanges()
 		logger.LogWarn(ctx, fmt.Sprintf("upstream site sync failed: channel_id=%d platform=%s error=%s", channelID, account.Platform, safeUpstreamError(err)))
 		return err
 	}
@@ -1610,7 +1610,7 @@ func syncPlatformSite(ctx context.Context, channelID int) error {
 	}).Error; err != nil {
 		return err
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	return nil
 }
 

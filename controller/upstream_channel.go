@@ -1266,7 +1266,7 @@ func PatchUpstreamKey(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.InitChannelCache()
+	model.PublishChannelChanges()
 	common.ApiSuccess(c, toUpstreamKeyResponse(&key))
 }
 
@@ -1295,6 +1295,9 @@ func BatchUpdateUpstreamKeyStatus(c *gin.Context) {
 	if result.Error != nil {
 		common.ApiError(c, result.Error)
 		return
+	}
+	if result.RowsAffected > 0 {
+		model.PublishChannelChanges()
 	}
 	recordManageAudit(c, "channel.upstream_key_status_update", map[string]any{
 		"channel_id": channelID,
