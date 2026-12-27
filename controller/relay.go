@@ -164,6 +164,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	tokens, err := service.EstimateRequestToken(c, meta, relayInfo)
 	if err != nil {
+		if service.IsMediaInputError(err) {
+			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeCountTokenFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			return
+		}
 		newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
 		return
 	}
@@ -263,6 +267,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
 		settleInterruptedStream(c, relayInfo)
+		if service.IsMediaInputError(newAPIError) {
+			break
+		}
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
 
 		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
@@ -275,7 +282,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		retryLogStr := fmt.Sprintf("重试：%s", strings.Trim(strings.Join(strings.Fields(fmt.Sprint(useChannel)), "->"), "[]"))
 		logger.LogInfo(c, retryLogStr)
 	}
-	if newAPIError != nil && !helper.DownstreamClosed(c) {
+	if newAPIError != nil && !helper.DownstreamClosed(c) && !service.IsMediaInputError(newAPIError) {
 		perfmetrics.RecordRelaySample(relayInfo, false, 0)
 	}
 }
@@ -299,10 +306,16 @@ func CountClaudeTokens(c *gin.Context) {
 	info := relaycommon.GenRelayInfoClaude(c, request)
 	inputTokens, err := service.CountRequestToken(c, request.GetTokenCountMeta(), info)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
+		statusCode := http.StatusInternalServerError
+		errType := "api_error"
+		if service.IsMediaInputError(err) {
+			statusCode = http.StatusBadRequest
+			errType = "invalid_request_error"
+		}
+		c.JSON(statusCode, gin.H{
 			"type": "error",
 			"error": gin.H{
-				"type":    "api_error",
+				"type":    errType,
 				"message": common.MessageWithRequestId(common.PublicError(err).Error(), c.GetString(common.RequestIdKey)),
 			},
 		})

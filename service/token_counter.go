@@ -268,7 +268,7 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 			cachedData, err := LoadFileSource(c, file.Source, "token_counter")
 			if err != nil {
 				if shouldFetchFiles {
-					return 0, fmt.Errorf("error getting file type: %v", err)
+					return 0, fmt.Errorf("error getting file type: %w", err)
 				}
 				continue
 			}
@@ -282,10 +282,15 @@ func CountRequestToken(c *gin.Context, meta *types.TokenCountMeta, info *relayco
 			if common.IsOpenAITextModel(model) {
 				token, err := getImageToken(c, file, model, info.IsStream)
 				if err != nil {
-					return 0, fmt.Errorf("error counting image token, media index[%d], identifier[%s], err: %v", i, file.GetIdentifier(), err)
+					return 0, fmt.Errorf("error counting image token, media index[%d], err: %w", i, err)
 				}
 				tkm += token
 			} else {
+				if shouldFetchFiles && !file.Source.IsURL() {
+					if _, _, err := GetImageConfig(c, file.Source); err != nil {
+						return 0, fmt.Errorf("invalid image at index %d: %w", i, err)
+					}
+				}
 				tkm += 520
 			}
 		case types.FileTypeAudio:

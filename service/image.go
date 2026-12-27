@@ -18,51 +18,26 @@ import (
 
 // return image.Config, format, clean base64 string, error
 func DecodeBase64ImageData(base64String string) (image.Config, string, string, error) {
-	// 去除base64数据的URL前缀（如果有）
-	if idx := strings.Index(base64String, ","); idx != -1 {
-		base64String = base64String[idx+1:]
-	}
-
-	if len(base64String) == 0 {
-		return image.Config{}, "", "", errors.New("base64 string is empty")
-	}
-
-	// 将base64字符串解码为字节切片
-	decodedData, err := base64.StdEncoding.DecodeString(base64String)
+	payload, _ := splitBase64Data(base64String)
+	decoded, normalized, err := decodeBase64Payload(payload)
 	if err != nil {
-		fmt.Println("Error: Failed to decode base64 string")
-		return image.Config{}, "", "", fmt.Errorf("failed to decode base64 string: %s", err.Error())
+		return image.Config{}, "", "", asMediaInputError(err)
 	}
-
-	// 创建一个bytes.Buffer用于存储解码后的数据
-	reader := bytes.NewReader(decodedData)
-	config, format, err := getImageConfig(reader)
-	return config, format, base64String, err
+	config, format, err := getImageConfig(bytes.NewReader(decoded))
+	if err != nil {
+		return image.Config{}, "", normalized, asMediaInputError(err)
+	}
+	return config, format, normalized, nil
 }
 
 func DecodeBase64FileData(base64String string) (string, string, error) {
-	var mimeType string
-	var idx int
-	idx = strings.Index(base64String, ",")
-	if idx == -1 {
-		_, file_type, base64, err := DecodeBase64ImageData(base64String)
-		return "image/" + file_type, base64, err
+	payload, mimeType := splitBase64Data(base64String)
+	if mimeType == "" {
+		_, format, data, err := DecodeBase64ImageData(payload)
+		return "image/" + format, data, err
 	}
-	mimeType = base64String[:idx]
-	base64String = base64String[idx+1:]
-	idx = strings.Index(mimeType, ";")
-	if idx == -1 {
-		_, file_type, base64, err := DecodeBase64ImageData(base64String)
-		return "image/" + file_type, base64, err
-	}
-	mimeType = mimeType[:idx]
-	idx = strings.Index(mimeType, ":")
-	if idx == -1 {
-		_, file_type, base64, err := DecodeBase64ImageData(base64String)
-		return "image/" + file_type, base64, err
-	}
-	mimeType = mimeType[idx+1:]
-	return mimeType, base64String, nil
+	data, err := NormalizeBase64Data(payload)
+	return mimeType, data, err
 }
 
 // GetImageFromUrl 获取图片的类型和base64编码的数据

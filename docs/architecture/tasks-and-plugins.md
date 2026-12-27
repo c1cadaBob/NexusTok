@@ -209,3 +209,9 @@ Capability URL 不是上游 URL。读取时 Host 仍要加载任务、用户和�
 **变更前** 插件原生路由把 404 统一转换为 `task_not_found`，无法表达创建任务前的模型配置缺失。
 
 **变更后** `router/plugin-router.go` 中的提交请求通过 `PrepareTaskPluginRoute` 后进入 `Distribute`。未配置模型时，`RespondTaskPluginError` 向 `native.error` 或宿主回退响应传递 404 和 `model_not_found`。已配置但不可用时仍返回 503 和通用 `server_error`。原生任务查询在选渠前结束，任务不存在或不可见时继续返回 `task_not_found`。插件声明范围和参数校验沿用原有 400。
+
+## 2026-12-27 内联媒体与错误归因
+
+**变更前** 上游第 126 项是否有对应入口待核对。
+
+**变更后** 本站 pkg/jsplugin/utils.go 的编码函数只处理脚本传入的字符串。没有 pluginkit 的附件宿主接口，不引入实例读取授权。任务原有请求内容及资源限制另按任务插件管理。

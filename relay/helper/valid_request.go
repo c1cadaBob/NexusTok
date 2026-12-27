@@ -398,9 +398,13 @@ func GetAndValidateGeminiEmbeddingRequest(c *gin.Context) (*dto.GeminiEmbeddingR
 
 func GetAndValidateGeminiBatchEmbeddingRequest(c *gin.Context) (*dto.GeminiBatchEmbeddingRequest, error) {
 	request := &dto.GeminiBatchEmbeddingRequest{}
-	err := common.UnmarshalBodyReusable(c, request)
-	if err != nil {
+	if err := common.UnmarshalBodyReusable(c, request); err != nil {
 		return nil, err
+	}
+	for _, embedding := range request.Requests {
+		if embedding == nil {
+			return nil, fmt.Errorf("empty embedding request")
+		}
 	}
 	return request, nil
 }

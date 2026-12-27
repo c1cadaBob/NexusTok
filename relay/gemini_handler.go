@@ -15,6 +15,8 @@ import (
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/c1cadaBob/NexusTok/setting/model_setting"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 
 	"github.com/gin-gonic/gin"
 )
@@ -78,7 +80,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	if request.SystemInstructions != nil {
 		hasContent := false
 		for _, part := range request.SystemInstructions.Parts {
-			if part.Text != "" {
+			if part.Text != "" || part.InlineData != nil || part.FileData != nil {
 				hasContent = true
 				break
 			}
@@ -96,6 +98,10 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
+		// 只修改当前尝试的副本，保留透传重试所需的原始请求。
+		if err := normalizeGeminiInlineData(request); err != nil {
+			return newConvertRequestFailedError(c, info, err)
+		}
 		// 使用 ConvertGeminiRequest 转换请求格式
 		convertedRequest, err := adaptor.ConvertGeminiRequest(c, info, request)
 		if err != nil {
@@ -156,6 +162,72 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 	return nil
 }
 
+func normalizeGeminiInlineData(request *dto.GeminiChatRequest) error {
+	if request.SystemInstructions != nil {
+		if err := normalizeGeminiParts(request.SystemInstructions.Parts); err != nil {
+			return fmt.Errorf("systemInstruction: %w", err)
+		}
+	}
+	for i, content := range request.Contents {
+		if err := normalizeGeminiParts(content.Parts); err != nil {
+			return fmt.Errorf("contents[%d]: %w", i, err)
+		}
+	}
+	for i := range request.Requests {
+		if err := normalizeGeminiInlineData(&request.Requests[i]); err != nil {
+			return fmt.Errorf("requests[%d]: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func normalizeGeminiParts(parts []dto.GeminiPart) error {
+	for i, part := range parts {
+		if inline := part.InlineData; inline != nil {
+			data, err := service.NormalizeBase64Data(inline.Data)
+			if err != nil {
+				return fmt.Errorf("parts[%d].inlineData.data: %w", i, err)
+			}
+			inline.Data = data
+		}
+		if response := part.FunctionResponse; response != nil && len(response.Parts) > 0 {
+			if err := normalizeGeminiFunctionMedia(response); err != nil {
+				return fmt.Errorf("parts[%d].functionResponse: %w", i, err)
+			}
+		}
+	}
+	return nil
+}
+
+// 函数结果保留原始字段和数值精度，只替换内联媒体数据。
+func normalizeGeminiFunctionMedia(response *dto.GeminiFunctionResponse) error {
+	parts := gjson.ParseBytes(response.Parts)
+	if !parts.IsArray() {
+		return nil
+	}
+
+	for i, part := range parts.Array() {
+		for _, key := range []string{"inlineData", "inline_data"} {
+			value := part.Get(key + ".data")
+			if value.Type != gjson.String {
+				continue
+			}
+			data, err := service.NormalizeBase64Data(value.Str)
+			if err != nil {
+				return fmt.Errorf("parts[%d].%s.data: %w", i, key, err)
+			}
+			if data == value.Str {
+				continue
+			}
+			response.Parts, err = sjson.SetBytes(response.Parts, fmt.Sprintf("%d.%s.data", i, key), data)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
@@ -164,7 +236,7 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 
 	var req dto.Request
 	var err error
-	var inputTexts []string
+	var embeddings []*dto.GeminiEmbeddingRequest
 
 	if isBatch {
 		batchRequest := &dto.GeminiBatchEmbeddingRequest{}
@@ -173,13 +245,7 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
 		req = batchRequest
-		for _, r := range batchRequest.Requests {
-			for _, part := range r.Content.Parts {
-				if part.Text != "" {
-					inputTexts = append(inputTexts, part.Text)
-				}
-			}
-		}
+		embeddings = batchRequest.Requests
 	} else {
 		singleRequest := &dto.GeminiEmbeddingRequest{}
 		err = common.UnmarshalBodyReusable(c, singleRequest)
@@ -187,9 +253,15 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 			return types.NewError(err, types.ErrorCodeInvalidRequest, types.ErrOptionWithSkipRetry())
 		}
 		req = singleRequest
-		for _, part := range singleRequest.Content.Parts {
-			if part.Text != "" {
-				inputTexts = append(inputTexts, part.Text)
+		embeddings = []*dto.GeminiEmbeddingRequest{singleRequest}
+	}
+	for _, embedding := range embeddings {
+		if embedding == nil {
+			return types.NewErrorWithStatusCode(fmt.Errorf("empty embedding request"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if !model_setting.GetGlobalSettings().PassThroughRequestEnabled && !info.ChannelSetting.PassThroughBodyEnabled {
+			if err := normalizeGeminiParts(embedding.Content.Parts); err != nil {
+				return newConvertRequestFailedError(c, info, err)
 			}
 		}
 	}
