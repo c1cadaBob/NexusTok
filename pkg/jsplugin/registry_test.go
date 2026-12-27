@@ -1076,3 +1076,39 @@ func TestProviderPluginContract(t *testing.T) {
 	_, err = CompilePlugin(source+"export const prepareRequest=true;", Options{})
 	require.Error(t, err)
 }
+
+func TestProviderResponseRoutes(t *testing.T) {
+	const source = `export const meta={apiVersion:1,key:"convert-provider",name:"转换",version:"1.0.0",author:{name:"测试"},relay:[{incoming_path:"/v1/chat/completions",upstream_path:"/chat",converter:"plugin"}]};`
+	const single = `export function convertResponse(){}`
+	const both = single + `export function convertStreamEvent(){}`
+	for _, bad := range []string{
+		source, source + single, source + single + `export const convertStreamEvent=false`,
+		strings.Replace(source, "plugin", "none", 1) + both,
+		strings.Replace(source, "plugin", "none+plugin", 1) + both,
+		strings.Replace(source, "plugin", "+plugin", 1) + both,
+		strings.Replace(source, `converter:`, `pass_through_body_enabled:true,converter:`, 1) + both,
+		strings.Replace(source, "/v1/chat/completions", "/v1/realtime", 1) + both,
+		strings.Replace(source, "/v1/chat/completions", "/v1/dashboard/billing/credit_grants", 1) + both,
+		strings.Replace(source, "/v1/chat/completions", "/v1/models", 1) + both,
+	} {
+		_, err := CompilePlugin(bad, Options{})
+		require.Error(t, err)
+	}
+	_, err := CompilePlugin(strings.Replace(source, "/v1/chat/completions", "/v1/models", 1)+single, Options{})
+	require.NoError(t, err)
+	for _, host := range []string{"none", "openai_chat_completions_to_anthropic_messages"} {
+		script := source
+		if host != "none" {
+			script = strings.Replace(script, "plugin", host+"+plugin", 1)
+		}
+		p, err := CompilePlugin(script+both, Options{})
+		require.NoError(t, err)
+		config := p.Meta.ProviderConfig(nil)
+		require.NoError(t, config.Validate())
+		route, ok := config.MatchPathForModel("/v1/chat/completions", "chat")
+		require.True(t, ok)
+		assert.Equal(t, host, route.Converter)
+		assert.True(t, p.Meta.DeclaredRoute(route).ConvertsResponse())
+		assert.False(t, p.Meta.ProviderConfig(map[string]bool{route.IncomingPath: false}).SupportsPath(route.IncomingPath))
+	}
+}

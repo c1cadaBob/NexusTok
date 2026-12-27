@@ -1,7 +1,7 @@
 # 密钥调度策略与日志可观测性
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-26
+> 事实基线日期：2026-12-27
 > 主要代码来源：`model/routing_key.go`、`model/upstream_routing.go`、`middleware/distributor.go`、`service/channel_select.go`、`controller/channel-test.go`、`model/channel_cache.go`
 > 关联架构文档：[`docs/architecture/relay-routing-and-conversion.md`](architecture/relay-routing-and-conversion.md)、[`docs/architecture/provider-capability-matrix.md`](architecture/provider-capability-matrix.md)、[`docs/architecture/implementation-deviations.md`](architecture/implementation-deviations.md)、[`平台站点资源获取比较`](platform-site-resource-acquisition-comparison.md)
 
@@ -1192,7 +1192,7 @@ Origin、Capture ID 校验的失败消息。失败不调用完成接口、不创
 
 **变更后** 类型 61 在普通转发中按已注册提供商、渠道开关、入口路径与模型规则过滤。固定渠道和亲和候选同样受限。选择后再次校验，未命中时不向该渠道发送，不回退默认 OpenAI。任务仍要求固定插件身份。现有分组、密钥模型限制、健康、优先级和权重计算不变，优先级为零的密钥仍跨渠道同档调度。
 
-- 新建预览用 `POST /api/channel/fetch_models`，类型 61 提交 `type`、`task_plugin_key`、`plugin_routes`、`base_url` 和 `key`。需要渠道敏感写入及插件绑定权限，只使用本次明确提供的地址与首行密钥，不接受已有渠道 ID。已保存渠道使用 `GET /api/channel/fetch_models/:id`。启用显式 `/v1/models` 时通过宿主静态鉴权请求上游，失败直接报告，未启用时取静态模型，二者均无则报错。余额查询 `GET /api/channel/update_balance/:id` 需显式余额路由。
+- 新建预览用 `POST /api/channel/fetch_models`，类型 61 提交 `type`、`task_plugin_key`、`plugin_routes`、`plugin_config`、`base_url` 和 `key`。需要渠道敏感写入及插件绑定权限，只使用本次明确提供的地址与首行密钥，不接受已有渠道 ID。已保存渠道使用 `GET /api/channel/fetch_models/:id`。启用显式 `/v1/models` 时通过宿主静态鉴权请求上游，失败直接报告，未启用时取静态模型，二者均无则报错。余额查询 `GET /api/channel/update_balance/:id` 需显式余额路由。
 - `GET /api/channel/test/:id` 继续接收 `model`、`endpoint_type`、`stream` 和密钥选择参数 `key_id` 或 `upstream_key_id`。未指明端点且默认路径不匹配时尝试已启用端点。手动与恢复测试共用渠道准备逻辑。非透传提供商执行 `prepareRequest`，不加载普通请求实例。已存渠道的获取、余额和测试沿用渠道操作权限。
 - 认证由宿主使用选中密钥处理。脚本仅能增删校验过的插件业务头，渠道头覆盖最后应用。普通请求被本地插件拒绝或执行失败时不记上游失败，不切换密钥，不收违规费。插件异常警告记录插件键、版本、阶段和可选标志，不附脚本异常原文、正文或凭据。管理员可在插件管理核对运行版本及实例范围，使用日志沿用原渠道与密钥字段。
 
@@ -1201,3 +1201,13 @@ Origin、Capture ID 校验的失败消息。失败不调用完成接口、不创
 **变更前** 已绑定的插件通过手动激活切换版本，渠道页面的插件选项可能保留旧缓存。
 
 **变更后** [市场升级或版本切换](./architecture/tasks-and-plugins.md#2026-12-27-插件市场与版本管理)后刷新管理页的插件相关查询。后续请求使用对应节点已加载的插件，仍按渠道和请求实例配置执行。市场索引声明的模型、推荐及安装量不参与密钥候选过滤、模型获取或调度。密钥优先级为零时跨渠道同档，其他优先级、权重、失败回退、测试入口及日志字段均不变。
+
+## 2026-12-27 插件响应与流式转换
+
+**变更前** 类型 61 的模型列表须由上游直接返回 OpenAI 格式，新建预览遗漏渠道插件配置。普通提供商响应不能使用脚本转换。
+
+**变更后** 新建预览 `POST /api/channel/fetch_models` 可提交对象 `plugin_config`，与保存共用插件键、路由覆盖及配置。切换到其他类型时不携带这些字段。已保存渠道使用 `GET /api/channel/fetch_models/:id` 和已存配置。预览仍要求本次提供地址、首行密钥及原权限。脚本不获取宿主握有的密钥。
+
+- 启用 `/v1/models` 后，宿主使用选定版本的路径和静态认证请求上游。若路由声明 `plugin`，先调用同一版本的 `convertResponse`，再解析 `data[].id`、去空并去重。上游失败、转换错误或无有效 ID 直接报告失败，不用静态列表掩盖。没有启用列表路由时仍可读 `meta.models`。
+- 手动和自动恢复测试经同一适配器执行已启用的响应转换，不加载普通请求处理实例。测试失败依原测试策略记录。普通 Relay 遇本地 `response_plugin_failed` 不换渠、不记上游密钥失败，已交付部分见[结算规则](./architecture/billing-and-quota.md#2026-12-27-插件响应与流式转换)。脚本显式报告的上游失败仍按上游规则处理。
+- 响应转换失败警告含插件标识、版本和函数名，不附脚本异常原文。使用日志沿用原渠道与密钥字段。选渠过滤、健康窗口、密钥模型限制、优先级及权重不变。优先级为零的密钥继续跨渠道同档调度。

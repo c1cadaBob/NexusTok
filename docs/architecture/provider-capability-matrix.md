@@ -1,7 +1,7 @@
 # 渠道能力矩阵
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-26
+> 事实基线日期：2026-12-27
 > 主要代码来源：`constant/channel.go`、`constant/api_type.go`、`common/api_type.go`、`relay/relay_adaptor.go`、`relay/common/relay_info.go`、`relay/channel/*/adaptor.go`、`router/relay-router.go`、`router/task-plugin-protocol-router.go`
 > 关联详细文档：[`README.md`](./README.md)、[`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md)、[`implementation-deviations.md`](./implementation-deviations.md)、[`../key-routing-strategy.md`](../key-routing-strategy.md)
 
@@ -667,10 +667,25 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 
 **变更后** 保留渠道编号和原静态映射。普通转发在运行时按 `meta.relay` 和渠道覆盖解析端点、转换和鉴权。`openai-provider` 内置 Chat、Responses、Embeddings 及模型列表。余额须单独声明 `/v1/dashboard/billing/credit_grants`。未命中路由的渠道不参与候选，密钥优先级与权重不变。
 
-`request-effort` 是请求处理示例，不注册端点或任务模型。请求实例可在其他已接入的渠道使用。脚本无法通过声明扩展宿主路由、接管流或输出 Usage。已验证本地 HTTP 发送和模型发现，未逐一联调外部供应商。详见[插件管理及作用范围](./tasks-and-plugins.md#2026-12-27-提供商插件和请求处理插件)。
+`request-effort` 是请求处理示例，不注册端点或任务模型。请求实例可在其他已接入的渠道使用。请求处理实例无法通过声明扩展宿主路由、接管流或输出 Usage。提供商的响应能力见下文。已验证本地 HTTP 发送和模型发现，未逐一联调外部供应商。详见[插件管理及作用范围](./tasks-and-plugins.md#2026-12-27-提供商插件和请求处理插件)。
 
 ## 2026-12-27 插件市场与版本管理
 
 **变更前** 市场索引主要展示任务插件，不能按三类入口筛选或批量复核升级。
 
 **变更后** [索引 v1](../plugin-api/v1.md#市场来源和索引)可展示任务、提供商、请求处理及组合声明。这些字段只供检索与复核。实际能力由宿主校验、当前注册的脚本、渠道绑定和实例配置决定。版本切换不会按索引的 `models`、`channelTypes` 或 `protocols` 创建渠道或开放路由，未新增渠道类型、Endpoint 或 Relay Format。
+
+## 2026-12-27 插件响应与流式转换
+
+**变更前** 类型 61 普通提供商的响应能力以宿主支持的原始协议为限。
+
+**变更后** 仅在提供商明确声明转换时执行下表对应函数。实际可用入口仍取决于插件版本、渠道开关、请求路径和模型匹配。详见[声明与输出协议](../plugin-api/v1.md#2026-12-27-插件响应与流式转换)。
+
+| 类型 61 已有入口 | 普通响应 | 流式响应 |
+| --- | --- | --- |
+| Chat、Completions、Messages、Responses、Gemini 内容生成 | `convertResponse` | `convertStreamEvent`，可组合该入口支持的宿主转换器 |
+| Embeddings、Rerank、Responses compact | `convertResponse` | 不支持 |
+| 显式 `/v1/models` | `convertResponse` 后检查 `data[].id` | 不支持 |
+| 余额、图像、音频、实时 WebSocket、任务协议及其他未列入口 | 不接入本次转换 | 不接入本次转换 |
+
+本轮不增加端点或改变原有供应商的默认行为。已在本地验证 Chat 与 Messages 组合、Messages、Responses 和 Gemini 的流式用量、流式中断和模型发现，未逐一接入外部供应商。

@@ -759,6 +759,7 @@ export async function getTagModels(
 export async function fetchModels(data: {
   task_plugin_key?: string
   plugin_routes?: Record<string, boolean>
+  plugin_config?: Record<string, unknown>
   base_url: string
   type: number
   key?: string

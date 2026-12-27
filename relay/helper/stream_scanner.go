@@ -24,7 +24,7 @@ import (
 
 const (
 	InitialScannerBufferSize    = 64 << 10  // 64KB (64*1024)
-	DefaultMaxScannerBufferSize = 128 << 20 // 64MB (64*1024*1024) default SSE buffer size
+	DefaultMaxScannerBufferSize = 128 << 20 // 128 MiB
 	DefaultPingInterval         = 10 * time.Second
 	// streamWriteTimeout bounds a single blocked write to a slow client so the
 	// unconditional wg.Wait() in cleanup can always finish. Without it, a slow
@@ -33,7 +33,14 @@ const (
 	streamWriteTimeout = 30 * time.Second
 )
 
-func getScannerBufferSize() int {
+func StreamIdleTimeout() time.Duration {
+	if constant.StreamingTimeout > 0 {
+		return time.Duration(constant.StreamingTimeout) * time.Second
+	}
+	return 300 * time.Second
+}
+
+func StreamScannerBufferSize() int {
 	if constant.StreamScannerMaxBufferMB > 0 {
 		return constant.StreamScannerMaxBufferMB << 20
 	}
@@ -42,7 +49,7 @@ func getScannerBufferSize() int {
 
 func NewStreamScanner(reader io.Reader) *bufio.Scanner {
 	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, InitialScannerBufferSize), getScannerBufferSize())
+	scanner.Buffer(make([]byte, InitialScannerBufferSize), StreamScannerBufferSize())
 	return scanner
 }
 
@@ -90,7 +97,7 @@ func StreamScannerWithFirstResponse(c *gin.Context, resp *http.Response, info *r
 
 	ctx, cancel := context.WithCancel(context.Background())
 
-	streamingTimeout := time.Duration(constant.StreamingTimeout) * time.Second
+	streamingTimeout := StreamIdleTimeout()
 
 	var (
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞

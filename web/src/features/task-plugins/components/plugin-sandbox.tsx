@@ -23,6 +23,8 @@ const hooks = [
   'outbound',
   'egress',
   'prepareRequest',
+  'convertResponse',
+  'convertStreamEvent',
   'resolveRequest',
   'buildSubmitRequest',
   'parseSubmitResponse',

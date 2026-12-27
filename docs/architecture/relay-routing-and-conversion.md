@@ -1,8 +1,8 @@
 # Relay 路由、渠道选择与协议转换
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-26
-> 主要代码来源：`router/relay-router.go`、`router/video-router.go`、`router/task-router.go`、`router/task-plugin-protocol-router.go`、`middleware/distributor.go`、`service/channel_select.go`、`model/channel_cache.go`、`model/upstream_routing.go`、`relay/relay_adaptor.go`、`relay/common/relay_info.go`、`relaykit/`
+> 事实基线日期：2026-12-27
+> 主要代码来源：`relay/channel/advancedcustom/`、`router/relay-router.go`、`router/video-router.go`、`router/task-router.go`、`router/task-plugin-protocol-router.go`、`middleware/distributor.go`、`service/channel_select.go`、`model/channel_cache.go`、`model/upstream_routing.go`、`relay/relay_adaptor.go`、`relay/common/relay_info.go`、`relaykit/`
 > 关联详细文档：[`../key-routing-strategy.md`](../key-routing-strategy.md)、[`../upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md)、[`provider-capability-matrix.md`](./provider-capability-matrix.md)
 
 ## 1. 功能目标和边界
@@ -385,3 +385,13 @@ NewAPI 与 Sub2API 的管理地址和 Relay 地址分开保存：
 - 普通 JSON 请求在分发后、DTO 校验与预扣前运行可提前匹配的 `ingress`，必要时替换可重放正文。模型映射后的 `request` 可检查请求并设置受支持的文本推理强度。自动分组和依赖渠道的入口处理推迟到本次转换完成后。
 - 通常顺序为转换、延迟入口处理、`outbound`、渠道参数覆盖、只读 `egress`、提供商 `prepareRequest`、宿主发送。Chat 内部转 Responses 时在 Chat 结构上执行出站处理和参数覆盖，最终检查使用转换后的正文，不重复打补丁。通用 HTTP 发送先应用宿主请求头，再叠加插件业务头，最后应用渠道头覆盖。
 - 覆盖 Chat、Claude、Gemini、普通 Responses、JSON 图像、嵌入、重排与 Alpha Search 的相应处理点。原文透传分支在早期入口后只做出口检查。音频 JSON 仅接入早期入口。表单、实时 WebSocket 和异步任务不执行请求处理实例。内联媒体只做常见字段遮罩。见[各阶段输入输出](../plugin-api/v1.md#2026-12-27-提供商插件和请求处理插件)。
+
+## 2026-12-27 插件响应与流式转换
+
+**变更前** `advancedcustom.Adaptor` 直接将 HTTP 响应交给原协议处理器。无法在判断上游状态前解包私有格式，也没有向脚本提供逐事件状态。
+
+**变更后** 分发器为类型 61 固定本次尝试的插件。`ProviderConfig` 给宿主一份只含原生转换器的路由，`DeclaredRoute` 按命中的路径和模型规则找回对应声明。`DoRequest` 在原请求返回后检查该路由。没有启用脚本的响应原样交还。普通高级自定义渠道沿用原校验。
+
+- `provider_response.go` 为普通响应和非 2xx 响应调用 `convertResponse`。输出 JSON 由原 `DoResponse` 解析。组合模式先将请求转成目标协议，脚本将上游数据整理成该协议，宿主再转换回客户端格式。脚本报告的上游错误经固定错误体交给原状态处理。
+- `provider_stream.go` 读取 SSE、AWS EventStream 或流式请求中的非空文本行。非流式请求收到 SSE 或 AWS 流时可由脚本聚合。流式返回仅预读到首批输出，之后由原扫描器按需拉取。每次输出先整批验证，非法批次全部丢弃。首批前复用心跳与空闲超时，之后沿用扫描器的取消、超时、首个有效内容及终态判断。只在正常读完时发送一次 `{done:true}` 给脚本。
+- 首批前读失败、无输出、上游报错与本地执行失败分别处理。首批后脚本失败经扫描器中断，由宿主保留部分用量，再归为本地错误。已开始的客户端响应不能重写 HTTP 状态。见[中断结算](./billing-and-quota.md#2026-12-27-插件响应与流式转换)与[输入输出限制](../plugin-api/v1.md#2026-12-27-插件响应与流式转换)。

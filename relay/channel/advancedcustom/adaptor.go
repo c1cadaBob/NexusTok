@@ -10,6 +10,7 @@ import (
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
+	"github.com/c1cadaBob/NexusTok/pkg/jsplugin"
 	"github.com/c1cadaBob/NexusTok/relay/channel"
 	"github.com/c1cadaBob/NexusTok/relay/channel/claude"
 	"github.com/c1cadaBob/NexusTok/relay/channel/gemini"
@@ -302,12 +303,51 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	if info.RelayMode == relayconstant.RelayModeRealtime {
 		return channel.DoWssRequest(a, c, info, requestBody)
 	}
-	return channel.DoApiRequest(a, c, info, requestBody)
+	resp, err := channel.DoApiRequest(a, c, info, requestBody)
+	if err != nil {
+		return nil, err
+	}
+	raw, _ := c.Get(jsplugin.ContextKeyProvider)
+	plugin, _ := raw.(*jsplugin.LoadedPlugin)
+	if plugin == nil || info.ChannelType != constant.ChannelTypeTaskPlugin {
+		return resp, nil
+	}
+	route := plugin.Meta.DeclaredRoute(a.route)
+	if !route.ConvertsResponse() {
+		return resp, nil
+	}
+	converter := newProviderConverter(plugin, incomingRequestPath(c, info), info)
+	if spec, ok := relayconvert.LookupRequestConverter(a.converter); ok {
+		converter.format = spec.To
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		kind, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+		kind = strings.ToLower(strings.TrimSpace(kind))
+		if info.IsStream || kind == "text/event-stream" || kind == awsStreamType {
+			if !route.SupportsStream() {
+				_ = resp.Body.Close()
+				return nil, types.NewErrorWithStatusCode(errReadResponse, types.ErrorCodeBadResponse, http.StatusBadGateway)
+			}
+			return converter.convertStream(c, info, resp, kind)
+		}
+	}
+	return converter.convertResponse(c.Request.Context(), resp)
 }
 
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
 	if err := a.resolve(c, info); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+
+	if resp != nil {
+		if stream, ok := resp.Body.(*providerStream); ok {
+			// 先让原处理器记下实际交付和部分用量，再标记本地异常，避免误罚上游。
+			defer func() {
+				if info.StreamStatus != nil && errors.Is(info.StreamStatus.EndError, errConversion) {
+					err = stream.converter.failure(c.Request.Context(), "convertStreamEvent")
+				}
+			}()
+		}
 	}
 
 	switch a.converter {

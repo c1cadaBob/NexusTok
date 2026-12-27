@@ -717,12 +717,7 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 			}
 			other.AdvancedCustom = config
 			c.Set(jsplugin.ContextKeyProvider, provider)
-			for _, r := range provider.Meta.Relay {
-				if r.IncomingPath == route.IncomingPath && slices.Equal(r.Models, route.Models) {
-					settings.PassThroughBodyEnabled = r.PassThrough
-					break
-				}
-			}
+			settings.PassThroughBodyEnabled = provider.Meta.DeclaredRoute(route).PassThrough
 		}
 	}
 	common.SetContextKey(c, constant.ContextKeyChannelSetting, settings)

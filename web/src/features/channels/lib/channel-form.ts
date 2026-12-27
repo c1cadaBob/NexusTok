@@ -710,27 +710,35 @@ export function transformChannelToFormDefaults(
   }
 }
 
+// 预览与保存使用同一份路由和渠道配置，切换类型后不再携带隐藏字段。
+export function buildProviderSettings(formData: ChannelFormValues): {
+  task_plugin_key?: string
+  plugin_routes?: Record<string, boolean>
+  plugin_config?: Record<string, unknown>
+} {
+  if (formData.type !== CHANNEL_TYPE_TASK_PLUGIN) return {}
+  const config = parseOptionalJson(formData.plugin_config)
+  if (config !== undefined && !isJsonObjectValue(config)) {
+    throw new Error(ERROR_MESSAGES.INVALID_JSON)
+  }
+  return {
+    task_plugin_key: formData.task_plugin_key?.trim() || '',
+    plugin_routes: Object.keys(formData.plugin_routes ?? {}).length
+      ? formData.plugin_routes
+      : undefined,
+    plugin_config: config,
+  }
+}
+
 /**
  * Build the setting JSON string from form extra settings
  */
 export function buildSettingJSON(formData: ChannelFormValues): string {
   const settingObj: Record<string, unknown> = {
-    plugin_routes:
-      formData.type === CHANNEL_TYPE_TASK_PLUGIN &&
-      Object.keys(formData.plugin_routes ?? {}).length
-        ? formData.plugin_routes
-        : undefined,
-    plugin_config:
-      formData.type === CHANNEL_TYPE_TASK_PLUGIN
-        ? parseOptionalJson(formData.plugin_config)
-        : undefined,
+    ...buildProviderSettings(formData),
     request_plugins: formData.request_plugins?.length
       ? formData.request_plugins
       : undefined,
-    task_plugin_key:
-      formData.type === CHANNEL_TYPE_TASK_PLUGIN
-        ? formData.task_plugin_key?.trim() || ''
-        : undefined,
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
     no_charge_empty_failure: formData.no_charge_empty_failure || undefined,

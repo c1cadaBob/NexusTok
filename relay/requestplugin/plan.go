@@ -20,8 +20,9 @@ import (
 
 const planKey = "request_plugin_plan"
 const (
-	rejected types.ErrorCode = "request_rejected"
-	failed   types.ErrorCode = "request_plugin_failed"
+	rejected       types.ErrorCode = "request_rejected"
+	failed         types.ErrorCode = "request_plugin_failed"
+	responseFailed types.ErrorCode = "response_plugin_failed"
 )
 
 type binding struct {
@@ -37,7 +38,11 @@ type plan struct {
 }
 
 func IsLocal(err *types.NewAPIError) bool {
-	return err != nil && (err.GetErrorCode() == failed || err.GetErrorCode() == rejected)
+	return err != nil && (err.GetErrorCode() == failed || err.GetErrorCode() == responseFailed || err.GetErrorCode() == rejected)
+}
+
+func ResponseFailure() *types.NewAPIError {
+	return types.NewErrorWithStatusCode(errors.New("提供商插件响应转换失败"), responseFailed, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
 }
 
 func failure() *types.NewAPIError {

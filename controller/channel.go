@@ -1789,6 +1789,7 @@ func equalStringPtr(a, b *string) bool {
 type fetchModelsRequest struct {
 	TaskPluginKey  string          `json:"task_plugin_key"`
 	PluginRoutes   map[string]bool `json:"plugin_routes"`
+	PluginConfig   map[string]any  `json:"plugin_config"`
 	ChannelID      int             `json:"channel_id"`
 	BaseURL        *string         `json:"base_url"`
 	Type           int             `json:"type"`
@@ -1890,7 +1891,11 @@ func FetchModels(c *gin.Context) {
 		}
 		key, _, _ := strings.Cut(strings.TrimSpace(req.Key), "\n")
 		channel = &model.Channel{Type: req.Type, Key: strings.TrimSpace(key), BaseURL: req.BaseURL}
-		channel.SetSetting(dto.ChannelSettings{TaskPluginKey: strings.TrimSpace(req.TaskPluginKey), PluginRoutes: req.PluginRoutes})
+		channel.SetSetting(dto.ChannelSettings{
+			TaskPluginKey: strings.TrimSpace(req.TaskPluginKey),
+			PluginRoutes:  req.PluginRoutes,
+			PluginConfig:  req.PluginConfig,
+		})
 	} else if req.Type == constant.ChannelTypeAdvancedCustom || req.ChannelID > 0 {
 		var err error
 		channel, err = buildAdvancedCustomModelPreviewChannel(req)

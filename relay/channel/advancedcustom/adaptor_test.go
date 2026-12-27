@@ -2,14 +2,17 @@ package advancedcustom
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
+	"github.com/c1cadaBob/NexusTok/pkg/jsplugin"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	relayconstant "github.com/c1cadaBob/NexusTok/relay/constant"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
@@ -901,4 +904,60 @@ func TestPlaygroundUsesChatRoute(t *testing.T) {
 	info.RequestURLPath = "/pg-other/chat/completions"
 	_, err := (&Adaptor{}).GetRequestURL(info)
 	require.Error(t, err)
+}
+
+func TestProviderStreamLifecycle(t *testing.T) {
+	plugin, err := jsplugin.CompilePlugin(`export const meta={apiVersion:1,key:"stream-life",name:"流生命周期",author:{name:"测试"},version:"1.0.0",
+		relay:[{incoming_path:"/v1/chat/completions",upstream_path:"/chat",converter:"plugin"}]};
+		export function convertResponse(){}
+		export function convertStreamEvent(ctx,item) {
+			if (item.done) return {events:[{data:"[DONE]"}]}
+			if (item.data==="wait") return {}
+			return {events:[{data:{text:item.data}}]}
+		}`, jsplugin.Options{})
+	require.NoError(t, err)
+	for _, tc := range []struct{ name, data string }{
+		{"首帧前客户端取消", "wait"},
+		{"上游未结束即可读到首帧并识别异常截断", "first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := advancedCustomRelayInfo(plugin.Meta.ProviderConfig(nil))
+			info.IsStream = true
+			c := advancedCustomGinContext(info.RequestURLPath)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			c.Request = c.Request.WithContext(ctx)
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			defer reader.Close()
+			go func() {
+				_, _ = io.WriteString(writer, "data: "+tc.data+"\n\n")
+				if tc.data == "wait" {
+					cancel()
+				}
+			}()
+			v := newProviderConverter(plugin, info.RequestURLPath, info)
+			resp, err := v.convertStream(c, info, &http.Response{Body: reader}, "text/event-stream")
+			if tc.data == "wait" {
+				var apiErr *types.NewAPIError
+				require.ErrorAs(t, err, &apiErr)
+				assert.Equal(t, 499, apiErr.StatusCode)
+				assert.ErrorIs(t, ctx.Err(), context.Canceled)
+				_, err = writer.Write([]byte("late"))
+				assert.ErrorIs(t, err, io.ErrClosedPipe)
+				return
+			}
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			frame := "data: {\"text\":\"first\"}\n\n"
+			buf := make([]byte, len(frame))
+			_, err = io.ReadFull(resp.Body, buf)
+			require.NoError(t, err)
+			assert.Equal(t, frame, string(buf))
+			require.NoError(t, writer.CloseWithError(io.ErrUnexpectedEOF))
+			rest, err := io.ReadAll(resp.Body)
+			require.Error(t, err)
+			assert.Empty(t, rest)
+		})
+	}
 }

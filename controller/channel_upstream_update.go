@@ -334,7 +334,7 @@ func sanitizeAdvancedCustomRequestError(err error, key string, requestURL string
 	return errors.New(message)
 }
 
-func getFetchModelsResponseBody(method string, requestURL string, channel *model.Channel, headers http.Header) ([]byte, error) {
+func getFetchModelsResponseBody(method string, requestURL string, channel *model.Channel, headers http.Header, converter *jsplugin.LoadedPlugin, info *relaycommon.RelayInfo) ([]byte, error) {
 	request, err := http.NewRequest(method, requestURL, nil)
 	if err != nil {
 		return nil, err
@@ -355,6 +355,12 @@ func getFetchModelsResponseBody(method string, requestURL string, channel *model
 	if err != nil {
 		return nil, err
 	}
+	if converter != nil {
+		response, err = advancedcustom.ConvertModelListResponse(request.Context(), converter, info, response)
+		if err != nil {
+			return nil, err
+		}
+	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("status code: %d", response.StatusCode)
@@ -373,7 +379,7 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		}
 		config := plugin.Meta.ProviderConfig(channel.GetSetting().PluginRoutes)
 		if _, enabled := config.ModelListRoute(); enabled {
-			return fetchAdvancedCustomUpstreamModelIDs(channel, channel.GetBaseURL())
+			return fetchAdvancedCustomUpstreamModelIDs(channel, channel.GetBaseURL(), plugin)
 		}
 		if len(plugin.Meta.Models) == 0 {
 			return nil, errors.New("提供商未声明静态模型且未启用模型列表路由")
@@ -414,7 +420,7 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 	}
 
 	if channel.Type == constant.ChannelTypeAdvancedCustom {
-		return fetchAdvancedCustomUpstreamModelIDs(channel, baseURL)
+		return fetchAdvancedCustomUpstreamModelIDs(channel, baseURL, nil)
 	}
 
 	if channel.Type == constant.ChannelTypeCodex {
@@ -461,7 +467,7 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		return nil, sanitizeFetchModelsError(err, key)
 	}
 
-	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, headers)
+	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, headers, nil, nil)
 	if err != nil {
 		return nil, sanitizeAdvancedCustomRequestError(err, key, url)
 	}
@@ -479,7 +485,7 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 	return normalizeModelNames(ids), nil
 }
 
-func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string) ([]string, error) {
+func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string, plugin *jsplugin.LoadedPlugin) ([]string, error) {
 	key, err := getFetchModelsCredential(channel)
 	if err != nil {
 		return nil, fmt.Errorf("获取渠道密钥失败: %w", err)
@@ -490,15 +496,21 @@ func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string)
 	if err != nil {
 		return nil, err
 	}
-	if channel.Type == constant.ChannelTypeTaskPlugin {
-		_, settings.AdvancedCustom = channel.ProviderRelay()
+	// 使用选中路由时的同一版本，避免更新插件后路径和转换脚本不一致。
+	if plugin != nil {
+		settings.AdvancedCustom = plugin.Meta.ProviderConfig(channel.GetSetting().PluginRoutes)
+		route, _ := settings.AdvancedCustom.ModelListRoute()
+		if !plugin.Meta.DeclaredRoute(route).ConvertsResponse() {
+			plugin = nil
+		}
 	}
 	info := &relaycommon.RelayInfo{
 		RelayFormat:    types.RelayFormatOpenAI,
 		RelayMode:      relayconstant.RelayModeUnknown,
 		RequestURLPath: dto.AdvancedCustomModelListPath,
 		ChannelMeta: &relaycommon.ChannelMeta{
-			ChannelType:          constant.ChannelTypeAdvancedCustom,
+			ChannelType:          channel.Type,
+			ChannelSetting:       channel.GetSetting(),
 			ChannelBaseUrl:       baseURL,
 			ApiKey:               key,
 			ChannelOtherSettings: settings,
@@ -514,7 +526,7 @@ func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string)
 		return nil, sanitizeFetchModelsError(err, key)
 	}
 
-	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, headers)
+	body, err := getFetchModelsResponseBody(http.MethodGet, url, channel, headers, plugin, info)
 	if err != nil {
 		return nil, sanitizeFetchModelsError(err, key)
 	}

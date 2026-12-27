@@ -1,7 +1,7 @@
 # 计费、额度与结算原理
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-26
+> 事实基线日期：2026-12-27
 > 主要代码来源：`service/billing.go`、`service/billing_session.go`、`service/quota.go`、`service/tiered_settle.go`、`relay/helper/price.go`、`relay/common/relay_info.go`、`common/quota_math.go`、`service/log_info_generate.go`、`pkg/billingexpr/`
 > 关联详细文档：[`../key-routing-strategy.md`](../key-routing-strategy.md)、[`../plugin-api/README.md`](../plugin-api/README.md)、[`../../pkg/billingexpr/expr.md`](../../pkg/billingexpr/expr.md)、[`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md)、[`tasks-and-plugins.md`](./tasks-and-plugins.md)
 
@@ -490,3 +490,12 @@ AUTH_SESSION_ISSUANCE_LIMIT` 不触发管理员路由回退或绕过认证，需
 **变更前** 后续版本需要另行激活，任务轮询可使用新版本解析旧任务。
 
 **变更后** [市场升级](./tasks-and-plugins.md#2026-12-27-插件市场与版本管理)逐项保存并激活。升级前仍须检查在途任务的用量字段和结果解析兼容性。市场元数据不参与定价，不触发上游价格同步，不改预扣、结算、退款或渠道成本来源。
+
+## 2026-12-27 插件响应与流式转换
+
+**变更前** 提供商只能返回宿主直接识别的用量。本地插件错误发生在发送前，未经过流式部分结算。
+
+**变更后** 脚本将供应商用量映射到目标协议，宿主继续提取并归一化用量，沿用原定价、预扣、部分结算、退款和成本来源。插件不能调用扣款接口。模型列表获取不计费。
+
+- `nativeUsage` 按目标协议辨认 Chat 的 `choices` 与 `usage`、Messages 的 `usage` 或 `message.usage`、Responses 的 `usage` 或 `response.usage`、Gemini 的 `usageMetadata` 及嵌入和重排的 `usage`。可识别的输入、输出、总量和部分缓存等主要数值必须由同批转换结果保留。非流式聚合逐字段取最后报告值核对。拒绝在协议用量中写入 `billing_usage`、`usage_source` 或 `usage_semantic`。私有格式、跨协议映射、未识别的嵌套明细仍依赖可信脚本，发布前应核对样例。
+- 普通 Relay 遇 `response_plugin_failed` 时停止重试并跳过上游处罚与违规收费。已有 `PartialStreamUsage` 时，`controller.Relay` 调用 `settleInterruptedStream` 按部分用量结算，随后跳过退款。没有部分用量且未结算时按原逻辑退预扣。脚本显式报告上游错误、上游读失败仍走上游失败或流中断规则。

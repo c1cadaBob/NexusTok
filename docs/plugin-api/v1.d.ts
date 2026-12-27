@@ -52,6 +52,28 @@ export declare function request(ctx: RequestContext, req: RequestView): RequestD
 export declare function outbound(ctx: RequestContext, req: RequestView): RequestDecision<JSONPatch | HeaderPatch>;
 export declare function egress(ctx: RequestContext, req: RequestView): RequestDecision<never>;
 export declare function prepareRequest(ctx: RequestContext, req: RequestView & {path: string; upstreamPath: string; model: string; stream: boolean}): void | {effects?: readonly (JSONPatch | HeaderPatch)[]};
+// 2026-12-27 变更前只提供请求准备。变更后按路由使用 plugin 或宿主转换器加 +plugin。
+export interface ConvertContext {
+  readonly path: string;
+  readonly baseUrl: string;
+  readonly stream: boolean;
+  readonly config: Readonly<Record<string, JSONValue>>;
+  readonly state: JSONValue;
+}
+export type ProviderResponse = {
+  status: number;
+  headers: Partial<Record<"Content-Type" | "Retry-After", string>>;
+} & ({body: string; bodyBase64?: never} | {bodyBase64: string; body?: never});
+export type ProviderBody = string | Readonly<Record<string, JSONValue>>;
+export type ProviderEvent = {event?: string; data: string; done?: never} | {done: true; event?: never; data?: never};
+export type ConvertError = {message: string; status?: number; type?: string; code?: string};
+export type ConvertResult = {body: ProviderBody; contentType?: string; error?: never} | {error: ConvertError; body?: never; contentType?: never};
+export type StreamResult =
+  | {events?: readonly {event?: string; data: ProviderBody}[]; state?: JSONValue; body?: never; error?: never}
+  | {body: ProviderBody; contentType?: string; state?: JSONValue; events?: never; error?: never}
+  | {error: ConvertError; body?: never; events?: never; state?: never};
+export declare function convertResponse(ctx: ConvertContext, input: ProviderResponse): ConvertResult;
+export declare function convertStreamEvent(ctx: ConvertContext, input: ProviderEvent): StreamResult;
 export interface Meta {sortPriority?: number; website?: string; apiVersion: 1; key: string; name: string; icon?: string; description?: LocalizedText; version: string; author: {name: string; url?: string}; baseUrl?: string; channelTypes?: readonly number[]; models?: readonly string[]; relay?: readonly ProviderRoute[]; optional?: boolean; scope?: {models?: readonly string[]; channelTypes?: readonly number[]}; configSchema?: ConfigSchema; channelConfig?: ConfigSchema; fetchMode?: "per_task" | "batch"; allowedHosts?: readonly string[]; routes?: readonly NativeRoute[]; protocols?: readonly ProtocolClaim[]; usageSchema?: Readonly<Record<string, UsageFieldSchema>>; usageExamples?: readonly UsageExample[]; auth?: "none" | "api_key" | "vertex_oauth" | {type: "none" | "api_key" | "oauth2_jwt"}}
 export interface TaskView {task_id: string; status: string; progress?: string; fail_reason?: string; created_at?: number; updated_at?: number; data?: unknown; properties?: Record<string, unknown>}
 export interface DriverContext {requestBody: unknown; requestHeaders: Readonly<Record<string, string>>; action: string; model: string; upstreamModel: string; baseUrl: string; apiKey?: string; authHeader: string; files: readonly FileReference[]; publicTaskId: string; originTasks?: readonly {taskId: string; upstreamTaskId: string; action: string; status: string; data: unknown}[]}

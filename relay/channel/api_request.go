@@ -411,6 +411,19 @@ func DoWssRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	return targetConn, nil
 }
 
+// StartStreamKeepAlive 在等待上游响应头或首个转换事件期间复用同一套保活策略。
+func StartStreamKeepAlive(c *gin.Context, info *common.RelayInfo) func() {
+	settings := operation_setting.GetGeneralSetting()
+	if !info.IsStream || info.DisablePing || !settings.PingIntervalEnabled {
+		return func() {}
+	}
+	stop, done := startPingKeepAlive(c, time.Duration(settings.PingIntervalSeconds)*time.Second)
+	return func() {
+		stop()
+		<-done
+	}
+}
+
 func startPingKeepAlive(c *gin.Context, pingInterval time.Duration) (context.CancelFunc, <-chan struct{}) {
 	pingerCtx, stopPinger := context.WithCancel(context.Background())
 	done := make(chan struct{})
@@ -521,24 +534,10 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		))
 	}
 
-	var stopPinger context.CancelFunc
-	var pingerDone <-chan struct{}
 	if info.IsStream {
 		helper.SetEventStreamHeaders(c)
-		// 处理流式请求的 ping 保活
-		generalSettings := operation_setting.GetGeneralSetting()
-		if generalSettings.PingIntervalEnabled && !info.DisablePing {
-			pingInterval := time.Duration(generalSettings.PingIntervalSeconds) * time.Second
-			stopPinger, pingerDone = startPingKeepAlive(c, pingInterval)
-			// 使用defer确保在任何情况下都能停止ping goroutine
-			defer func() {
-				if stopPinger != nil {
-					stopPinger()
-					<-pingerDone
-					logger.LogDebug(c, "SSE ping goroutine stopped by defer")
-				}
-			}()
-		}
+		stop := StartStreamKeepAlive(c, info)
+		defer stop()
 	}
 	service.ApplyPlatformSiteRelayRequestID(c, req.Header)
 

@@ -1,7 +1,7 @@
 # 数据库、缓存与后台任务
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-26
+> 事实基线日期：2026-12-27
 > 主要代码来源：`model/main.go`、`common/database.go`、`common/redis.go`、`model/channel_cache.go`、`model/sync.go`、`service/system_task.go`、`service/task_polling.go`、`main.go`
 > 关联详细文档：[`system-overview.md`](./system-overview.md)、[`authentication-and-authorization.md`](./authentication-and-authorization.md)、[`tasks-and-plugins.md`](./tasks-and-plugins.md)、[`../rate-limiting.md`](../rate-limiting.md)
 
@@ -869,3 +869,9 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 - 逐个插件保存并激活，保留之前的版本。同一自定义标识及版本只允许复用相同摘要的记录，冲突时该事务回滚。提交成功调用一次 `BumpSyncTopic(SyncTopicPlugins)`。来源配置沿用 `TaskPluginMarketplaceSources`，没有新表、结构迁移、独立日志库写入或后台任务。
 - 市场安装及手动激活在提交后同步本节点，核对活动插件、版本、摘要及注册错误。注册失败会明确提示已保存，数据库不会自动回退。其他节点按插件主题异步加载，需分别查看运行状态。
 - 管理页刷新插件列表、受影响的详情、图标、版本、渠道选项和请求处理实例等查询。浏览器负责[批量复核和重试](./tasks-and-plugins.md#批量更新和失败处理)，不在数据库持久化批次或安装来源。
+
+## 2026-12-27 插件响应与流式转换
+
+**变更前** 提供商没有跨事件状态。多个流并发写日志时，共享计数和日志切换标记可能发生数据竞争。
+
+**变更后** 单次响应在内存中保存所选版本和显式返回的 `state`，不写入数据库、Redis 或其他请求。模型获取也固定本次版本。沿用原插件重载机制。`logger/logger.go` 改用原子计数和原子标记，只允许一个写入方发起本轮日志切换。日志格式、保留策略及后台清理计划不变。

@@ -62,13 +62,20 @@
         "incoming_path": {"type": "string", "pattern": "^/"},
         "upstream_path": {"type": "string", "pattern": "^/(?!/)"},
         "models": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "converter": {"type": "string"},
+        "converter": {
+          "$comment": "2026-12-27 变更前仅支持宿主转换器。变更后增加 plugin 和宿主转换器加 +plugin。宿主加载时核对路径、透传和函数导出。",
+          "type": "string",
+          "description": "plugin 只转换响应。有效的宿主协议转换器加 +plugin 时，脚本输出该宿主转换器的目标协议。",
+          "not": {"enum": ["+plugin", "none+plugin", "plugin+plugin"]}
+        },
         "auth": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
           "type": {"enum": ["none", "header", "query"]}, "name": {"type": "string"}, "value": {"type": "string"}
         }},
         "default_enabled": {"type": "boolean", "default": true},
         "pass_through_body_enabled": {"type": "boolean"}
-      }
+      },
+      "if": {"required": ["pass_through_body_enabled"], "properties": {"pass_through_body_enabled": {"const": true}}},
+      "then": {"properties": {"converter": {"enum": ["", "none"]}}}
     },
     "usageField": {
       "type": "object",

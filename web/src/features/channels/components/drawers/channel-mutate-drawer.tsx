@@ -167,6 +167,7 @@ import { useChannelMutateForm } from '../../hooks/use-channel-mutate-form'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
   CHANNEL_TYPE_ADVANCED_CUSTOM,
+  buildProviderSettings,
   channelFormSchema,
   routingFormSchema,
   channelsQueryKeys,
@@ -1508,17 +1509,16 @@ export function ChannelMutateDrawer({
     if (editingAdvancedCustom && channelId === null) {
       throw new Error(t('No channel selected'))
     }
+    let providerSettings: ReturnType<typeof buildProviderSettings>
+    try {
+      providerSettings = buildProviderSettings(form.getValues())
+    } catch {
+      throw new Error(t(ERROR_MESSAGES.INVALID_JSON))
+    }
     const response = await fetchModels({
       type,
       key: isEditing ? undefined : form.getValues('key'),
-      task_plugin_key:
-        type === CHANNEL_TYPE_TASK_PLUGIN
-          ? form.getValues('task_plugin_key')
-          : undefined,
-      plugin_routes:
-        type === CHANNEL_TYPE_TASK_PLUGIN
-          ? form.getValues('plugin_routes')
-          : undefined,
+      ...providerSettings,
       channel_id: editingAdvancedCustom ? channelId || undefined : undefined,
       base_url: form.getValues('base_url') || '',
       advanced_custom: form.getValues('advanced_custom'),

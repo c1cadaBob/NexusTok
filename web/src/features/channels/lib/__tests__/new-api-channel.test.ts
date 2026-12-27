@@ -28,6 +28,7 @@ import type { Channel } from '../../types'
 import { CHANNEL_TYPE_ADVANCED_CUSTOM } from '../advanced-custom'
 import {
   CHANNEL_FORM_DEFAULT_VALUES,
+  buildProviderSettings,
   channelFormSchema,
   routingFormSchema,
   transformChannelToFormDefaults,
@@ -379,4 +380,28 @@ test('提供商路由与实例顺序可回显，切换普通渠道不携带提�
   expect(
     channelFormSchema.safeParse({ ...values, plugin_config: '[]' }).success
   ).toBe(false)
+})
+
+test('模型预览与保存使用同一份提供商配置，普通渠道不提交隐藏配置', () => {
+  const values = channelFormSchema.parse({
+    ...newAPIForm('https://upstream.example'),
+    type: 61,
+    task_plugin_key: 'preview-models',
+    plugin_routes: { '/v1/models': true },
+    plugin_config: '{"region":"zone","flag":false}',
+  })
+  const settings = buildProviderSettings(values)
+  expect(settings).toEqual({
+    task_plugin_key: 'preview-models',
+    plugin_routes: { '/v1/models': true },
+    plugin_config: { region: 'zone', flag: false },
+  })
+  const created = transformFormDataToCreatePayload(values)
+  expect(JSON.parse(created.channel.setting ?? '{}')).toMatchObject(settings)
+  expect(
+    buildProviderSettings({ ...values, type: CHANNEL_TYPE_NEW_API })
+  ).toEqual({})
+  expect(() =>
+    buildProviderSettings({ ...values, plugin_config: '[]' })
+  ).toThrow()
 })

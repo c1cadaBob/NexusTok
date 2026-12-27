@@ -1,7 +1,7 @@
 # NexusTok 功能原理与实现偏差文档
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-26
+> 事实基线日期：2026-12-27
 > 主要代码来源：`main.go`、`router/`、`middleware/`、`controller/`、`service/`、`model/`、`relay/`、`pkg/`、`constant/`
 > 关联详细文档：[`docs/authentication.md`](../authentication.md)、[`docs/rate-limiting.md`](../rate-limiting.md)、[`docs/key-routing-strategy.md`](../key-routing-strategy.md)、[`docs/upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md)、[`docs/plugin-api/`](../plugin-api/)
 
@@ -56,7 +56,7 @@
 - `model/`：GORM 模型、数据库访问、缓存索引、迁移和锁。
 - `relay/`：Relay 运行时、Adaptor、协议转换、上游请求和 Usage。
 - `relaykit/`：独立的协议 DTO、转换器和公共 Relay 类型。
-- `pkg/jsplugin/`、`plugins/tasks/`：插件运行时、注册表、路由声明和三类内置插件。请求处理见 `relay/requestplugin/`，补丁校验见 `pkg/requestpatch/`。
+- `pkg/jsplugin/`、`plugins/tasks/`：插件运行时、注册表、路由声明和三类内置插件。请求处理见 `relay/requestplugin/`，补丁校验见 `pkg/requestpatch/`，提供商响应见 `relay/channel/advancedcustom/`。
 - `constant/`、`common/`、`setting/`、`types/`：类型、配置、倍率、公共安全和账务约束。
 - `web/`、`electron/`：管理面板和桌面封装；它们调用 Go 网关，不拥有后端鉴权、计费或数据库权威。
 - `controller/system_update.go`、`service/system_update*.go`：Root 维护接口、GitHub Release
@@ -314,3 +314,9 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 **变更前** 插件文档主要说明脚本能力、渠道绑定和手动激活。
 
 **变更后** 从[市场操作、批量条件和回退](./tasks-and-plugins.md#2026-12-27-插件市场与版本管理)进入，按需查看[索引与接口](../plugin-api/v1.md#2026-12-27-插件市场与版本管理)、[事务与节点刷新](./data-cache-and-background-jobs.md#2026-12-27-插件市场与版本管理)、[上游差异](./implementation-deviations.md#2026-12-27-插件市场与版本管理)和[第十二阶段验证](../new-api-updates-2026-11-08.md#第十二阶段验证记录)。
+
+## 2026-12-27 插件响应与流式转换
+
+**变更前** 提供商插件文档仅覆盖请求准备、路由、市场与版本操作。
+
+**变更后** 参阅[启用与回退](./tasks-and-plugins.md#2026-12-27-插件响应与流式转换)、[函数签名与示例](../plugin-api/v1.md#2026-12-27-插件响应与流式转换)、[事件流处理顺序](./relay-routing-and-conversion.md#2026-12-27-插件响应与流式转换)、[部分结算](./billing-and-quota.md#2026-12-27-插件响应与流式转换)、[模型获取](../key-routing-strategy.md#2026-12-27-插件响应与流式转换)及[第十三阶段验证](../new-api-updates-2026-11-08.md#第十三阶段验证记录)。

@@ -25,6 +25,39 @@ func (r ProviderRoute) Key() string {
 	return r.IncomingPath + "|" + strings.Join(r.Models, ",")
 }
 
+// 声明保留脚本标识，传给高级自定义适配器的副本只含宿主转换器。
+func (r ProviderRoute) hostRoute() dto.AdvancedCustomRoute {
+	route := r.AdvancedCustomRoute
+	if route.Converter == "plugin" {
+		route.Converter = "none"
+	} else {
+		route.Converter = strings.TrimSuffix(route.Converter, "+plugin")
+	}
+	return route
+}
+
+func (r ProviderRoute) ConvertsResponse() bool {
+	return r.Converter == "plugin" || strings.HasSuffix(r.Converter, "+plugin")
+}
+
+// 与已选路由精确对应，避免同一入口下不同模型或已关闭路由的能力串用。
+func (m Meta) DeclaredRoute(route dto.AdvancedCustomRoute) ProviderRoute {
+	for _, r := range m.Relay {
+		if r.IncomingPath == route.IncomingPath && slices.Equal(r.Models, route.Models) {
+			return r
+		}
+	}
+	return ProviderRoute{}
+}
+
+func (r ProviderRoute) SupportsStream() bool {
+	switch r.IncomingPath {
+	case "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/responses":
+		return true
+	}
+	return strings.HasPrefix(r.IncomingPath, "/v1beta/models/") && (strings.HasSuffix(r.IncomingPath, ":generateContent") || strings.HasSuffix(r.IncomingPath, ":streamGenerateContent"))
+}
+
 func (m Meta) ProviderConfig(overrides map[string]bool) *dto.AdvancedCustomConfig {
 	if len(m.Relay) == 0 {
 		return nil
@@ -36,7 +69,7 @@ func (m Meta) ProviderConfig(overrides map[string]bool) *dto.AdvancedCustomConfi
 			enabled = r.DefaultEnabled == nil || *r.DefaultEnabled
 		}
 		if enabled {
-			config.Routes = append(config.Routes, r.AdvancedCustomRoute)
+			config.Routes = append(config.Routes, r.hostRoute())
 		}
 	}
 	return config
@@ -93,6 +126,18 @@ func validateProviderRoutes(routes []ProviderRoute) error {
 			return fmt.Errorf("relay[%d] 的路由标识无效或重复", i)
 		}
 		keys[r.Key()] = true
+		if r.ConvertsResponse() {
+			if host, ok := strings.CutSuffix(r.Converter, "+plugin"); ok && (strings.TrimSpace(host) != host || host == "" || host == "none") {
+				return fmt.Errorf("relay[%d] 需要有效的宿主转换器", i)
+			}
+			switch r.IncomingPath {
+			case dto.AdvancedCustomModelListPath, "/v1/embeddings", "/v1/rerank", "/v1/responses/compact":
+			default:
+				if !r.SupportsStream() {
+					return fmt.Errorf("relay[%d] 入口不支持插件响应转换", i)
+				}
+			}
+		}
 		if r.PassThrough {
 			if r.Converter != "" && r.Converter != "none" {
 				return fmt.Errorf("relay[%d] 透传不能同时启用协议转换", i)
@@ -106,7 +151,7 @@ func validateProviderRoutes(routes []ProviderRoute) error {
 				}
 			}
 		}
-		config.Routes = append(config.Routes, r.AdvancedCustomRoute)
+		config.Routes = append(config.Routes, r.hostRoute())
 	}
 	return config.Validate()
 }

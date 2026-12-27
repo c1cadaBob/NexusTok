@@ -1,7 +1,7 @@
 # 系统总览与请求生命周期
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-26
+> 事实基线日期：2026-12-27
 > 主要代码来源：`main.go`、`router/main.go`、`router/`、`middleware/`、`controller/`、`service/`、`model/main.go`、`common/`
 > 关联详细文档：[`README.md`](./README.md)、[`authentication-and-authorization.md`](./authentication-and-authorization.md)、[`data-cache-and-background-jobs.md`](./data-cache-and-background-jobs.md)
 
@@ -416,3 +416,9 @@ DSN、密码、Token、Cookie、API Key、Authorization 和上游 URL。定向�
 **变更前** 市场逐项上传插件，后续版本还需另行激活。
 
 **变更后** 超级管理员选择来源后，浏览器读取索引、比较版本和复核更新。单项安装与批量更新共用 `web/src/features/task-plugins/lib/marketplace-install.ts`，经 `controller/task_plugin.go` 逐项校验并写入主库。更新由页面发起，没有定时安装、后台批次或额外外部服务。节点按原插件主题重载，详见[插件管理](./tasks-and-plugins.md#2026-12-27-插件市场与版本管理)。
+
+## 2026-12-27 插件响应与流式转换
+
+**变更前** 普通提供商的脚本只在请求发送前运行，收到上游数据后直接进入宿主响应处理。
+
+**变更后** 类型 61 可按选中路由在宿主解析前调用响应函数。普通响应转换一次，流式响应按事件处理，同一尝试沿用选定版本。宿主掌握网络、输出和结算。模型预览也可使用该插件的普通转换。见[转发过程](./relay-routing-and-conversion.md#2026-12-27-插件响应与流式转换)和[模型获取](../key-routing-strategy.md#2026-12-27-插件响应与流式转换)。

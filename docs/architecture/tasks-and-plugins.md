@@ -1,8 +1,8 @@
 # 异步任务与 Sobek 插件原理
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-26
-> 主要代码来源：`pkg/jsplugin/engine.go`、`pkg/jsplugin/registry.go`、`pkg/jsplugin/routing.go`、`controller/task_plugin.go`、`controller/plugin_protocol.go`、`service/task_polling.go`、`service/task_plugin_audit.go`、`service/system_task.go`、`service/system_update.go`、`service/system_update_docker.go`、`model/task.go`、`model/system_task.go`、`model/task_plugin.go`、`relay/plugin_protocol.go`、`router/task-router.go`、`router/task-plugin-protocol-router.go`
+> 事实基线日期：2026-12-27
+> 主要代码来源：`relay/channel/advancedcustom/`、`pkg/jsplugin/engine.go`、`pkg/jsplugin/registry.go`、`pkg/jsplugin/routing.go`、`controller/task_plugin.go`、`controller/plugin_protocol.go`、`service/task_polling.go`、`service/task_plugin_audit.go`、`service/system_task.go`、`service/system_update.go`、`service/system_update_docker.go`、`model/task.go`、`model/system_task.go`、`model/task_plugin.go`、`relay/plugin_protocol.go`、`router/task-router.go`、`router/task-plugin-protocol-router.go`
 > 关联详细文档：[`../plugin-api/README.md`](../plugin-api/README.md)、[`../plugin-api/v1.md`](../plugin-api/v1.md)、[`../plugin-api/v1.schema.json`](../plugin-api/v1.schema.json)、[`../plugin-api/v1.d.ts`](../plugin-api/v1.d.ts)、[`billing-and-quota.md`](./billing-and-quota.md)
 
 ## 1. 功能目标和边界
@@ -245,9 +245,9 @@ Capability URL 不是上游 URL。读取时 Host 仍要加载任务、用户和�
 ### 管理与启用
 
 1. 超级管理员打开「插件管理」(`/task-plugins`)。原 `TaskPluginEnabled` 是三类插件共用的总开关。内置与自定义插件仍按原启停和版本覆盖策略生效，插件源码使用现有 `/api/plugin/task` 系列接口。只上传源码不会给普通渠道增加请求实例。
-2. 提供商可直接选择内置 `openai-provider`。在渠道抽屉选择类型 61，选择插件、填写上游地址、密钥、分组和模型，按需调整路由开关和 JSON 配置，再保存。内置示例仅声明 Chat、Responses、Embeddings 及模型列表，不指定真实上游。未覆盖的开关跟随插件默认值，重置清除本渠道的覆盖。新建渠道的预览与已保存渠道的获取规则见[密钥策略](../key-routing-strategy.md#2026-12-27-提供商插件和请求处理插件)。
+2. 提供商可直接选择内置 `openai-provider`。在渠道抽屉选择类型 61，选择插件、填写上游地址、密钥、分组和模型，按需调整路由开关和 JSON 配置，再保存。内置示例仅声明 Chat、Responses、Embeddings 及模型列表，不指定真实上游。未覆盖的开关跟随插件默认值，重置清除本渠道的覆盖。新建渠道的预览与已保存渠道的获取规则见[密钥策略](../key-routing-strategy.md#2026-12-27-插件响应与流式转换)。
 3. 在「请求处理插件」选择内置 `request-effort`，添加实例，指定支持推理参数的模型、分组或渠道，启用并保存。配置示例为 `{"effort":"low"}`，可选 `low`、`medium`、`high`，缺省 `medium`。已有显式推理意图时保留。新实例默认关闭，未选全局、分组或批准范围的实例还需在渠道抽屉按顺序选中并保存。
-4. 普通转发会执行这些实例。管理端渠道测试只验证提供商路径、凭据和非透传准备函数，不模拟客户的实例范围。要核实策略，需以目标分组、入口和模型验证普通请求。先停用实例再移除渠道绑定，最后删除实例。旧绑定不再命中已删除的实例，管理页新建时生成独立随机标识。
+4. 普通转发会执行这些实例。管理端渠道测试验证提供商路径、凭据、非透传准备函数和已声明的响应转换，不模拟客户的实例范围。要核实策略，需以目标分组、入口和模型验证普通请求。先停用实例再移除渠道绑定，最后删除实例。旧绑定不再命中已删除的实例，管理页新建时生成独立随机标识。
 
 ### 匹配与优先顺序
 
@@ -255,7 +255,7 @@ Capability URL 不是上游 URL。读取时 Host 仍要加载任务、用户和�
 - 管理员手动指定时，`models` 为空表示不限模型，支持精确名和 `re:` 表达式。复用高级自定义模型规则，检查请求原名及去除宿主修饰符的基础名。全局、分组或渠道命中仍须符合实例模型条件。
 - 跟随插件时，管理员确认声明的 `scope.models` 和 `scope.channelTypes`，实例保存 `plugin_scope.models` 和 `plugin_scope.channel_types`。模型和渠道类型同时有限制时要求同时命中，每一维内任一规则即可。当前声明与已确认范围取交集。扩大范围须重新确认，移除声明后该实例不执行。跟随范围不能叠加手动范围或直接绑定渠道。
 - `GET /api/plugin/request/instances` 读取，`PUT` 以 `{"instances":[...]}` 整体保存。每项含 `id`、`name`、`plugin`、`enabled`、`global`、`groups`、`models`、`config` 和可选 `plugin_scope`。最多 128 项，数组不超过 1 MiB。无效配置拒绝保存。权限详见[管理接口](./authentication-and-authorization.md#2026-12-27-提供商插件和请求处理插件)。
-- 普通转发每次调用单独初始化 Sobek 并关闭脚本日志。配置和正文以独立副本传入。插件仍可读取业务文本，应只启用可信代码。提供商只使用宿主已有转换、静态认证模板及响应解析，未开放动态凭据、响应脚本或附件读取。市场升级见下节。
+- 普通转发每次调用单独初始化 Sobek 并关闭脚本日志。配置和正文以独立副本传入。插件仍可读取业务文本，应只启用可信代码。提供商使用静态认证模板及宿主协议解析，按路由选用[响应函数](#2026-12-27-插件响应与流式转换)，未开放动态凭据或附件读取。市场升级见下节。
 
 ## 2026-12-27 插件市场与版本管理
 
@@ -281,3 +281,14 @@ Capability URL 不是上游 URL。读取时 Host 仍要加载任务、用户和�
 在插件详情的「版本历史」查看自定义版本的保存时间、备注和状态，可复制完整摘要、比较源码。激活或回退须再次确认，启用目标版本并保留其他版本。历史列表只能删除非当前版本，永久删除前须确认。操作时若目标摘要变化，或拟删除的历史版本已成为当前版本，服务端拒绝操作。
 
 主列表可删除当前自定义版本。对没有内置版本且仍有关联渠道或在途任务的插件，沿用使用检查与强制删除确认。删除后按 `created_at DESC, id DESC` 选中剩余记录中最近保存的一版，保留该版启用状态。没有剩余记录时仅可回退到已启用的内置版本。内置版本可禁用、不可删除，按标识禁用插件也会禁用内置回退。升级前应确认新版本能解析在途任务，后台轮询可能使用更新后的版本。
+
+## 2026-12-27 插件响应与流式转换
+
+**变更前** 提供商可准备业务请求，只有宿主能处理上游响应。新建渠道获取模型时不传入插件专属配置。
+
+**变更后** 提供商可按路由转换普通 JSON、逐条转换流式事件，或为非流式客户端聚合上游事件。示例及沙箱参数见[插件协议](../plugin-api/v1.md#2026-12-27-插件响应与流式转换)。
+
+1. 超级管理员审核新版本的 `meta.relay`、`convertResponse` 和适用的 `convertStreamEvent`。加载器校验函数与声明的路径，即使路由默认关闭也需满足要求。保留静态凭据模板和 `prepareRequest`。内置 `openai-provider` 保持原样。
+2. 在插件详情沙箱中分别传入普通、事件和结束参数。沙箱每次只运行一个函数，不自动串联状态。核对错误和用量后，在类型 61 渠道选择该提供商，按需启用目标路由。已有渠道的覆盖开关继续按路径与模型规则起效。
+3. 新建预览与保存复用 `buildProviderSettings`。配置、默认值和路由开关在模型列表转换中可生效。通过渠道测试核对普通与流式响应，再用受控的普通请求确认完整的请求实例及结算。详见[模型与测试入口](../key-routing-strategy.md#2026-12-27-插件响应与流式转换)。
+4. 如需恢复旧响应处理，可回退到不含脚本转换的兼容版本。关闭路由会使该路由退出匹配，可能命中下一条规则。它不会让同一路由绕开脚本继续转发。运行中的流持有选定的插件对象，后续事件继续使用同一版本。

@@ -1,7 +1,7 @@
 # 鉴权、会话与授权原理
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-26
+> 事实基线日期：2026-12-27
 > 主要代码来源：`middleware/auth.go`、`middleware/token_auth.go`、`service/auth_session.go`、`model/user_session.go`、`service/authz/`、`controller/`、`oauth/`
 > 关联详细文档：[`../authentication.md`](../authentication.md)、[`../rate-limiting.md`](../rate-limiting.md)、[`system-overview.md`](./system-overview.md)
 
@@ -588,10 +588,16 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 
 **变更后** `router/api-router.go` 对 `GET /api/plugin/request/instances` 和 `GET /api/task_plugin_options` 依次执行 `AdminAuth`、`RequirePermission(TaskPluginBind)`。超级管理员可读完整实例。其他获授权管理员只见可绑定实例的 `id`、`name`、`enabled`。渠道插件列表排除纯请求处理器。实例整体写入 `PUT /api/plugin/request/instances` 使用 `RootAuth`。通用选项接口隐藏该键并拒绝写入。管理审计 `request_plugin.update` 只附加实例数。
 
-渠道增改与复制继续执行各自渠道权限，绑定提供商或请求实例另校验 `task_plugin.bind`。已绑定普通渠道提交设置变更时同样校验。路由受限视图不返回实例配置、绑定列表、提供商配置或开关。普通插件调用不传入网关认证头及所选密钥，按字段遮罩敏感数据。不得在插件配置中存放凭据。
+渠道增改与复制继续执行各自渠道权限，绑定提供商或请求实例另校验 `task_plugin.bind`。已绑定普通渠道提交设置变更时同样校验。路由受限视图不返回实例配置、绑定列表、提供商配置或开关。普通插件调用不传入网关认证头及所选密钥，请求视图按字段遮罩敏感数据。不得在插件配置中存放凭据。
 
 ## 2026-12-27 插件市场与版本管理
 
 **变更前** 市场沿用超级管理员手动上传接口，提交时没有单独核对来源、索引标识与当前版本。
 
 **变更后** `router/api-router.go` 继续在 `/api/plugin/task` 组统一执行 `RootAuth()`，来源配置、源码、版本历史、激活、删除及单项市场写入均受其保护。批量逐项执行同一检查。仅有 `TaskPluginBind` 权限不能安装或更新。第三方来源受标识限制，服务端核验已配置地址及脚本身份，浏览器对外下载不携带凭据。索引的作者信息与 SHA-256 均不能证明发布者身份。手动上传保留，详见[管理请求](../plugin-api/v1.md#安装和版本接口)。
+
+## 2026-12-27 插件响应与流式转换
+
+**变更前** 普通提供商只能在发送前查看经过遮罩的请求视图，模型预览未携带渠道插件配置。
+
+**变更后** 权限及认证流程不变。类型 61 新建预览在原权限及 `task_plugin.bind` 校验下接受 `plugin_config`，不允许借已有渠道 ID 取用凭据。宿主继续负责上游认证。响应函数能读取上游返回的完整业务正文、选定响应头及渠道业务配置。不得将凭据写入插件配置，启用前须核查上游返回内容和脚本。详见[响应函数的输入范围](../plugin-api/v1.md#2026-12-27-插件响应与流式转换)。

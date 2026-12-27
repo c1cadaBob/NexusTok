@@ -299,7 +299,7 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 		return nil, errors.New("请求插件配置必须有处理入口")
 	}
 	if len(meta.Relay) > 0 || len(meta.RequestHooks) > 0 {
-		for _, name := range []string{"convertRequest", "convertResponse", "convertStream", "convertStreamEvent", "signRequest", "authenticate", "login", "refresh", "revoke", "exchangeKey", "credentialRejected", "reply", "report"} {
+		for _, name := range []string{"convertRequest", "convertStream", "signRequest", "authenticate", "login", "refresh", "revoke", "exchangeKey", "credentialRejected", "reply", "report"} {
 			exists, err := engine.HasExport(context.Background(), name)
 			if err != nil {
 				return nil, err
@@ -318,6 +318,26 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 	engine.key = meta.Key
 	engine.version = meta.Version
 	requiredHooks := slices.Clone(meta.RequestHooks)
+	convert, stream := false, false
+	for _, route := range meta.Relay {
+		if route.ConvertsResponse() {
+			convert = true
+			stream = stream || route.SupportsStream()
+		}
+	}
+	for _, hook := range []string{"convertResponse", "convertStreamEvent"} {
+		if (hook == "convertResponse" && convert) || (hook == "convertStreamEvent" && stream) {
+			requiredHooks = append(requiredHooks, hook)
+			continue
+		}
+		exported, err := engine.HasExport(context.Background(), hook)
+		if err != nil {
+			return nil, err
+		}
+		if exported {
+			return nil, fmt.Errorf("%s 必须声明相应的插件转换路由", hook)
+		}
+	}
 	if meta.PrepareRequest {
 		requiredHooks = append(requiredHooks, "prepareRequest")
 	}

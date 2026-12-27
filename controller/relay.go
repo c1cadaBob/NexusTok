@@ -279,6 +279,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 
 		if requestplugin.IsLocal(newAPIError) {
+			// 响应插件可能在已交付部分内容后失败，此时保留原部分结算，禁止重试。
+			settleInterruptedStream(c, relayInfo)
 			return
 		}
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)

@@ -1255,3 +1255,77 @@ func TestProviderPluginModelDiscovery(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"live"}, models)
 }
+
+func TestProviderPluginModelConversion(t *testing.T) {
+	p, err := jsplugin.DefaultRegistry.Register(`export const meta={apiVersion:1,key:"vendor-models",version:"1.0.0",name:"列表转换",author:{name:"测试"},models:["fallback"],relay:[{incoming_path:"/v1/models",upstream_path:"/list",converter:"plugin"}]};
+	export function convertResponse(ctx,resp) {
+		if(ctx.path!=="/v1/models" || ctx.state!==null || ctx.apiKey || resp.headers["Set-Cookie"]) throw Error("上下文错误")
+		return {body:{data:JSON.parse(resp.body).names.map(id=>({id}))}}
+	}`, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(p.Meta.Key)) })
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   []string
+	}{
+		{200, `{"names":["vendor-a","vendor-a","vendor-b"]}`, []string{"vendor-a", "vendor-b"}},
+		{200, `{"names":[]}`, nil},
+		{403, `{"names":["invalid"]}`, nil},
+		{200, `{"message":"private"}`, nil},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			assert.Equal(t, "/list", r.URL.Path)
+			assert.Equal(t, "Bearer test-only", r.Header.Get("Authorization"))
+			w.Header().Set("Set-Cookie", "private")
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		ch := &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &server.URL, Key: "test-only"}
+		ch.SetSetting(dto.ChannelSettings{TaskPluginKey: p.Meta.Key})
+		models, err := fetchChannelUpstreamModelIDs(ch)
+		server.Close()
+		if tc.want == nil {
+			require.Error(t, err)
+			assert.NotContains(t, err.Error(), "private")
+		} else {
+			require.NoError(t, err)
+		}
+		assert.Equal(t, tc.want, models)
+	}
+}
+
+func TestProviderPluginModelPreview(t *testing.T) {
+	plugin, err := jsplugin.DefaultRegistry.Register(`export const meta={apiVersion:1,key:"preview-models",version:"1.0.0",name:"列表预览",author:{name:"测试"},
+		channelConfig:{type:"object",properties:{region:{title:"区域",type:"string"}},required:["region"]},
+		relay:[{incoming_path:"/v1/models",upstream_path:"/list",converter:"plugin"}]};
+		export function convertResponse(ctx,resp) {
+			return {body:{data:[{id:ctx.config.region+"-"+JSON.parse(resp.body).name}]}}
+		}`, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"name":"model"}`))
+	}))
+	defer server.Close()
+	body, err := common.Marshal(gin.H{
+		"type": constant.ChannelTypeTaskPlugin, "task_plugin_key": plugin.Meta.Key, "base_url": server.URL,
+		"key": "test-only", "plugin_config": gin.H{"region": "zone"},
+	})
+	require.NoError(t, err)
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", bytes.NewReader(body))
+	ctx.Request.Header.Set("Content-Type", "application/json")
+	ctx.Set("role", common.RoleRootUser)
+	ctx.Set("id", 1)
+	FetchModels(ctx)
+	var response struct {
+		Success bool     `json:"success"`
+		Message string   `json:"message"`
+		Data    []string `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	require.True(t, response.Success, response.Message)
+	assert.Equal(t, []string{"zone-model"}, response.Data)
+}
