@@ -1,228 +1,143 @@
 name: Release (Linux, macOS, Windows)
-permissions:
-  contents: write
 
 on:
   workflow_dispatch:
     inputs:
       name:
-        description: 'reason'
+        description: '触发原因'
         required: false
   push:
     tags:
       - '*'
       - '!*-alpha*'
 
+permissions:
+  contents: read
+
 jobs:
-  linux:
-    name: Linux Release
+  binary:
+    name: 构建 ${{ matrix.os }} / ${{ matrix.arch }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, arch: amd64 }
+          - { os: linux, arch: arm64 }
+          - { os: darwin, arch: amd64 }
+          - { os: windows, arch: amd64 }
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           fetch-depth: 0
-      - name: Determine Version
+          persist-credentials: false
+      - name: 确定版本
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            VERSION=${GITHUB_REF#refs/tags/}
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            echo "VERSION=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
           else
-            VERSION=$(git describe --tags --match 'v[0-9]*')
+            version=$(git describe --tags --match 'v[0-9]*')
+            echo "VERSION=$version" >> "$GITHUB_ENV"
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.0'
-      - name: Build Frontend
+      - name: 构建前端
+        working-directory: web
         env:
-          CI: ""
+          CI: ''
+          NODE_OPTIONS: '--max-old-space-size=4096'
         run: |
-          cd web
           bun install --frozen-lockfile
-          DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$VERSION bun run build
-          cd ..
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+          DISABLE_ESLINT_PLUGIN=true VITE_REACT_APP_VERSION="$VERSION" bun run build
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: '1.26.6'
-      - name: Build Backend (amd64)
-        run: |
-          go mod download
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X 'github.com/c1cadaBob/NexusTok/common.Version=$VERSION' -extldflags '-static'" -o nexustok-linux-amd64-$VERSION
-      - name: Build Backend (arm64)
+          go-version-file: go.mod
+      - name: 安装 Linux ARM64 交叉编译器
+        if: matrix.arch == 'arm64'
         run: |
           sudo apt-get update
-          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y gcc-aarch64-linux-gnu
-          CC=aarch64-linux-gnu-gcc CGO_ENABLED=1 GOOS=linux GOARCH=arm64 go build -ldflags "-s -w -X 'github.com/c1cadaBob/NexusTok/common.Version=$VERSION' -extldflags '-static'" -o nexustok-linux-arm64-$VERSION
-      - name: Generate checksums
-        run: sha256sum "nexustok-linux-amd64-$VERSION" "nexustok-linux-arm64-$VERSION" > "checksums-linux-$VERSION.txt"
-      - name: Resolve release notes
-        id: release_notes
-        run: |
-          RELEASE_NOTES=".github/release-notes/$VERSION.md"
-          if [ ! -f "$RELEASE_NOTES" ]; then
-            RELEASE_NOTES="$RUNNER_TEMP/release-notes-$VERSION.md"
-            {
-              echo "# NexusTok $VERSION"
-              echo
-              echo "本版本由自动发布流程生成。"
-              echo
-              echo "## 完整变更"
-              echo
-              echo "https://github.com/c1cadaBob/NexusTok/releases/tag/$VERSION"
-            } > "$RELEASE_NOTES"
-          fi
-          echo "path=$RELEASE_NOTES" >> "$GITHUB_OUTPUT"
-
-      - name: Release
-        uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          name: ${{ env.VERSION }}
-          body_path: ${{ steps.release_notes.outputs.path }}
-          make_latest: true
-          files: |
-            nexustok-linux-*
-            checksums-linux-*.txt
+          sudo apt-get install -y gcc-aarch64-linux-gnu
+      - name: 构建后端
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-  macos:
-    name: macOS Release
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        with:
-          fetch-depth: 0
-      - name: Determine Version
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            VERSION=${GITHUB_REF#refs/tags/}
-          else
-            VERSION=$(git describe --tags --match 'v[0-9]*')
-          fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: '1.4.0'
-      - name: Build Frontend
-        env:
-          CI: ""
-          NODE_OPTIONS: "--max-old-space-size=4096"
-        run: |
-          cd web
-          bun install --frozen-lockfile
-          DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$VERSION bun run build
-          cd ..
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version: '1.26.6'
-      - name: Build Backend
+          GOOS: ${{ matrix.os }}
+          GOARCH: ${{ matrix.arch }}
+          CGO_ENABLED: '0'
         run: |
           go mod download
-          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -ldflags "-X 'github.com/c1cadaBob/NexusTok/common.Version=$VERSION'" -o nexustok-darwin-amd64-$VERSION
-      - name: Generate checksums
-        run: shasum -a 256 "nexustok-darwin-amd64-$VERSION" > "checksums-darwin-$VERSION.txt"
-      - name: Resolve release notes
-        id: release_notes
-        run: |
-          RELEASE_NOTES=".github/release-notes/$VERSION.md"
-          if [ ! -f "$RELEASE_NOTES" ]; then
-            RELEASE_NOTES="$RUNNER_TEMP/release-notes-$VERSION.md"
-            {
-              echo "# NexusTok $VERSION"
-              echo
-              echo "本版本由自动发布流程生成。"
-              echo
-              echo "## 完整变更"
-              echo
-              echo "https://github.com/c1cadaBob/NexusTok/releases/tag/$VERSION"
-            } > "$RELEASE_NOTES"
+          binary="nexustok-$GOOS-$GOARCH-$VERSION"
+          if [[ "$GOOS" == windows ]]; then binary+=".exe"; fi
+          if [[ "$GOARCH" == arm64 ]]; then
+            export CC=aarch64-linux-gnu-gcc CGO_ENABLED=1
           fi
-          echo "path=$RELEASE_NOTES" >> "$GITHUB_OUTPUT"
-
-      - name: Release
-        uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/')
+          flags="-s -w -X 'github.com/c1cadaBob/NexusTok/common.Version=$VERSION'"
+          if [[ "$GOOS" == linux ]]; then flags+=" -extldflags '-static'"; fi
+          go build -ldflags "$flags" -o "dist/$binary"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ env.VERSION }}
-          body_path: ${{ steps.release_notes.outputs.path }}
-          make_latest: true
-          files: |
-            nexustok-darwin-*
-            checksums-darwin-*.txt
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: binary-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/nexustok-*
+          if-no-files-found: error
 
-  windows:
-    name: Windows Release
-    runs-on: windows-latest
-    defaults:
-      run:
-        shell: bash
+  desktop:
+    if: github.ref_type == 'tag' && !contains(github.ref_name, '-')
+    uses: ./.github/workflows/electron-build.yml
+
+  publish:
+    name: 校验附件并统一发布
+    needs: [binary, desktop]
+    if: >-
+      !cancelled() && github.ref_type == 'tag' && needs.binary.result == 'success' &&
+      (needs.desktop.result == 'success' || contains(github.ref_name, '-'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
-          fetch-depth: 0
-      - name: Determine Version
+          persist-credentials: false
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: assets
+          merge-multiple: true
+      - name: 检查各平台文件并生成 SHA-256 校验文件
+        working-directory: assets
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            VERSION=${GITHUB_REF#refs/tags/}
+          set -euo pipefail
+          version="$GITHUB_REF_NAME"
+          file "nexustok-linux-amd64-$version" | grep -E 'ELF 64-bit.*x86-64'
+          file "nexustok-linux-arm64-$version" | grep -F 'ARM aarch64'
+          file "nexustok-darwin-amd64-$version" | grep -F 'Mach-O 64-bit x86_64'
+          file "nexustok-windows-amd64-$version.exe" | grep -F 'PE32+'
+          if [[ "$version" != *-* ]]; then
+            desktop=(NexusTok-App*.exe)
+            test "${#desktop[@]}" -eq 2
+            for binary in "${desktop[@]}"; do
+              file "$binary" | grep -F 'PE32'
+              target=${binary// /.}
+              if [[ "$binary" != "$target" ]]; then mv "$binary" "$target"; fi
+            done
+            test -s "NexusTok-App.${version#v}.exe"
+            test -s "NexusTok-App.Setup.${version#v}.exe"
+          fi
+          sha256sum nexustok-linux-* > "checksums-linux-$version.txt"
+          sha256sum nexustok-darwin-* > "checksums-darwin-$version.txt"
+          sha256sum *.exe > "checksums-windows-$version.txt"
+          sha256sum --check checksums-*.txt
+      - name: 发布本次标签的全部附件
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$GITHUB_REF_NAME"
+          notes=".github/release-notes/$version.md"
+          if [[ ! -f "$notes" ]]; then
+            notes="$RUNNER_TEMP/release-notes.md"
+            echo "NexusTok $version" > "$notes"
+          fi
+          if [[ "$version" == *-* ]]; then
+            options=(--prerelease)
           else
-            VERSION=$(git describe --tags --match 'v[0-9]*')
+            options=(--latest)
           fi
-          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: '1.4.0'
-      - name: Build Frontend
-        env:
-          CI: ""
-        run: |
-          cd web
-          bun install --frozen-lockfile
-          DISABLE_ESLINT_PLUGIN='true' VITE_REACT_APP_VERSION=$VERSION bun run build
-          cd ..
-      - name: Set up Go
-        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
-        with:
-          go-version: '1.26.6'
-      - name: Build Backend
-        run: |
-          go mod download
-          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -X 'github.com/c1cadaBob/NexusTok/common.Version=$VERSION'" -o nexustok-windows-amd64-$VERSION.exe
-      - name: Generate checksums
-        run: sha256sum "nexustok-windows-amd64-$VERSION.exe" > "checksums-windows-$VERSION.txt"
-      - name: Resolve release notes
-        id: release_notes
-        run: |
-          RELEASE_NOTES=".github/release-notes/$VERSION.md"
-          if [ ! -f "$RELEASE_NOTES" ]; then
-            RELEASE_NOTES="$RUNNER_TEMP/release-notes-$VERSION.md"
-            {
-              echo "# NexusTok $VERSION"
-              echo
-              echo "本版本由自动发布流程生成。"
-              echo
-              echo "## 完整变更"
-              echo
-              echo "https://github.com/c1cadaBob/NexusTok/releases/tag/$VERSION"
-            } > "$RELEASE_NOTES"
-          fi
-          echo "path=$RELEASE_NOTES" >> "$GITHUB_OUTPUT"
-
-      - name: Release
-        uses: softprops/action-gh-release@718ea10b132b3b2eba29c1007bb80653f286566b # v3.0.1
-        if: startsWith(github.ref, 'refs/tags/')
-        with:
-          name: ${{ env.VERSION }}
-          body_path: ${{ steps.release_notes.outputs.path }}
-          make_latest: true
-          files: |
-            nexustok-windows-*.exe
-            checksums-windows-*.txt
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          gh release create "$version" --verify-tag --title "$version" --notes-file "$notes" "${options[@]}" assets/*

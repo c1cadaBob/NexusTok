@@ -428,3 +428,9 @@ DSN、密码、Token、Cookie、API Key、Authorization 和上游 URL。定向�
 **变更前** 默认分支仍使用旧版压缩、JOSE、OpenTelemetry 和桌面打包依赖。管理端锁文件亦保留旧版请求、富文本和测试工具依赖。
 
 **变更后** 沿用 Dependabot 的 Go 模块及校验和更新，保留已迁移的 compress 1.20.2。Electron 固定 44.9.1，按主版本指定 undici 和 semver 的修复版。Web 使用 Bun 1.4.0 更新锁文件，升级 shadcn 以移除其旧版 Zod，保留原有样式入口。直接依赖变更见[许可清单](../../THIRD-PARTY-LICENSES.md)。分支审计与 GitHub 默认分支告警分别核验，不自动忽略告警。未调整供应商、路由与数据库驱动。
+
+## 2026-12-27 多平台发布
+
+**变更前** 各平台分别上传发布附件，任一任务失败时，用户可能已经看到缺少程序或校验文件的最新版本。
+
+**变更后** 稳定标签由单个发布任务汇总 Linux AMD64/ARM64、macOS AMD64、Windows AMD64 后端以及 Windows 安装版和便携版，校验通过再创建 GitHub Release。Windows 校验文件包含三个程序。macOS 使用 Go 交叉编译，桌面端按 npm 锁文件安装。带连字符的版本不构建桌面端，只标记预发布，仍排除 alpha 标签推送。镜像发布独立运行。见[发布附件完整性](./implementation-deviations.md#2026-12-27-稳定版发布附件完整性)。
