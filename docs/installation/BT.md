@@ -123,7 +123,7 @@ docker run --name nexustok -d --restart always \
   -v /opt/nexustok/data:/data \
   -v /opt/nexustok/logs:/app/logs \
   -v /var/run/docker.sock:/var/run/docker.sock \
-  c1cadabob/nexustok:v0.2.12
+  c1cadabob/nexustok:v0.2.13
 ```
 
 `/var/run/docker.sock` 等同授予容器宿主机 Docker 管理权限，只能在可信管理员可访问的
@@ -170,6 +170,8 @@ Docker socket、节点本地日志和 `/data` 不会自动成为跨节点共享�
 和任务产物需要单独设计。
 
 ## 六、升级、回滚和备份
+
+**2026-12-27 升级到 v0.2.13** 变更前，管理员可查看全部日志的上游成本，实付未应用渠道倍率。变更后，仅 root 在全部和个人范围可查成本，新实付按渠道倍率换算。多节点请统一升级，并检查渠道的转换倍率，零倍率表示免费。详见[本版发布说明](../../.github/release-notes/v0.2.13.md)。
 
 **2026-12-27 升级提醒** 从 v0.2.11 升级前，先备份并核对旧 Stripe 在途订单。变更前没有按保留天数自动清理已结束的系统任务。变更后主节点首次调度即可清理超过 30 天的历史系统任务。如需延长，升级前先设置 `system_task_setting.retention_days`。请同时确认[发布说明](../../.github/release-notes/v0.2.12.md)中的失败请求收费和多节点升级步骤。
 
@@ -257,7 +259,7 @@ Compose 网络以及 `/opt/nexustok/data` 和 `/opt/nexustok/logs`。保留 `.en
 
 ```bash
 uname -m
-docker image inspect c1cadabob/nexustok:v0.2.12 --format '{{.Architecture}}'
+docker image inspect c1cadabob/nexustok:v0.2.13 --format '{{.Architecture}}'
 ```
 
 主机应为 `x86_64`/`amd64` 或 `aarch64`/`arm64`。老旧 CPU、32 位系统和受限的镜像仓库
