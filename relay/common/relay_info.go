@@ -81,7 +81,23 @@ type TokenCountMeta struct {
 	estimatePromptTokens int
 }
 
+// GenerationFacts 只保留当前尝试的上游事实，与客户端是否已收到正文分别判断。
+type GenerationFacts struct {
+	Usage               *dto.Usage
+	HasOutput           bool
+	Unfinished          bool
+	Rejected            bool
+	EmptyFailure        bool
+	Waived              bool
+	FailureSettled      bool
+	CacheReadCleared    bool
+	NativeInputReported bool
+	NativeCacheReported bool
+	ToolCalls           map[string]struct{}
+}
+
 type RelayInfo struct {
+	Generation        GenerationFacts
 	TokenId           int
 	TokenKey          string
 	TokenGroup        string
@@ -226,6 +242,19 @@ func (info *RelayInfo) UpdateImageCount(count int64) {
 
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	info.BillingImageCount = 0
+	info.Generation = GenerationFacts{}
+	if info.RetryIndex > 0 {
+		if info.ResponsesUsageInfo != nil {
+			for _, tool := range info.BuiltInTools {
+				if tool != nil {
+					tool.CallCount = 0
+				}
+			}
+		}
+		c.Set("claude_web_search_requests", 0)
+		c.Set("gemini_google_search_call", false)
+		common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "")
+	}
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()
@@ -473,6 +502,32 @@ func GenRelayInfoResponses(c *gin.Context, request *dto.OpenAIResponsesRequest) 
 		}
 	}
 	return info
+}
+
+func (info *RelayInfo) IsNativeGeminiEmbedding() bool {
+	switch info.Request.(type) {
+	case *dto.GeminiEmbeddingRequest, *dto.GeminiBatchEmbeddingRequest:
+		return true
+	default:
+		return false
+	}
+}
+
+// 只在生成接口应用无输出策略。向量、审核、重排、实时会话等可以合法地只计输入。
+func (info *RelayInfo) IsGenerationRequest() bool {
+	if info == nil {
+		return false
+	}
+	switch info.RelayFormat {
+	case types.RelayFormatOpenAI:
+		return info.RelayMode == relayconstant.RelayModeChatCompletions || info.RelayMode == relayconstant.RelayModeCompletions
+	case types.RelayFormatClaude, types.RelayFormatOpenAIResponses:
+		return true
+	case types.RelayFormatGemini:
+		_, chat := info.Request.(*dto.GeminiChatRequest)
+		return chat && info.RelayMode == relayconstant.RelayModeGemini
+	}
+	return false
 }
 
 func GenRelayInfoGemini(c *gin.Context, request dto.Request) *RelayInfo {

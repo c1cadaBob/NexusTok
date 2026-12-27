@@ -22,6 +22,24 @@ var reservedBillableToolNames = map[string]struct{}{
 	dto.BuildInToolImageGeneration:  {},
 }
 
+// 同一调用可能重复出现在流式增量和终帧。无标识时保留独立调用。
+func (info *RelayInfo) CountBillableToolCallOnce(itemType, name, id string) {
+	if itemType == dto.BuildInCallFunctionCall && name == "" {
+		return
+	}
+	if id != "" {
+		if info.Generation.ToolCalls == nil {
+			info.Generation.ToolCalls = make(map[string]struct{})
+		}
+		key := itemType + "\x00" + id
+		if _, seen := info.Generation.ToolCalls[key]; seen {
+			return
+		}
+		info.Generation.ToolCalls[key] = struct{}{}
+	}
+	info.CountBillableToolCall(itemType, name)
+}
+
 // CountBillableToolCall is the single entry point for per-call tool billing counts.
 // Built-in call types always count; custom function/tool_use names only count when priced.
 func (info *RelayInfo) CountBillableToolCall(itemType string, functionName string) {

@@ -1657,7 +1657,16 @@ func estimatePlatformSiteUsageCost(log model.Log) (int64, bool) {
 	if !ok || ratio < 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
 		return 0, false
 	}
-	cost, err := common.QuotaRoundStrict(float64(log.Quota) * ratio)
+	// 即时记录与后台重估共用计价基数，用户免扣不意味着上游成本为零。
+	basis := float64(log.Quota)
+	if log.Quota == 0 && other["empty_failure"] == true && other["empty_failure_waived"] == true {
+		before, ok := numericFloat(adminInfo["quota_before_waiver"])
+		if !ok || before < 0 || before > common.MaxQuota || math.Trunc(before) != before {
+			return 0, false
+		}
+		basis = before
+	}
+	cost, err := common.QuotaRoundStrict(basis * ratio)
 	if err != nil {
 		return 0, false
 	}

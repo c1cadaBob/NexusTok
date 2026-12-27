@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,11 @@ import (
 	"github.com/c1cadaBob/NexusTok/i18n"
 	"github.com/c1cadaBob/NexusTok/middleware"
 	"github.com/c1cadaBob/NexusTok/model"
+	"github.com/c1cadaBob/NexusTok/relay/channel/claude"
+	"github.com/c1cadaBob/NexusTok/relay/channel/gemini"
+	"github.com/c1cadaBob/NexusTok/relay/channel/openai"
+	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
+	relayconstant "github.com/c1cadaBob/NexusTok/relay/constant"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
@@ -363,24 +369,49 @@ func testInterruptedRelay(t *testing.T, db *gorm.DB) {
 	require.NoError(t, db.Create(&token).Error)
 	channel := model.Channel{Name: "stream", Type: constant.ChannelTypeOpenAI}
 	require.NoError(t, db.Create(&channel).Error)
-	for _, tc := range []struct {
+	const inputOnly = `{"choices":[{"delta":{"role":"assistant"}}],"usage":{"prompt_tokens":5,"total_tokens":5}}`
+	const unfinished = `{"choices":[{"message":{"role":"assistant","content":""},"finish_reason":null}],"usage":{"prompt_tokens":5,"total_tokens":5}}`
+	constant.ErrorLogEnabled = false
+	spent := 0
+	for i, tc := range []struct {
 		name, chunk            string
-		charge, logType, keyID int
+		charge                 int
+		enabled, empty, normal bool
+		json, noUsage, partial bool
 	}{
-		{"仅起始事件退预扣", `{"choices":[{"delta":{"role":"assistant"}}]}`, 0, model.LogTypeError, 18},
-		{"按已报告用量扣费", `{"choices":[{"delta":{"content":"已送达"}}],"usage":{"prompt_tokens":5,"prompt_tokens_details":{"audio_tokens":1},"completion_tokens":3,"total_tokens":8}}`, 8, model.LogTypeConsume, 19},
+		{name: "仅起始事件退预扣", chunk: `{"choices":[{"delta":{"role":"assistant"}}]}`, enabled: true, empty: true, noUsage: true},
+		{name: "按已报告用量扣费", chunk: `{"choices":[{"delta":{"content":"已送达"}}],"usage":{"prompt_tokens":5,"prompt_tokens_details":{"audio_tokens":1},"completion_tokens":3,"total_tokens":8}}`, charge: 8, enabled: true, partial: true},
+		{name: "默认收取失败输入", chunk: inputOnly, charge: 5, empty: true},
+		{name: "开启后退还失败输入", chunk: inputOnly, enabled: true, empty: true},
+		{name: "空文本占位不计输出", chunk: `{"choices":[{"delta":{"content":[{"type":"text","text":""}]}}],"usage":{"prompt_tokens":5}}`, enabled: true, empty: true},
+		{name: "正常结束仍计输入", chunk: `{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"total_tokens":5}}`, charge: 5, enabled: true, normal: true},
+		{name: "审核拦截仍计输入", chunk: `{"choices":[{"delta":{},"finish_reason":"content_filter"}],"usage":{"prompt_tokens":5,"total_tokens":5}}`, charge: 5, enabled: true, normal: true},
+		{name: "仅推理细分不免收", chunk: `{"choices":[{"delta":{"role":"assistant"}}],"usage":{"prompt_tokens":5,"completion_tokens_details":{"reasoning_tokens":1}}}`, charge: 5, enabled: true},
+		{name: "非流式未完成默认计费", chunk: unfinished, charge: 5, json: true, empty: true},
+		{name: "非流式未完成开启免扣", chunk: unfinished, enabled: true, json: true, empty: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			keyID := 18 + i
+			spent += tc.charge
 			var calls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
+				if tc.json {
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = w.Write([]byte(tc.chunk))
+					return
+				}
 				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = w.Write([]byte("data: " + tc.chunk + "\n\ndata: " + `{"error":{"type":"server_error","message":"private-upstream-detail"}}` + "\n\n"))
+				end := `{"error":{"type":"server_error","message":"private-upstream-detail"}}`
+				if tc.normal {
+					end = "[DONE]"
+				}
+				_, _ = w.Write([]byte("data: " + tc.chunk + "\n\ndata: " + end + "\n\n"))
 			}))
 			t.Cleanup(upstream.Close)
 			recorder := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(recorder)
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"stream-test","stream":true,"messages":[{"role":"user","content":"测试"}]}`))
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"stream-test","stream":`+strconv.FormatBool(!tc.json)+`,"messages":[{"role":"user","content":"测试"}]}`))
 			c.Request.Header.Set("Content-Type", "application/json")
 			defer common.CleanupBodyStorage(c)
 			common.SetContextKey(c, constant.ContextKeyUserId, user.Id)
@@ -392,30 +423,51 @@ func testInterruptedRelay(t *testing.T, db *gorm.DB) {
 			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
 			common.SetContextKey(c, constant.ContextKeyChannelId, channel.Id)
 			common.SetContextKey(c, constant.ContextKeyChannelType, channel.Type)
-			common.SetContextKey(c, constant.ContextKeyRoutingKeyId, tc.keyID)
+			common.SetContextKey(c, constant.ContextKeyRoutingKeyId, keyID)
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{NoChargeEmptyFailure: tc.enabled})
 			common.SetContextKey(c, constant.ContextKeyOriginalModel, "stream-test")
 			Relay(c, types.RelayFormatOpenAI)
 			require.EqualValues(t, 1, calls.Load(), recorder.Body.String())
-			assert.Equal(t, 1, strings.Count(recorder.Body.String(), "upstream_stream_error"))
-			assert.NotContains(t, recorder.Body.String(), "[DONE]")
+			if tc.json {
+				assert.Equal(t, http.StatusOK, recorder.Code)
+				assert.JSONEq(t, tc.chunk, recorder.Body.String())
+			} else if tc.normal {
+				assert.Contains(t, recorder.Body.String(), "[DONE]")
+			} else {
+				assert.Equal(t, 1, strings.Count(recorder.Body.String(), "upstream_stream_error"))
+				assert.NotContains(t, recorder.Body.String(), "[DONE]")
+			}
 			assert.NotContains(t, recorder.Body.String(), "private-upstream-detail")
 			var account model.User
 			var key model.Token
 			require.NoError(t, db.First(&account, user.Id).Error)
 			require.NoError(t, db.First(&key, token.Id).Error)
-			assert.Equal(t, initial-tc.charge, account.Quota)
-			assert.Equal(t, initial-tc.charge, key.RemainQuota)
-			assert.Equal(t, tc.charge, key.UsedQuota)
+			assert.Equal(t, initial-spent, account.Quota)
+			assert.Equal(t, initial-spent, key.RemainQuota)
+			assert.Equal(t, spent, key.UsedQuota)
 			var health model.RoutingKeyHealth
-			require.NoError(t, db.First(&health, tc.keyID).Error)
+			require.NoError(t, db.First(&health, keyID).Error)
 			assert.Equal(t, 1, health.SampleCount)
-			assert.Zero(t, health.SuccessCount)
+			assert.Equal(t, tc.normal, health.SuccessCount == 1)
 			var logs []model.Log
 			require.NoError(t, db.Where("user_id = ?", user.Id).Find(&logs).Error)
 			require.Len(t, logs, 1)
-			assert.Equal(t, tc.logType, logs[0].Type)
+			if tc.noUsage {
+				assert.Equal(t, model.LogTypeError, logs[0].Type)
+			} else {
+				assert.Equal(t, model.LogTypeConsume, logs[0].Type)
+			}
+			assert.Equal(t, tc.empty, strings.Contains(logs[0].Other, `"empty_failure":true`))
+			waived := tc.enabled && tc.empty && !tc.noUsage
+			assert.Equal(t, waived, strings.Contains(logs[0].Other, `"empty_failure_waived":true`))
+			if waived {
+				assert.Contains(t, logs[0].Other, `"quota_before_waiver":5`)
+			}
+			if tc.empty {
+				assert.NotContains(t, logs[0].Other, `"partial_output":true`)
+			}
 			assert.Equal(t, tc.charge, logs[0].Quota)
-			if tc.charge > 0 {
+			if tc.partial {
 				assert.Contains(t, recorder.Body.String(), "已送达")
 				assert.Contains(t, logs[0].Other, `"partial_output":true`)
 				assert.Contains(t, logs[0].Other, `"stream_interrupted":true`)
@@ -426,6 +478,131 @@ func testInterruptedRelay(t *testing.T, db *gorm.DB) {
 			}
 			require.NoError(t, db.Where("user_id = ?", user.Id).Delete(&model.Log{}).Error)
 		})
+	}
+}
+
+func TestGenerationFailureOutcomes(t *testing.T) {
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+	const (
+		failed    = `{"type":"response.failed","response":{"status":"failed","usage":{"input_tokens":5,"output_tokens":0}}}`
+		start     = `{"type":"message_start","message":{"id":"m","role":"assistant","usage":{"input_tokens":5}}}`
+		responses = types.RelayFormatOpenAIResponses
+		messages  = types.RelayFormatClaude
+		generate  = types.RelayFormatGemini
+	)
+	for _, tc := range []struct {
+		name                  string
+		format                types.RelayFormat
+		body                  string
+		stream, failed, empty bool
+	}{
+		{"后台排队", responses, `{"status":"queued","usage":{"input_tokens":5}}`, false, false, false},
+		{"未完成且无输出", responses, `{"status":"incomplete","usage":{"input_tokens":5}}`, false, false, true},
+		{"内容过滤", responses, `{"status":"incomplete","incomplete_details":{"reason":"content_filter"},"usage":{"input_tokens":5}}`, false, false, false},
+		{"失败前有隐藏推理", responses, `{"type":"response.output_item.done","item":{"type":"reasoning","encrypted_content":"opaque"}}` + "\n" + failed, true, true, false},
+		{"搜索占位后失败", responses, `{"type":"response.output_item.added","item":{"type":"web_search_call","status":"in_progress"}}` + "\n" + failed, true, true, true},
+		{"显式搜索已执行", responses, `{"type":"response.failed","response":{"status":"failed","tool_usage":{"web_search":{"num_requests":1}},"usage":{"input_tokens":5}}}`, true, true, false},
+		{"输出明细有音频", responses, `{"status":"failed","usage":{"input_tokens":5,"output_tokens_details":{"audio_tokens":2}}}`, false, true, false},
+		{"原生快照有推理明细", responses, `{"status":"failed","usage":{"input_tokens":5,"billing_usage":{"source":"oai_responses","openai_usage":{"input_tokens":5,"output_tokens_details":{"reasoning_tokens":2}}}}}`, false, true, false},
+		{"仅起始帧中断", messages, start, true, true, true},
+		{"仅思考细分后中断", messages, start + "\n" + `{"type":"message_delta","usage":{"output_tokens_details":{"thinking_tokens":1}}}`, true, true, false},
+		{"正常空消息", messages, start + "\n" + `{"type":"message_stop"}`, true, false, false},
+		{"隐藏思考后中断", messages, start + "\n" + `{"type":"content_block_start","index":0,"content_block":{"type":"redacted_thinking","data":"opaque"}}`, true, true, false},
+		{"生成无终态", generate, `{"usageMetadata":{"promptTokenCount":5,"totalTokenCount":5}}`, true, false, true},
+		{"安全拦截", generate, `{"promptFeedback":{"blockReason":"SAFETY"},"usageMetadata":{"promptTokenCount":5}}`, false, false, false},
+		{"无图片", generate, `{"candidates":[{"finishReason":"NO_IMAGE"}],"usageMetadata":{"promptTokenCount":5}}`, false, false, true},
+		{"有执行代码输出", generate, `{"candidates":[{"content":{"parts":[{"executableCode":{"code":"print(1)"}}]}}],"usageMetadata":{"promptTokenCount":5}}`, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", "/", nil)
+			info := &relaycommon.RelayInfo{RelayFormat: tc.format, IsStream: tc.stream, StartTime: time.Now(), ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI}}
+			data := tc.body
+			if tc.stream {
+				data = "data: " + strings.ReplaceAll(data, "\n", "\n\ndata: ") + "\n\n"
+			}
+			resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data)), Header: http.Header{}}
+			var u *dto.Usage
+			var err *types.NewAPIError
+			switch tc.format {
+			case responses:
+				if tc.stream {
+					u, err = openai.OaiResponsesStreamHandler(ctx, info, resp)
+				} else {
+					u, err = openai.OaiResponsesHandler(ctx, info, resp)
+				}
+			case messages:
+				u, err = claude.ClaudeStreamHandler(ctx, resp, info)
+			case generate:
+				info.RelayMode = relayconstant.RelayModeGemini
+				info.Request = &dto.GeminiChatRequest{}
+				if tc.stream {
+					u, err = gemini.GeminiTextGenerationStreamHandler(ctx, info, resp)
+				} else {
+					u, err = gemini.GeminiTextGenerationHandler(ctx, info, resp)
+				}
+			}
+			require.Equal(t, tc.failed, err != nil)
+			usage := service.GenerationUsage(info, u)
+			require.NotNil(t, usage)
+			assert.Equal(t, 5, usage.PromptTokens)
+			assert.Equal(t, tc.empty, service.IsEmptyGenerationFailure(ctx, info, usage))
+			if tc.failed && tc.empty {
+				assert.True(t, service.HasFailedGenerationUsage(ctx, info))
+			}
+		})
+	}
+}
+
+func TestGenerationRetryAndEmbedding(t *testing.T) {
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI}}
+	for _, data := range []string{
+		`{"usage":{"prompt_tokens":9,"prompt_tokens_details":{"cached_tokens":4}}}`,
+		`{"usage":{"prompt_tokens_details":{"cached_tokens":0}}}`,
+		`{"usage":{"completion_tokens":3}}`,
+	} {
+		_, err := openai.ObserveChat(info, data, true)
+		require.NoError(t, err)
+	}
+	usage := service.GenerationUsage(info, &dto.Usage{PromptTokens: 100, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 4}})
+	assert.Equal(t, 9, usage.PromptTokens)
+	assert.Equal(t, 3, usage.CompletionTokens)
+	assert.Zero(t, usage.PromptTokensDetails.CachedTokens)
+	_, err := openai.ObserveChat(info, `{"usage":{"billing_usage":{"source":"oai_chat","openai_usage":{"completion_tokens":3,"prompt_tokens_details":{"cached_tokens":4},"input_tokens_details":{"cached_tokens":0}}}}}`, true)
+	require.NoError(t, err)
+	billed, ok := service.GenerationUsage(info, nil).BillingUsage.CanonicalUsage()
+	require.True(t, ok)
+	assert.Equal(t, 9, billed.PromptTokens)
+	assert.Equal(t, 4, billed.PromptTokensDetails.CachedTokens)
+	info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
+	info.Generation.HasOutput = true
+	info.RetryIndex = 1
+	info.InitChannelMeta(ctx)
+	info.Generation.Unfinished = true
+	assert.True(t, service.IsEmptyGenerationFailure(ctx, info, nil))
+	assert.False(t, service.HasFailedGenerationUsage(ctx, info))
+	info.RelayFormat = types.RelayFormatGemini
+	info.RelayMode = relayconstant.RelayModeGemini
+	info.UpstreamModelName = "vector-v2"
+	for _, request := range []dto.Request{&dto.GeminiEmbeddingRequest{}, &dto.GeminiBatchEmbeddingRequest{}} {
+		info.Request = request
+		_, info.IsGeminiBatchEmbedding = request.(*dto.GeminiBatchEmbeddingRequest)
+		u, err := (&gemini.Adaptor{}).GetRequestURL(info)
+		require.NoError(t, err)
+		if info.IsGeminiBatchEmbedding {
+			assert.Contains(t, u, ":batchEmbedContents")
+		} else {
+			assert.Contains(t, u, ":embedContent")
+		}
+		resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"usageMetadata":{"promptTokenCount":12}}`)), Header: http.Header{}}
+		result, apiErr := gemini.NativeGeminiEmbeddingHandler(ctx, resp, info)
+		require.Nil(t, apiErr)
+		assert.Equal(t, 12, result.PromptTokens)
+		assert.False(t, service.IsEmptyGenerationFailure(ctx, info, result))
 	}
 }
 

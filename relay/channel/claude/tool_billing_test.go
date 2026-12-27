@@ -33,6 +33,7 @@ func TestHandleClaudeResponseDataCountsToolUse(t *testing.T) {
 		"content":[
 			{"type":"text","text":"hi"},
 			{"type":"tool_use","id":"tu1","name":"lookup_fn","input":{}},
+			{"type":"tool_use","id":"tu1","name":"lookup_fn","input":{}},
 			{"type":"server_tool_use","id":"stu1","name":"web_search","input":{}}
 		],
 		"usage":{"input_tokens":1,"output_tokens":1}

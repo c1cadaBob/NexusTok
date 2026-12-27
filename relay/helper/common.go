@@ -132,6 +132,9 @@ func StreamFailure(c *gin.Context, info *relaycommon.RelayInfo, failed bool, usa
 		code = 499
 	}
 	status.RecordError(cause.Error())
+	if !closed {
+		info.Generation.Unfinished = true
+	}
 	if info.StreamOutputDelivered && usage != nil {
 		info.PartialStreamUsage = usage
 	}

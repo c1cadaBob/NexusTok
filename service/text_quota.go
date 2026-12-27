@@ -160,6 +160,7 @@ func calculateTextToolCallSurcharge(ctx *gin.Context, relayInfo *relaycommon.Rel
 		}
 	}
 	if relayInfo.RelayMode != relayconstant.RelayModeResponses &&
+		relayInfo.GetFinalRequestRelayFormat() != types.RelayFormatOpenAIResponses &&
 		strings.HasSuffix(summary.ModelName, "search-preview") {
 		items = collectToolSurchargeItem(items, dto.BuildInToolWebSearchPreview, 1, summary.ModelName)
 	}
@@ -453,7 +454,8 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 	}
 	var failure map[string]any
-	summary.Quota, failure = settleUsageQuota(ctx, relayInfo, summary.Quota, summary.hasBillableUsage())
+	pricedQuota := summary.Quota
+	summary.Quota, failure = settleUsageQuota(ctx, relayInfo, usage, summary.Quota, summary.hasBillableUsage())
 
 	logModel := summary.ModelName
 	if strings.HasPrefix(logModel, "gpt-4-gizmo") {
@@ -528,6 +530,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other.SetAdmin("settlement_failure", failure)
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
+	if relayInfo.Generation.Waived {
+		other.SetAdmin("quota_before_waiver", pricedQuota)
+	}
 	ResolvePlatformSiteUsageCostForLog(ctx, relayInfo.ChannelId, logModel, summary.Quota, other, false)
 
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
@@ -544,7 +549,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
-	if relayInfo.PartialStreamUsage != nil {
+	if relayInfo.PartialStreamUsage != nil || relayInfo.Generation.EmptyFailure || relayInfo.Generation.FailureSettled {
 		return
 	}
 	perfmetrics.RecordRelaySample(relayInfo, true, int64(summary.CompletionTokens))

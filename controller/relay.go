@@ -62,7 +62,7 @@ func relayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIErro
 
 func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	var err *types.NewAPIError
-	if strings.Contains(c.Request.URL.Path, "embed") {
+	if info.IsNativeGeminiEmbedding() {
 		err = relay.GeminiEmbeddingHandler(c, info)
 	} else {
 		err = relay.GeminiHelper(c, info)
@@ -194,7 +194,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	defer func() {
 		// Only return quota if downstream failed and quota was actually pre-consumed
 		if newAPIError != nil {
-			if relayInfo.HasPartialStreamUsage() {
+			if relayInfo.HasPartialStreamUsage() || relayInfo.Generation.FailureSettled {
 				return
 			}
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
@@ -261,6 +261,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if newAPIError == nil {
 			relayInfo.LastError = nil
+			if relayInfo.Generation.EmptyFailure {
+				service.RecordSelectedRoutingKeyFailure(c, relayInfo, "上游生成未完成且没有有效输出")
+				perfmetrics.RecordRelaySample(relayInfo, false, 0)
+			}
 			return
 		}
 
@@ -270,9 +274,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if service.IsMediaInputError(newAPIError) {
 			break
 		}
+		remaining := common.RetryTimes - retryParam.GetRetry()
+		retry := remaining > 0 && !relayInfo.HasPartialStreamUsage() && shouldRetry(c, newAPIError, remaining)
+		if !relayInfo.HasPartialStreamUsage() && !helper.DownstreamClosed(c) && !service.IsViolationFeeCode(newAPIError.GetErrorCode()) {
+			g := &relayInfo.Generation
+			if !retry && service.HasFailedGenerationUsage(c, relayInfo) {
+				// 只结算最终尝试。结算失败时仍由原账务流程对账，禁止再退预扣。
+				g.FailureSettled = true
+				relay.SettleGenerationUsage(c, relayInfo, g.Usage)
+			} else {
+				g.EmptyFailure = service.IsEmptyGenerationFailure(c, relayInfo, g.Usage)
+			}
+		}
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, relayInfo)
 
-		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
+		if !retry {
 			break
 		}
 	}
@@ -457,10 +473,11 @@ func processChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		service.RecordSelectedRoutingKeyFailure(c, relayInfo, err.MaskSensitiveErrorWithStatusCode())
 	}
 
-	if relayInfo.HasPartialStreamUsage() {
+	if relayInfo.HasPartialStreamUsage() || relayInfo != nil && relayInfo.Generation.FailureSettled {
 		return
 	}
-	if constant.ErrorLogEnabled && types.IsRecordErrorLog(err) {
+	emptyFailure := relayInfo != nil && relayInfo.Generation.EmptyFailure
+	if emptyFailure || constant.ErrorLogEnabled && types.IsRecordErrorLog(err) {
 		// 保存错误日志到mysql中
 		userId := c.GetInt("id")
 		tokenName := c.GetString("token_name")
@@ -470,6 +487,9 @@ func processChannelError(c *gin.Context, channelError types.ChannelError, err *t
 		other := model.NewLogOther()
 		if c.Request != nil && c.Request.URL != nil {
 			other.SetPublic("request_path", c.Request.URL.Path)
+		}
+		if emptyFailure {
+			other.SetPublic("empty_failure", true)
 		}
 		other.SetPublic("error_type", err.GetErrorType())
 		other.SetPublic("error_code", err.GetErrorCode())

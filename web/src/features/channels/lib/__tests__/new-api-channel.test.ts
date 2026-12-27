@@ -49,6 +49,28 @@ function newAPIForm(baseUrl: string) {
 }
 
 describe('New API channel', () => {
+  test.each([true, false])('无输出失败免扣费开关可保存和回显 %s', (enabled) => {
+    const values = channelFormSchema.parse({
+      ...newAPIForm('https://upstream.example'),
+      no_charge_empty_failure: enabled,
+    })
+    expect(CHANNEL_FORM_DEFAULT_VALUES.no_charge_empty_failure).toBe(false)
+    const created = transformFormDataToCreatePayload(values)
+    const updated = transformFormDataToUpdatePayload(values, 42)
+    for (const setting of [created.channel.setting, updated.setting]) {
+      expect(JSON.parse(setting ?? '{}').no_charge_empty_failure).toBe(
+        enabled ? true : undefined
+      )
+      const defaults = transformChannelToFormDefaults({
+        ...created.channel,
+        setting,
+        group: 'default',
+        channel_info: { multi_key_mode: 'random' },
+      } as unknown as Channel)
+      expect(defaults.no_charge_empty_failure).toBe(enabled)
+    }
+  })
+
   test('registers selection, ordering, model discovery, and icon metadata', () => {
     const option = CHANNEL_TYPE_OPTIONS.find(
       (item) => item.value === CHANNEL_TYPE_NEW_API

@@ -182,6 +182,24 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 				require.NoError(t, err)
 				assert.EqualValues(t, -80, applied)
 				assert.Zero(t, getSubscriptionUsed(t, sub.Id))
+
+				// 已预留的订阅与令牌同步退回，后续退款不能再次抵扣。
+				require.NoError(t, db.Model(&sub).Update("amount_used", 20).Error)
+				token := model.Token{Key: "subscription-waiver", RemainQuota: 80, UsedQuota: 20}
+				require.NoError(t, db.Create(&token).Error)
+				t.Cleanup(func() { assert.NoError(t, db.Unscoped().Delete(&token).Error) })
+				info = &relaycommon.RelayInfo{TokenId: token.Id, TokenKey: token.Key, RelayFormat: types.RelayFormatOpenAIResponses,
+					ChannelMeta: &relaycommon.ChannelMeta{ChannelSetting: dto.ChannelSettings{NoChargeEmptyFailure: true}},
+					Generation:  relaycommon.GenerationFacts{Unfinished: true}}
+				info.Billing = &BillingSession{relayInfo: info, funding: &SubscriptionFunding{subscriptionId: sub.Id}, preConsumedQuota: 20}
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				quota, problem := settleUsageQuota(ctx, info, &dto.Usage{PromptTokens: 5}, 5, true)
+				require.Nil(t, problem)
+				assert.Zero(t, quota)
+				info.Billing.Refund(ctx)
+				assert.Zero(t, getSubscriptionUsed(t, sub.Id))
+				assert.Equal(t, 100, getTokenRemainQuota(t, token.Id))
+				assert.Zero(t, getTokenUsedQuota(t, token.Id))
 			})
 		})
 	}
@@ -243,10 +261,14 @@ func runFixedPriceAccountingCases(t *testing.T, db *gorm.DB) {
 		estimate                                  int
 		usage                                     *dto.Usage
 		audio, stream, refund, insufficient, tool bool
+		waive                                     bool
 		groupRatio                                float64
 		want                                      int
 		unit                                      billingexpr.BillingUnit
 	}{
+		{name: "无输出失败免收固定价", expression: flat, waive: true, usage: &dto.Usage{PromptTokens: 5, TotalTokens: 5}, unit: billingexpr.BillingUnitRequest},
+		{name: "无输出失败免收音频固定价", expression: flat, waive: true, audio: true, usage: &dto.Usage{PromptTokens: 5, TotalTokens: 5}, unit: billingexpr.BillingUnitRequest},
+		{name: "实际工具调用保留固定价和附加费", expression: flat, waive: true, tool: true, want: 7000, unit: billingexpr.BillingUnitRequest},
 		{name: "missing usage charges once", expression: flat, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "zero usage charges once", expression: flat, usage: &dto.Usage{}, want: 5000, unit: billingexpr.BillingUnitRequest},
 		{name: "stream charges once", expression: flat, stream: true, usage: &dto.Usage{PromptTokens: 100, CompletionTokens: 20, TotalTokens: 120}, want: 5000, unit: billingexpr.BillingUnitRequest},
@@ -289,6 +311,9 @@ func runFixedPriceAccountingCases(t *testing.T, db *gorm.DB) {
 			require.NoError(t, err)
 			snapshot := &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: tc.expression, ExprHash: billingexpr.ExprHashString(tc.expression), QuotaPerUnit: common.QuotaPerUnit, GroupRatio: group, EstimatedTier: trace.MatchedTier, EstimatedBillingUnit: trace.BillingUnit, EstimatedFixedPrice: trace.FixedPrice, EstimatedQuotaAfterGroup: reservation}
 			info := &relaycommon.RelayInfo{UserId: user.Id, TokenId: token.Id, TokenKey: token.Key, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: channel.Id}, OriginModelName: "fixed-test", UsingGroup: "default", UserGroup: "default", UserSetting: dto.UserSetting{BillingPreference: "wallet_only"}, ForcePreConsume: true, StartTime: time.Now(), IsStream: tc.stream, RelayFormat: types.RelayFormatOpenAI, PriceData: hosttypes.PriceData{GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: group}}, TieredBillingSnapshot: snapshot, BillingRequestInput: request}
+			info.RelayMode = relayconstant.RelayModeChatCompletions
+			info.Generation.Unfinished = tc.waive
+			info.ChannelSetting.NoChargeEmptyFailure = tc.waive
 			info.SetEstimatePromptTokens(tc.estimate)
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
@@ -338,6 +363,12 @@ func runFixedPriceAccountingCases(t *testing.T, db *gorm.DB) {
 					var other map[string]any
 					require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
 					assert.Equal(t, string(tc.unit), other["billing_unit"])
+					if tc.waive && !tc.tool {
+						assert.Equal(t, true, other["empty_failure_waived"])
+						assert.Contains(t, log.Other, `"quota_before_waiver":5000`)
+					} else {
+						assert.NotContains(t, other, "empty_failure_waived")
+					}
 					if tc.unit == billingexpr.BillingUnitRequest {
 						assert.Contains(t, other, "fixed_price")
 					} else {
@@ -351,7 +382,9 @@ func runFixedPriceAccountingCases(t *testing.T, db *gorm.DB) {
 			assert.Equal(t, startingQuota-tc.want, token.RemainQuota)
 			assert.Equal(t, tc.want, user.UsedQuota)
 			assert.Equal(t, tc.want, token.UsedQuota)
-			if !tc.refund && !tc.insufficient {
+			if tc.waive && !tc.tool {
+				assert.Zero(t, user.RequestCount)
+			} else if !tc.refund && !tc.insufficient {
 				assert.Equal(t, 1, user.RequestCount)
 			}
 		})
@@ -1316,6 +1349,16 @@ func TestCalculateTextToolCallSurchargeDoesNotInferSearchForResponses(t *testing
 
 	assert.True(t, surcharge.IsZero())
 	assert.Empty(t, summary.ToolSurchargeItems)
+
+	// Chat 入口转 Responses 后也以实际搜索次数为准，避免按模型名再加一次。
+	relayInfo.RelayMode = relayconstant.RelayModeChatCompletions
+	relayInfo.FinalRequestRelayFormat = types.RelayFormatOpenAIResponses
+	for _, count := range []int{0, 2} {
+		relayInfo.SetResponsesSearchCount(count, false)
+		charged := calculateTextToolCallSurcharge(ctx, relayInfo, summary)
+		expected := decimal.NewFromFloat(25).Mul(decimal.NewFromInt(int64(count))).Mul(decimal.NewFromFloat(common.QuotaPerUnit)).Div(decimal.NewFromInt(1000))
+		assert.True(t, expected.Equal(charged), "实际次数 %d，应收 %s，实收 %s", count, expected, charged)
+	}
 }
 
 func TestCalculateTextToolCallSurchargeMergesSameNameAndPrice(t *testing.T) {

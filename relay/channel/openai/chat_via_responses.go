@@ -38,6 +38,9 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
+	var tools responsesToolUsage
+	observeResponses(info, &tools, &dto.ResponsesStreamResponse{Response: &responsesResp}, body)
+	tools.commit(info)
 	if kind := responsesResp.FailureType(); kind != "" {
 		return nil, types.NewErrorWithStatusCode(fmt.Errorf("上游 Responses 请求未完成 (%s)", kind), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
@@ -67,6 +70,8 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	accumulator := relayconvert.NewResponsesBufferedAccumulator()
 	accumulator.SkipCustomToolRecovery = info.RelayFormat != types.RelayFormatOpenAI
 	var finalResponse *dto.OpenAIResponsesResponse
+	var tools responsesToolUsage
+	defer tools.commit(info)
 	var snapshots *dto.Usage
 	var streamErr *types.NewAPIError
 
@@ -92,6 +97,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			break
 		}
+		observeResponses(info, &tools, &streamResp, common.StringToByteSlice(data))
 		if streamResp.IsFailure() {
 			return nil, helper.StreamFailure(c, info, true, nil)
 		}
@@ -121,9 +127,11 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		}
 	}
 	if streamErr != nil {
+		info.Generation.Unfinished = true
 		return nil, streamErr
 	}
 	if err := scanner.Err(); err != nil {
+		info.Generation.Unfinished = true
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 	if finalResponse == nil {
@@ -205,6 +213,17 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if geminiResponse == nil {
 			return true
 		}
+		// 结束帧用转换前的累计快照。Gemini 单列思考，Responses 已把它计入输出。
+		if u := info.Generation.Usage; u != nil && len(geminiResponse.Candidates) > 0 && geminiResponse.Candidates[0].FinishReason != nil {
+			m := &geminiResponse.UsageMetadata
+			if u.PromptTokens > 0 {
+				m.PromptTokenCount = u.PromptTokens
+			}
+			m.ThoughtsTokenCount = min(u.CompletionTokens, max(0, u.CompletionTokenDetails.ReasoningTokens))
+			m.CandidatesTokenCount = u.CompletionTokens - m.ThoughtsTokenCount
+			m.CachedContentTokenCount = u.PromptTokensDetails.CachedTokens
+			m.TotalTokenCount = max(u.TotalTokens, m.PromptTokenCount+u.CompletionTokens)
+		}
 		geminiResponseStr, err := common.Marshal(geminiResponse)
 		if err != nil {
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
@@ -262,6 +281,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	}
 
+	var tools responsesToolUsage
+	defer tools.commit(info)
 	var partial *dto.Usage
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
@@ -277,6 +298,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 
+		hasOutput := observeResponses(info, &tools, &streamResp, common.StringToByteSlice(data))
 		if streamResp.Response != nil && streamResp.Response.Usage != nil {
 			partial = dto.MergeUsageNonZero(partial, relayconvert.NormalizeResponsesUsage(streamResp.Response.Usage))
 		}
@@ -301,7 +323,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				return
 			}
 		}
-		if before < c.GetInt("stream_frames_sent") && responsesHasOutput(&streamResp) {
+		if before < c.GetInt("stream_frames_sent") && hasOutput {
 			info.StreamOutputDelivered = true
 			info.StreamDeliveredTextBytes = len(state.UsageText())
 		}
@@ -314,6 +336,12 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
 		state.SetUsage(usage)
+	}
+	if info.StreamOutputDelivered {
+		service.EstimateForwardedOutput(info, func() string {
+			text := state.UsageText()
+			return text[:min(len(text), info.StreamDeliveredTextBytes)]
+		})
 	}
 	if failure := helper.StreamFailure(c, info, streamErr != nil || !info.StreamTerminal, usage); failure != nil {
 		return info.PartialStreamUsage, failure

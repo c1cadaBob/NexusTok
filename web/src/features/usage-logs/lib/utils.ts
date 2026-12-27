@@ -33,6 +33,7 @@ import {
   TIMING_LOG_TYPES,
 } from '../constants'
 import type {
+  LogOtherData,
   GetLogsParams,
   GetLogsResponse,
   FetchLogsConfig,
@@ -63,8 +64,16 @@ export function isTimingLogType(type: number): boolean {
 /**
  * Get log type configuration by type number
  */
-export function getLogTypeConfig(type: number) {
-  return LOG_TYPES.find((t) => t.value === type) || LOG_TYPES[0]
+export function getLogTypeConfig(type: number, other?: LogOtherData | null) {
+  const config = LOG_TYPES.find((t) => t.value === type) || LOG_TYPES[0]
+  if (!other?.empty_failure) return config
+  return {
+    ...config,
+    label: other.empty_failure_waived
+      ? 'No output · Waived'
+      : 'Failed without output',
+    color: other.empty_failure_waived ? 'orange' : 'red',
+  }
 }
 
 /**

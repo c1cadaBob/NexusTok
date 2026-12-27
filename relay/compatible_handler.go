@@ -174,6 +174,7 @@ func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types
 
 // SettleGenerationUsage 让已交付的中断请求沿用正常请求的文本和音频计费选择。
 func SettleGenerationUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) {
+	usage = service.GenerationUsage(info, usage)
 	var audio bool
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAIResponses:
@@ -185,6 +186,8 @@ func SettleGenerationUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *d
 	var extra []string
 	if info.HasPartialStreamUsage() {
 		extra = []string{"流式响应中断，按已输出用量结算"}
+	} else if info.Generation.FailureSettled {
+		extra = []string{"生成失败，上游已报告用量"}
 	}
 	if audio {
 		service.PostAudioConsumeQuota(c, info, usage, strings.Join(extra, ""))

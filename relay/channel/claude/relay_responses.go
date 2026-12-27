@@ -71,6 +71,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			sr.Stop(streamErr)
 			return
 		}
+		observeClaudeResponse(info, &claudeResponse)
 		if claudeResponse.Type == "error" || claudeResponse.GetClaudeError() != nil {
 			streamErr = types.NewError(fmt.Errorf("Claude 流错误"), types.ErrorCodeBadResponse)
 			sr.Stop(streamErr)
@@ -78,10 +79,10 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 
 		if claudeResponse.StopReason != "" {
-			maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
+			maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
 		}
 		if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-			maybeMarkClaudeRefusal(c, *claudeResponse.Delta.StopReason)
+			maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
 		}
 		if claudeResponse.Type == "message_start" && claudeResponse.Message != nil {
 			info.UpstreamModelName = claudeResponse.Message.Model

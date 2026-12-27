@@ -282,4 +282,10 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 
 **变更前** 第六阶段后还有 27 条跨模块专项记录，支付依赖、计费入口和适配范围需要分别查阅上游清单与本站代码。
 
-**变更后** [十组专项与验收结果](../new-api-updates-2026-11-08.md#2026-12-27-专项迁移顺序)列出依赖顺序、对应提交及上线注意事项。支付验签见[认证与授权](authentication-and-authorization.md#2026-12-27-易支付签名和商户校验)，搜索、音频、按张与缓存定价见[计费与额度](billing-and-quota.md)，工具事件、媒体和提示缓存见[转发与转换](relay-routing-and-conversion.md)及[能力矩阵](provider-capability-matrix.md)，批量查询和资源上限见[任务与插件](tasks-and-plugins.md)。[未覆盖范围](../new-api-updates-2026-11-08.md#尚未覆盖的范围)单列五条部分修复及可选功能的保留边界。
+**变更后** [十组专项与验收结果](../new-api-updates-2026-11-08.md#2026-12-27-专项迁移顺序)列出依赖顺序、对应提交及上线注意事项。支付验签见[认证与授权](authentication-and-authorization.md#2026-12-27-易支付签名和商户校验)，搜索、音频、按张与缓存定价见[计费与额度](billing-and-quota.md)，工具事件、媒体和提示缓存见[转发与转换](relay-routing-and-conversion.md)及[能力矩阵](provider-capability-matrix.md)，批量查询和资源上限见[任务与插件](tasks-and-plugins.md)。[未覆盖范围](../new-api-updates-2026-11-08.md#尚未覆盖的范围)单列四条部分修复及可选功能的保留边界。
+
+## 2026-12-27 第八阶段生成失败收费
+
+**变更前** 流式中断的交付规则已记录，非流式失败和仅输入用量的收费边界分散在不同适配器。
+
+**变更后** [第八阶段验收记录](../new-api-updates-2026-11-08.md#第八阶段失败请求收费策略)对照第 145、98 项。配置入口见[渠道额外设置](../channel/other_setting.md#2026-12-27-无输出失败不扣费)，资金与预留见[计费与额度](billing-and-quota.md#2026-12-27-生成失败结算与渠道免扣费)，协议范围见[能力矩阵](provider-capability-matrix.md#2026-12-27-生成失败与输入计费范围)，日志及健康记录见[密钥调度](../key-routing-strategy.md#2026-12-27-无输出失败的日志与健康样本)。

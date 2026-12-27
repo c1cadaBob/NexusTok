@@ -24,11 +24,15 @@ func stopReasonClaude2OpenAI(reason string) string {
 	return relayconvert.StopReasonClaudeToOpenAI(reason)
 }
 
-func maybeMarkClaudeRefusal(c *gin.Context, stopReason string) {
+func maybeMarkClaudeRefusal(c *gin.Context, info *relaycommon.RelayInfo, stopReason string) {
+	if stopReason == "error" {
+		info.Generation.Unfinished = true
+	}
 	if c == nil {
 		return
 	}
 	if strings.EqualFold(stopReason, "refusal") {
+		info.Generation.Rejected = true
 		common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "claude_stop_reason=refusal")
 	}
 }
@@ -84,6 +88,42 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 	return relayconvert.FormatClaudeResponseInfo(claudeResponse, oaiResponse, claudeInfo)
 }
 
+func claudePartHasOutput(part *dto.ClaudeMediaMessage) bool {
+	return part != nil && (part.GetText() != "" || part.Thinking != nil && *part.Thinking != "" ||
+		part.PartialJson != nil && *part.PartialJson != "" || part.Name != "" || part.Data != "" ||
+		part.Signature != "" || part.Source != nil || part.ToolUseId != "" || len(part.Citation) > 0)
+}
+
+func observeClaudeResponse(info *relaycommon.RelayInfo, event *dto.ClaudeResponse) {
+	g := &info.Generation
+	g.HasOutput = g.HasOutput || event.Completion != "" || claudePartHasOutput(event.ContentBlock) || claudePartHasOutput(event.Delta)
+	for i := range event.Content {
+		g.HasOutput = g.HasOutput || claudePartHasOutput(&event.Content[i])
+	}
+	if event.Type == "error" || event.GetClaudeError() != nil {
+		g.Unfinished = true
+	}
+	u := event.Usage
+	if event.Message != nil && event.Message.Usage != nil {
+		u = event.Message.Usage
+	}
+	if u == nil {
+		return
+	}
+	// 总输出缺失时思考明细仍是产出证据，不将其叠加到计费总量。
+	if u.OutputTokensDetails != nil && u.OutputTokensDetails.ThinkingTokens > 0 {
+		g.HasOutput = true
+	}
+	b := u.BillingUsage
+	if b == nil {
+		b = dto.NewClaudeMessagesBillingUsage(u)
+	}
+	if usage, ok := b.CanonicalUsage(); ok {
+		usage.CompletionTokenDetails.ReasoningTokens = u.GetThinkingTokens()
+		g.Usage = dto.MergeUsageNonZero(g.Usage, usage)
+	}
+}
+
 func observeClaudeDelivery(info *relaycommon.RelayInfo, event *dto.ClaudeResponse) {
 	if event.Type == "message_stop" {
 		info.StreamTerminal = true
@@ -92,7 +132,7 @@ func observeClaudeDelivery(info *relaycommon.RelayInfo, event *dto.ClaudeRespons
 		if part == nil {
 			continue
 		}
-		if part.GetText() != "" || (part.Thinking != nil && *part.Thinking != "") || (part.PartialJson != nil && *part.PartialJson != "") || part.Name != "" || part.Data != "" {
+		if claudePartHasOutput(part) {
 			info.StreamOutputDelivered = true
 		}
 	}
@@ -105,6 +145,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		common.SysLog("error unmarshalling stream response: " + err.Error())
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
+	observeClaudeResponse(info, &claudeResponse)
 	if claudeResponse.Type == "error" || claudeResponse.GetClaudeError() != nil {
 		return types.NewErrorWithStatusCode(fmt.Errorf("Claude 流返回错误"), types.ErrorCodeBadResponse, http.StatusBadGateway)
 	}
@@ -113,10 +154,10 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		info.StreamTerminal = true
 	}
 	if claudeResponse.StopReason != "" {
-		maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
+		maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
 	}
 	if claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-		maybeMarkClaudeRefusal(c, *claudeResponse.Delta.StopReason)
+		maybeMarkClaudeRefusal(c, info, *claudeResponse.Delta.StopReason)
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
 		FormatClaudeResponseInfo(&claudeResponse, nil, claudeInfo)
@@ -249,7 +290,7 @@ func countClaudeStreamBillableTools(c *gin.Context, info *relaycommon.RelayInfo,
 	if claudeResponse.Type == "content_block_start" &&
 		claudeResponse.ContentBlock != nil &&
 		claudeResponse.ContentBlock.Type == "tool_use" {
-		info.CountBillableToolCall(dto.BuildInCallToolUse, claudeResponse.ContentBlock.Name)
+		info.CountBillableToolCallOnce(dto.BuildInCallToolUse, claudeResponse.ContentBlock.Name, claudeResponse.ContentBlock.Id)
 	}
 	if claudeResponse.Type == "message_delta" &&
 		claudeResponse.Usage != nil &&
@@ -275,8 +316,7 @@ func FinishStream(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *Claud
 			text = text[:min(len(text), info.StreamDeliveredTextBytes)]
 		}
 		fallback := service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
-		if claudeInfo.Usage.CompletionTokens == 0 ||
-			(!claudeInfo.Done && fallback.CompletionTokens > claudeInfo.Usage.CompletionTokens) {
+		if claudeInfo.Usage.CompletionTokens == 0 {
 			claudeInfo.Usage.CompletionTokens = fallback.CompletionTokens
 		}
 		if claudeInfo.Usage.PromptTokens == 0 {
@@ -347,10 +387,14 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
+	observeClaudeResponse(info, &claudeResponse)
+	if claudeResponse.StopReason == "" {
+		info.Generation.Unfinished = true
+	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
-	maybeMarkClaudeRefusal(c, claudeResponse.StopReason)
+	maybeMarkClaudeRefusal(c, info, claudeResponse.StopReason)
 	if claudeInfo.Usage == nil {
 		claudeInfo.Usage = &dto.Usage{}
 	}
@@ -368,6 +412,20 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage.ClaudeCacheCreation5mTokens = claudeResponse.Usage.GetCacheCreation5mTokens()
 		claudeInfo.Usage.ClaudeCacheCreation1hTokens = claudeResponse.Usage.GetCacheCreation1hTokens()
 		claudeInfo.Usage.CompletionTokenDetails.ReasoningTokens = claudeResponse.Usage.GetThinkingTokens()
+		if claudeResponse.Usage.BillingUsage != nil {
+			service.EstimateForwardedOutput(info, func() string {
+				var text strings.Builder
+				text.WriteString(claudeResponse.Completion)
+				for i := range claudeResponse.Content {
+					part := &claudeResponse.Content[i]
+					text.WriteString(part.GetText())
+					if part.Thinking != nil {
+						text.WriteString(*part.Thinking)
+					}
+				}
+				return text.String()
+			})
+		}
 	}
 	var responseData []byte
 	switch info.RelayFormat {
@@ -419,7 +477,7 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 
 	for _, block := range claudeResponse.Content {
 		if block.Type == "tool_use" {
-			info.CountBillableToolCall(dto.BuildInCallToolUse, block.Name)
+			info.CountBillableToolCallOnce(dto.BuildInCallToolUse, block.Name, block.Id)
 		}
 	}
 

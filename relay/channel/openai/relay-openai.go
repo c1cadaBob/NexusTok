@@ -143,7 +143,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				deliveredToolCount, deliveredNames = toolCount, len(streamFunctionCallNames)
 			}
 		}
-		isError, finished, decodeErr := chatStreamStatus(data)
+		isError, decodeErr := ObserveChat(info, data, true)
 		if decodeErr != nil && lastStreamData == "" {
 			// 兼容少数网关发送的非 JSON 前导帧，不能把损坏的正文或尾帧当成正常完成。
 			sr.Error(decodeErr)
@@ -155,9 +155,6 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			sr.Stop(nil)
 			return
 		}
-		if finished {
-			info.StreamTerminal = true
-		}
 		secondLastStreamData = lastStreamData
 		lastStreamData = data
 		collectStreamFunctionCallNames(data, seenStreamToolCalls, &streamFunctionCallNames)
@@ -165,10 +162,14 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			sr.Error(err)
 		}
 	})
+	if !info.StreamTerminal {
+		info.Generation.Unfinished = true
+	}
 	if failed || helper.DownstreamClosed(c) {
 		if !info.StreamOutputDelivered {
 			return nil, helper.StreamFailure(c, info, true, nil)
 		}
+		service.EstimateForwardedOutput(info, func() string { return responseTextBuilder.String()[:info.StreamDeliveredTextBytes] })
 		var partial *dto.Usage
 		for _, data := range []string{errorFrame, lastStreamData, secondLastStreamData} {
 			var frame struct {
@@ -250,6 +251,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
 	}
 
+	if !failed {
+		service.EstimateForwardedOutput(info, responseTextBuilder.String)
+	}
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageFrame))
 
 	for _, name := range streamFunctionCallNames {
@@ -341,6 +345,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
+	observeChatResponse(info, responseBody, &simpleResponse)
 	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
@@ -349,12 +354,6 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		if choice.FinishReason == constant.FinishReasonContentFilter {
 			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "openai_finish_reason=content_filter")
 			break
-		}
-	}
-
-	for _, choice := range simpleResponse.Choices {
-		for _, tc := range choice.Message.ParseToolCalls() {
-			info.CountBillableToolCall(dto.BuildInCallFunctionCall, tc.Function.Name)
 		}
 	}
 

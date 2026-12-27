@@ -99,6 +99,7 @@ export interface ChannelSettings {
   task_plugin_key?: string
   force_format?: boolean
   thinking_to_content?: boolean
+  no_charge_empty_failure?: boolean
   proxy?: string
   pass_through_body_enabled?: boolean
   system_prompt?: string

@@ -305,6 +305,7 @@ const SENSITIVE_FORM_FIELDS = [
   'azure_responses_version',
   'force_format',
   'thinking_to_content',
+  'no_charge_empty_failure',
   'proxy',
   'http_protocol',
   'http2_connection_shards',
@@ -361,6 +362,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.system_prompt?.trim() ||
     values.force_format ||
     values.thinking_to_content ||
+    values.no_charge_empty_failure ||
     values.pass_through_body_enabled ||
     values.system_prompt_override ||
     (values.http_protocol && values.http_protocol !== 'auto') ||
@@ -743,6 +745,7 @@ export function ChannelMutateDrawer({
   const currentHeaderOverride = form.watch('header_override')
   const currentForceFormat = form.watch('force_format')
   const currentThinkingToContent = form.watch('thinking_to_content')
+  const noChargeEmptyFailure = form.watch('no_charge_empty_failure')
   const currentPassThroughBodyEnabled = form.watch('pass_through_body_enabled')
   const currentDisableTaskPollingSleep = form.watch(
     'disable_task_polling_sleep'
@@ -1047,6 +1050,7 @@ export function ChannelMutateDrawer({
   const extraSettingsConfigured = Boolean(
     currentForceFormat ||
     currentThinkingToContent ||
+    noChargeEmptyFailure ||
     currentPassThroughBodyEnabled ||
     currentDisableTaskPollingSleep ||
     currentProxy?.trim() ||
@@ -1300,7 +1304,7 @@ export function ChannelMutateDrawer({
         platform_site_auth_flow_id: '',
         platform_site_capture_id: '',
         platform_site_username:
-          platformSiteAuthType === 'password' ? site?.username ?? '' : '',
+          platformSiteAuthType === 'password' ? (site?.username ?? '') : '',
         platform_site_password: '',
         platform_site_recharge_amount: site?.recharge_amount ?? 0,
         platform_site_credited_amount: site?.credited_amount ?? 0,
@@ -4543,6 +4547,33 @@ export function ChannelMutateDrawer({
                                   )}
                                 />
                               )}
+
+                              <FormField
+                                control={form.control}
+                                name='no_charge_empty_failure'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel>
+                                        {t(
+                                          'Waive charges for failed generations without output'
+                                        )}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Waive charges only when generation fails without output, output tokens or tool execution. Normal empty replies and safety blocks follow the usual pricing.'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
 
                               <FormField
                                 control={form.control}

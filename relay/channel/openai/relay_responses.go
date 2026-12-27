@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/c1cadaBob/NexusTok/common"
@@ -16,7 +17,92 @@ import (
 	"github.com/c1cadaBob/NexusTok/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 )
+
+func responsesItemHasOutput(item *dto.ResponsesOutput) bool {
+	switch item.Type {
+	case "message", "reasoning":
+		for _, part := range item.Content {
+			if part.Text != "" || part.Type == "refusal" || len(part.Annotations) > 0 {
+				return true
+			}
+		}
+		for _, part := range item.Summary {
+			if part.Text != "" {
+				return true
+			}
+		}
+		return false
+	case dto.ResponsesOutputTypeImageGenerationCall:
+		return item.Result != ""
+	case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall:
+		// 仅声明搜索正在准备，尚未执行且没有实际输出。
+		return item.Status == "completed" || gjson.GetBytes(item.Action, "type").Str != "" ||
+			gjson.GetBytes(item.Queries, "0").Exists() || gjson.GetBytes(item.Results, "0").Exists()
+	default:
+		return item.Type != ""
+	}
+}
+
+// 只检查加密推理是否存在，不保存原文。消息占位、未执行搜索和用量快照不算已交付。
+func observeResponses(info *relaycommon.RelayInfo, tools *responsesToolUsage, event *dto.ResponsesStreamResponse, raw []byte) bool {
+	g := &info.Generation
+	hasOutput := event.Delta != "" || lo.FromPtr(event.Text) != "" || lo.FromPtr(event.Arguments) != "" ||
+		lo.FromPtr(event.Input) != "" || event.Type == "response.image_generation_call.partial_image" ||
+		event.Type == "response.refusal.done" || event.Part != nil && event.Part.Text != ""
+	if item := event.Item; item != nil {
+		hasOutput = hasOutput || responsesItemHasOutput(item) || item.Type == "reasoning" && gjson.GetBytes(raw, "item.encrypted_content").Str != ""
+		if event.Type == dto.ResponsesOutputTypeItemAdded || event.Type == dto.ResponsesOutputTypeItemDone {
+			tools.observe(info, item, event.OutputIndex, event)
+		}
+	}
+	r := event.Response
+	jsonBody := event.Type == ""
+	if r != nil {
+		prefix := "response."
+		if jsonBody {
+			prefix = ""
+		}
+		status := strings.ToLower(r.StatusString())
+		if status == "incomplete" || status == "failed" || jsonBody && status == "" {
+			g.Unfinished = true
+		}
+		if r.IncompleteDetails != nil {
+			switch r.IncompleteDetails.Reason {
+			case "content_filter", "safety", "content_policy_violation":
+				g.Rejected = true
+			}
+		}
+		if r.Usage != nil {
+			u := relayconvert.NormalizeResponsesUsage(r.Usage)
+			dto.MergeUsageNonZero(u, &dto.Usage{CompletionTokenDetails: r.Usage.CompletionTokenDetails, PromptCacheHitTokens: r.Usage.PromptCacheHitTokens})
+			observeOpenAIUsage(info, u, gjson.GetBytes(raw, prefix+"usage"))
+		}
+		for i := range r.Output {
+			item := &r.Output[i]
+			hasOutput = hasOutput || responsesItemHasOutput(item) || item.Type == "reasoning" && gjson.GetBytes(raw, prefix+"output."+strconv.Itoa(i)+".encrypted_content").Str != ""
+			if jsonBody || event.IsTerminal() {
+				tools.observe(info, item, &i, nil)
+			}
+		}
+	}
+	if jsonBody && r != nil {
+		service.EstimateForwardedOutput(info, func() string { return service.ExtractOutputTextFromResponses(r) })
+	}
+	if event.Type == "response.incomplete" || event.IsFailure() {
+		g.Unfinished = true
+	}
+	if event.FailureType() == dto.ResponsesEventCancelled {
+		g.Rejected = true
+	}
+	if jsonBody || event.IsTerminal() || event.IsFailure() {
+		tools.snapshot(info, raw)
+	}
+	g.HasOutput = g.HasOutput || hasOutput
+	return hasOutput
+}
 
 func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
@@ -31,6 +117,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
+	var tools responsesToolUsage
+	observeResponses(info, &tools, &dto.ResponsesStreamResponse{Response: &responsesResponse}, responseBody)
+	tools.commit(info)
 	if kind := responsesResponse.FailureType(); kind != "" {
 		return nil, types.NewErrorWithStatusCode(fmt.Errorf("上游 Responses 请求未完成 (%s)", kind), types.ErrorCodeBadResponse, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
@@ -43,18 +132,6 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 	// compute usage
 	usage := relayconvert.NormalizeResponsesUsage(responsesResponse.Usage)
-	var search responsesSearchUsage
-	search.snapshot(info, &responsesResponse, responseBody)
-	search.commit(info)
-	for _, output := range responsesResponse.Output {
-		switch output.Type {
-		case dto.BuildInCallFileSearchCall:
-			info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
-		case dto.BuildInCallFunctionCall:
-			info.CountBillableToolCall(dto.BuildInCallFunctionCall, output.Name)
-		}
-	}
-
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	if !relaycommon.IsNonBillableResponsesStatus(responsesResponse.Status) {
 		for i := range responsesResponse.Output {
@@ -77,7 +154,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	var usage = &dto.Usage{}
 	var responseTextBuilder strings.Builder
-	var search responsesSearchUsage
+	var tools responsesToolUsage
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	imageCommitted := false
 	failed := false
@@ -92,11 +169,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Stop(err)
 			return
 		}
+		hasOutput := observeResponses(info, &tools, &streamResponse, common.StringToByteSlice(data))
 		if streamResponse.Response != nil && streamResponse.Response.Usage != nil {
 			usage = dto.MergeUsageNonZero(usage, relayconvert.NormalizeResponsesUsage(streamResponse.Response.Usage))
 		}
 		if streamResponse.IsFailure() {
-			search.snapshot(info, nil, common.StringToByteSlice(data))
 			failed = true
 			imageCounter.Reset()
 			imageCounter.Commit(info)
@@ -108,12 +185,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Stop(err)
 			return
 		}
-		if responsesHasOutput(&streamResponse) {
+		if hasOutput {
 			info.StreamOutputDelivered = true
 		}
 		if streamResponse.Type == "response.completed" || streamResponse.Type == "response.done" || streamResponse.Type == "response.incomplete" {
 			info.StreamTerminal = true
-			search.snapshot(info, streamResponse.Response, common.StringToByteSlice(data))
 		}
 
 		switch streamResponse.Type {
@@ -147,24 +223,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			// 处理输出文本
 			responseTextBuilder.WriteString(streamResponse.Delta)
 		case dto.ResponsesOutputTypeItemDone:
-			if streamResponse.Item != nil {
-				switch streamResponse.Item.Type {
-				case dto.BuildInCallWebSearchCall:
-					search.observe(info, streamResponse.Item, streamResponse.OutputIndex)
-				case dto.BuildInCallFileSearchCall:
-					info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
-				case dto.BuildInCallFunctionCall:
-					info.CountBillableToolCall(dto.BuildInCallFunctionCall, streamResponse.Item.Name)
-				case dto.ResponsesOutputTypeImageGenerationCall:
-					if !imageCommitted {
-						imageCounter.Observe(streamResponse.Item, streamResponse.OutputIndex)
-					}
-				}
+			if streamResponse.Item != nil && streamResponse.Item.Type == dto.ResponsesOutputTypeImageGenerationCall && !imageCommitted {
+				imageCounter.Observe(streamResponse.Item, streamResponse.OutputIndex)
 			}
 		}
 	})
 
-	search.commit(info)
+	tools.commit(info)
 	if usage.CompletionTokens == 0 {
 		// 计算输出文本的 token 数量
 		tempStr := responseTextBuilder.String()

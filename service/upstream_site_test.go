@@ -767,6 +767,17 @@ func TestEstimatePlatformSiteUsageCostRequiresRatioSnapshot(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, int64(250), estimate)
 
+	// 后台重估读取的是免扣后的零额度，仍应保留当时的渠道成本。
+	waived, ok := estimatePlatformSiteUsageCost(model.Log{
+		Other: `{"empty_failure":true,"empty_failure_waived":true,"admin_info":{"upstream_key_ratio":1.25,"quota_before_waiver":200}}`,
+	})
+	require.True(t, ok)
+	assert.Equal(t, int64(250), waived)
+	_, ok = estimatePlatformSiteUsageCost(model.Log{
+		Other: `{"empty_failure":true,"empty_failure_waived":true,"admin_info":{"upstream_key_ratio":1.25,"quota_before_waiver":-1}}`,
+	})
+	assert.False(t, ok)
+
 	_, ok = estimatePlatformSiteUsageCost(model.Log{Quota: 200, Other: `{}`})
 	assert.False(t, ok)
 

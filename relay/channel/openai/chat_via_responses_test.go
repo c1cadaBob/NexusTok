@@ -91,6 +91,49 @@ func TestOaiResponsesToChatStreamHandlerConvertsSSEOrderAndUsage(t *testing.T) {
 	)
 }
 
+func TestResponsesToGeminiStreamUsage(t *testing.T) {
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+
+	body := `data: {"type":"response.created","response":{"usage":{"input_tokens":20,"input_tokens_details":{"cached_tokens":7}}}}
+
+data: {"type":"response.output_text.delta","delta":"hello"}
+
+data: {"type":"response.completed","response":{"status":"completed","usage":{"output_tokens":9,"output_tokens_details":{"reasoning_tokens":4}}}}
+
+`
+	c, recorder, resp, info := newResponsesChatTestContext(t, body, true)
+	info.RelayFormat = types.RelayFormatGemini
+	info.SetEstimatePromptTokens(2)
+	usage, err := OaiResponsesToChatStreamHandler(c, info, resp)
+	require.Nil(t, err)
+	billed := service.GenerationUsage(info, usage)
+	require.NotNil(t, billed)
+	assert.Equal(t, 20, billed.PromptTokens)
+	assert.Equal(t, 9, billed.CompletionTokens)
+	assert.Equal(t, 7, billed.PromptTokensDetails.CachedTokens)
+
+	var terminal *dto.GeminiUsageMetadata
+	for line := range strings.SplitSeq(recorder.Body.String(), "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok {
+			continue
+		}
+		var chunk dto.GeminiChatResponse
+		require.NoError(t, common.UnmarshalJsonStr(data, &chunk))
+		if len(chunk.Candidates) > 0 && chunk.Candidates[0].FinishReason != nil {
+			terminal = &chunk.UsageMetadata
+		}
+	}
+	require.NotNil(t, terminal)
+	assert.Equal(t, 20, terminal.PromptTokenCount)
+	assert.Equal(t, 5, terminal.CandidatesTokenCount)
+	assert.Equal(t, 4, terminal.ThoughtsTokenCount)
+	assert.Equal(t, 7, terminal.CachedContentTokenCount)
+	assert.Equal(t, 29, terminal.TotalTokenCount)
+}
+
 func TestOaiResponsesToChatStreamHandlerConvertsClaudeSSETerminalsAndUsage(t *testing.T) {
 	oldMode := gin.Mode()
 	gin.SetMode(gin.TestMode)

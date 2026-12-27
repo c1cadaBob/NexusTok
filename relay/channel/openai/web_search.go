@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 
@@ -39,65 +40,132 @@ func webSearchCount(raw string) (int, bool) {
 	return count, err == nil
 }
 
-// 同一次请求的终帧是累计快照，不能和逐项事件相加。缺少上报时还需保留断流前已交付的事件。
-type responsesSearchUsage struct {
-	items    int
-	seen     map[string]struct{}
+// 逐项事件和终帧可能只包含部分相同的调用。按工具分别对照两批次数与已知的不同标识数。
+type responsesToolUsage struct {
+	searches int
 	reported *int
+	counts   map[responsesToolKey]*responsesToolCount
 }
 
-func (s *responsesSearchUsage) observe(info *relaycommon.RelayInfo, item *dto.ResponsesOutput, index *int) {
-	if item.Type != dto.BuildInCallWebSearchCall || s.items > maxResponsesSearches {
-		return
-	}
-	if info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenAI {
-		status := strings.TrimSpace(item.Status)
-		action := strings.TrimSpace(gjson.GetBytes(item.Action, "type").String())
-		if status != "" && !strings.EqualFold(status, "completed") || action != "" && !strings.EqualFold(action, "search") {
-			return
-		}
-	}
-	key := item.ID
-	if key == "" && index != nil && *index >= 0 {
-		key = "#" + strconv.Itoa(*index)
-	}
-	if key != "" {
-		if s.seen == nil {
-			s.seen = make(map[string]struct{})
-		}
-		if _, ok := s.seen[key]; ok {
-			return
-		}
-		s.seen[key] = struct{}{}
-	}
-	s.items++
+type responsesToolKey struct{ kind, name string }
+
+type responsesToolCount struct {
+	done, final, identified int
+	byID                    map[string]*responsesToolCall
 }
 
-func (s *responsesSearchUsage) snapshot(info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse, raw []byte) {
-	if info.ChannelMeta != nil && (info.ChannelType == constant.ChannelTypeOpenAI || info.ChannelType == constant.ChannelTypeAzure) {
-		value := gjson.GetBytes(raw, "tool_usage.web_search.num_requests")
-		if !value.Exists() {
-			value = gjson.GetBytes(raw, "response.tool_usage.web_search.num_requests")
+type responsesToolCall struct {
+	done, final bool
+}
+
+func (s *responsesToolUsage) observe(info *relaycommon.RelayInfo, item *dto.ResponsesOutput, index *int, event *dto.ResponsesStreamResponse) {
+	key := responsesToolKey{kind: item.Type}
+	switch item.Type {
+	case dto.BuildInCallWebSearchCall:
+		if s.searches > maxResponsesSearches {
+			return
 		}
-		if value.Type == gjson.Number {
-			if n, ok := webSearchCount(value.Raw); ok {
-				s.reported = &n
+		if info.ChannelMeta != nil && info.ChannelType == constant.ChannelTypeOpenAI {
+			status := strings.TrimSpace(item.Status)
+			action := strings.TrimSpace(gjson.GetBytes(item.Action, "type").String())
+			if status != "" && !strings.EqualFold(status, "completed") || action != "" && !strings.EqualFold(action, "search") {
 				return
 			}
 		}
-	}
-	if response == nil || s.reported != nil {
+	case dto.BuildInCallFunctionCall, dto.BuildInCallToolUse:
+		if item.Name == "" {
+			return
+		}
+		key.name = item.Name
+		fallthrough
+	case dto.BuildInCallFileSearchCall:
+		if (event == nil || event.Type != dto.ResponsesOutputTypeItemAdded) && item.Status != "" && item.Status != "completed" {
+			return
+		}
+	default:
 		return
 	}
-	var final responsesSearchUsage
-	for i := range response.Output {
-		final.observe(info, &response.Output[i], &i)
+	if s.counts == nil {
+		s.counts = make(map[responsesToolKey]*responsesToolCount)
 	}
-	s.items = max(s.items, final.items)
+	count := s.counts[key]
+	if count == nil {
+		count = &responsesToolCount{byID: make(map[string]*responsesToolCall)}
+		s.counts[key] = count
+	}
+	id := item.ID
+	if event != nil {
+		id = cmp.Or(id, event.ItemID)
+	}
+	if !count.recordCall(id, item.CallId, index, event) {
+		return
+	}
+	if item.Type == dto.BuildInCallWebSearchCall {
+		s.searches++
+	} else {
+		info.CountBillableToolCall(item.Type, item.Name)
+	}
 }
 
-func (s *responsesSearchUsage) commit(info *relaycommon.RelayInfo) {
-	count := s.items
+// 同一调用可能依次使用 id、外层 item_id 和 call_id。位置仅用于同一批匿名事件去重。
+// event 为空表示 JSON 或终帧的输出列表。新增事件只关联标识，完成事件才可计费。
+func (count *responsesToolCount) recordCall(id, callID string, index *int, event *dto.ResponsesStreamResponse) bool {
+	call := count.byID["id:"+id]
+	if call == nil && callID != "" {
+		call = count.byID["call:"+callID]
+	}
+	identified := id != "" || callID != ""
+	position := ""
+	if !identified && index != nil && *index >= 0 {
+		position = "index:" + strconv.Itoa(*index)
+		call = count.byID[position]
+	}
+	if call == nil {
+		call = &responsesToolCall{}
+	}
+	if id != "" {
+		count.byID["id:"+id] = call
+	}
+	if callID != "" {
+		count.byID["call:"+callID] = call
+	}
+	if position != "" {
+		count.byID[position] = call
+	}
+	if event != nil && event.Type == dto.ResponsesOutputTypeItemAdded {
+		return false
+	}
+	before := max(count.done, count.final, count.identified)
+	if identified && !call.done && !call.final {
+		count.identified++
+	}
+	if event != nil && !call.done {
+		call.done = true
+		count.done++
+	} else if event == nil && !call.final {
+		call.final = true
+		count.final++
+	}
+	return max(count.done, count.final, count.identified) > before
+}
+
+func (s *responsesToolUsage) snapshot(info *relaycommon.RelayInfo, raw []byte) {
+	if info.ChannelMeta == nil || (info.ChannelType != constant.ChannelTypeOpenAI && info.ChannelType != constant.ChannelTypeAzure) {
+		return
+	}
+	value := gjson.GetBytes(raw, "tool_usage.web_search.num_requests")
+	if !value.Exists() {
+		value = gjson.GetBytes(raw, "response.tool_usage.web_search.num_requests")
+	}
+	if value.Type == gjson.Number {
+		if n, ok := webSearchCount(value.Raw); ok {
+			s.reported = &n
+		}
+	}
+}
+
+func (s *responsesToolUsage) commit(info *relaycommon.RelayInfo) {
+	count := s.searches
 	if s.reported != nil {
 		count = *s.reported
 	}

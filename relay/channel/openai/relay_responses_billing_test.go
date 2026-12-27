@@ -266,6 +266,37 @@ func TestOaiResponsesStreamHandlerDoesNotCountPartialImageEvent(t *testing.T) {
 	assert.Equal(t, 0, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolImageGeneration].CallCount)
 }
 
+func TestResponsesToolUsageOnFailure(t *testing.T) {
+	const search = `{"type":"web_search_call","id":"s1","status":"completed"}`
+	const file = `{"type":"file_search_call","status":"completed"}`
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	for _, tc := range []struct {
+		name, item, final, key string
+		want                   int
+	}{
+		{"终帧压缩后仍有两次搜索", search, `{"type":"web_search_call","id":"s2","status":"completed"}`, dto.BuildInToolWebSearchPreview, 2},
+		{"终帧省略标识", `{"type":"file_search_call","id":"f1","status":"completed"}`, file, dto.BuildInToolFileSearch, 1},
+		{"事件与终帧共用调用标识", `{"type":"file_search_call","id":"f1","call_id":"c1","status":"completed"}`, `{"type":"file_search_call","call_id":"c1","status":"completed"}`, dto.BuildInToolFileSearch, 1},
+		{"不同匿名调用各计一次", file, file + "," + file, dto.BuildInToolFileSearch, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			info := &relaycommon.RelayInfo{DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI}}
+			done := `data: {"type":"response.output_item.done","output_index":0,"item":` + tc.item + "}\n\n"
+			end := `data: {"type":"response.failed","response":{"status":"failed","output":[` + tc.final + `],"usage":{"input_tokens":1}}}` + "\n\n"
+			resp := &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(done + done + end)), Header: http.Header{"Content-Type": {"text/event-stream"}}}
+			_, apiErr := OaiResponsesStreamHandler(ctx, info, resp)
+			require.NotNil(t, apiErr)
+			require.NotNil(t, info.ResponsesUsageInfo)
+			require.NotNil(t, info.BuiltInTools[tc.key])
+			assert.Equal(t, tc.want, info.BuiltInTools[tc.key].CallCount)
+		})
+	}
+}
+
 func TestResponsesSearchCharges(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	oldTimeout := constant.StreamingTimeout

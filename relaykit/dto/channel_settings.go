@@ -11,6 +11,8 @@ import (
 )
 
 type ChannelSettings struct {
+	// 仅免除失败且没有有效产出或工具调用的生成请求，未设置时按原价结算。
+	NoChargeEmptyFailure   bool   `json:"no_charge_empty_failure,omitempty"`
 	TaskPluginKey          string `json:"task_plugin_key,omitempty"`
 	ForceFormat            bool   `json:"force_format,omitempty"`
 	ThinkingToContent      bool   `json:"thinking_to_content,omitempty"`

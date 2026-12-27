@@ -42,6 +42,19 @@ type ollamaChatStreamChunk struct {
 	EvalDuration       int64  `json:"eval_duration"`
 }
 
+func (chunk *ollamaChatStreamChunk) observeGeneration(info *relaycommon.RelayInfo) {
+	g := &info.Generation
+	g.HasOutput = g.HasOutput || chunk.Response != "" || chunk.EvalCount > 0
+	if msg := chunk.Message; msg != nil && !g.HasOutput {
+		thinking := strings.TrimSpace(string(msg.Thinking))
+		g.HasOutput = msg.Content != "" || len(msg.ToolCalls) != 0 || thinking != "" && thinking != "null" && thinking != "\"\""
+	}
+	g.Unfinished = !chunk.Done || chunk.DoneReason == "error"
+	if chunk.PromptEvalCount > 0 || chunk.EvalCount > 0 {
+		g.Usage = dto.MergeUsageNonZero(g.Usage, &dto.Usage{PromptTokens: chunk.PromptEvalCount, CompletionTokens: chunk.EvalCount})
+	}
+}
+
 func ollamaToolCallsToOpenAI(toolCalls []OllamaToolCall, startIndex int, includeIndex bool) ([]dto.ToolCallResponse, int) {
 	if len(toolCalls) == 0 {
 		return nil, startIndex
@@ -102,6 +115,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	defer service.CloseResponseBodyGracefully(resp)
 
 	helper.SetEventStreamHeaders(c)
+	info.Generation.Unfinished = true
 	scanner := helper.NewStreamScanner(resp.Body)
 	usage := &dto.Usage{}
 	var model = info.UpstreamModelName
@@ -124,6 +138,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			logger.LogError(c, "ollama stream json decode error: "+err.Error()+" line="+line)
 			return usage, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
+		chunk.observeGeneration(info)
 		if chunk.Model != "" {
 			model = chunk.Model
 		}
@@ -239,6 +254,7 @@ func ollamaChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 			}
 			continue
 		}
+		ck.observeGeneration(info)
 		parsedAny = true
 		lastChunk = ck
 		if ck.Message != nil && len(ck.Message.Thinking) > 0 {
@@ -271,6 +287,7 @@ func ollamaChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		if err := common.Unmarshal(body, &single); err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
+		single.observeGeneration(info)
 		lastChunk = single
 		if single.Message != nil {
 			if len(single.Message.Thinking) > 0 {

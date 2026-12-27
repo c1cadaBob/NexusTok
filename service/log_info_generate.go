@@ -145,6 +145,12 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	appendFinalRequestFormat(relayInfo, other)
 	appendBillingInfo(relayInfo, other)
 	appendParamOverrideInfo(relayInfo, other)
+	if relayInfo.Generation.EmptyFailure {
+		other.SetPublic("empty_failure", true)
+		if relayInfo.Generation.Waived {
+			other.SetPublic("empty_failure_waived", true)
+		}
+	}
 	appendStreamStatus(relayInfo, other)
 	return other
 }
@@ -162,7 +168,7 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 	}
 	ss := relayInfo.StreamStatus
 	status := "ok"
-	if !ss.IsNormalEnd() || ss.HasErrors() {
+	if !ss.IsNormalEnd() || ss.HasErrors() || relayInfo.Generation.EmptyFailure {
 		status = "error"
 	}
 	streamInfo := map[string]any{

@@ -17,26 +17,64 @@ import (
 	"github.com/c1cadaBob/NexusTok/service"
 
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 
 	"github.com/gin-gonic/gin"
 )
 
-type openAIStreamOutputProbe struct {
+type openAIMessageOutput struct {
+	Content          json.RawMessage `json:"content"`
+	ReasoningContent json.RawMessage `json:"reasoning_content"`
+	Reasoning        json.RawMessage `json:"reasoning"`
+	ReasoningDetails json.RawMessage `json:"reasoning_details"`
+	Refusal          json.RawMessage `json:"refusal"`
+	ToolCalls        json.RawMessage `json:"tool_calls"`
+	FunctionCall     json.RawMessage `json:"function_call"`
+	Audio            json.RawMessage `json:"audio"`
+	Annotations      json.RawMessage `json:"annotations"`
+	Images           json.RawMessage `json:"images"`
+}
+
+// 保留原始内容，兼容文本数组和旧版补全。
+type chatStreamFrame struct {
 	Choices []struct {
-		Text  json.RawMessage `json:"text"`
-		Delta struct {
-			Content          json.RawMessage `json:"content"`
-			ReasoningContent json.RawMessage `json:"reasoning_content"`
-			Reasoning        json.RawMessage `json:"reasoning"`
-			ReasoningDetails json.RawMessage `json:"reasoning_details"`
-			Refusal          json.RawMessage `json:"refusal"`
-			ToolCalls        json.RawMessage `json:"tool_calls"`
-			FunctionCall     json.RawMessage `json:"function_call"`
-			Audio            json.RawMessage `json:"audio"`
-			Annotations      json.RawMessage `json:"annotations"`
-			Images           json.RawMessage `json:"images"`
-		} `json:"delta"`
+		Message      openAIMessageOutput `json:"message"`
+		FinishReason *string             `json:"finish_reason"`
+		Text         json.RawMessage     `json:"text"`
+		Delta        openAIMessageOutput `json:"delta"`
 	} `json:"choices"`
+	Type  string          `json:"type"`
+	Error json.RawMessage `json:"error"`
+	Usage *dto.Usage      `json:"usage"`
+}
+
+func (m *openAIMessageOutput) hasOutput() bool {
+	return hasChatContent(m.Content) || hasNonEmptyJSONValue(m.ReasoningContent) ||
+		hasNonEmptyJSONValue(m.Reasoning) || hasNonEmptyJSONValue(m.ReasoningDetails) ||
+		hasNonEmptyJSONValue(m.Refusal) || hasNonEmptyJSONValue(m.ToolCalls) ||
+		hasNonEmptyJSONValue(m.FunctionCall) || hasNonEmptyJSONValue(m.Audio) ||
+		hasNonEmptyJSONValue(m.Annotations) || hasNonEmptyJSONValue(m.Images)
+}
+
+// 空文本占位不算输出，空白字符和媒体仍是有效输出。
+func hasChatContent(raw json.RawMessage) bool {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '[' {
+		return hasNonEmptyJSONValue(raw)
+	}
+	var parts []struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	if err := common.Unmarshal(raw, &parts); err != nil {
+		return true
+	}
+	for _, part := range parts {
+		if part.Text != "" || (part.Type != "" && part.Type != "text" && part.Type != "output_text") {
+			return true
+		}
+	}
+	return false
 }
 
 func hasNonEmptyJSONValue(raw json.RawMessage) bool {
@@ -50,24 +88,13 @@ func hasNonEmptyJSONValue(raw json.RawMessage) bool {
 	return true
 }
 
-// 只用有效的模型输出标记首响，跳过角色、空内容和纯用量帧。
 func hasOpenAIStreamOutput(data string) bool {
-	var chunk openAIStreamOutputProbe
+	var chunk chatStreamFrame
 	if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
 		return false
 	}
 	for _, choice := range chunk.Choices {
-		if hasNonEmptyJSONValue(choice.Text) ||
-			hasNonEmptyJSONValue(choice.Delta.Content) ||
-			hasNonEmptyJSONValue(choice.Delta.ReasoningContent) ||
-			hasNonEmptyJSONValue(choice.Delta.Reasoning) ||
-			hasNonEmptyJSONValue(choice.Delta.ReasoningDetails) ||
-			hasNonEmptyJSONValue(choice.Delta.Refusal) ||
-			hasNonEmptyJSONValue(choice.Delta.ToolCalls) ||
-			hasNonEmptyJSONValue(choice.Delta.FunctionCall) ||
-			hasNonEmptyJSONValue(choice.Delta.Audio) ||
-			hasNonEmptyJSONValue(choice.Delta.Annotations) ||
-			hasNonEmptyJSONValue(choice.Delta.Images) {
+		if hasNonEmptyJSONValue(choice.Text) || choice.Delta.hasOutput() || choice.Message.hasOutput() {
 			return true
 		}
 	}
@@ -331,37 +358,129 @@ func decodeResponsesFrame(data string, event *dto.ResponsesStreamResponse) error
 	return nil
 }
 
-func responsesHasOutput(event *dto.ResponsesStreamResponse) bool {
-	if event.Delta != "" || (event.Text != nil && *event.Text != "") {
-		return true
-	}
-	if item := event.Item; item != nil {
-		return item.Name != "" || len(item.Content) > 0 || (item.Type == dto.ResponsesOutputTypeImageGenerationCall && item.Status == "completed")
-	}
-	return event.Response != nil && len(event.Response.Output) > 0
-}
-
-func chatStreamStatus(data string) (failed, finished bool, err error) {
-	var frame struct {
-		Type    string          `json:"type"`
-		Error   json.RawMessage `json:"error"`
-		Choices []struct {
-			Reason string `json:"finish_reason"`
-		} `json:"choices"`
-	}
-	if err := common.UnmarshalJsonStr(data, &frame); err != nil {
-		return false, false, err
-	}
-	if frame.Type == "error" || hasNonEmptyJSONValue(frame.Error) {
-		return true, false, nil
-	}
-	for _, choice := range frame.Choices {
-		if choice.Reason != "" {
-			if choice.Reason == "error" {
-				return true, false, nil
+// 兼容网关可能同时返回两种缓存字段，取有效计数优先于另一组的零占位。
+func reportedCacheRead(raw gjson.Result) gjson.Result {
+	var reported gjson.Result
+	for _, path := range []string{"prompt_tokens_details.cached_tokens", "input_tokens_details.cached_tokens", "prompt_cache_hit_tokens", "cached_tokens"} {
+		if value := raw.Get(path); value.Type == gjson.Number {
+			reported = value
+			if value.Num > 0 {
+				break
 			}
-			finished = true
 		}
 	}
-	return false, finished, nil
+	return reported
+}
+
+func clearCacheRead(u *dto.Usage) {
+	u.PromptTokensDetails.CachedTokens = 0
+	u.PromptCacheHitTokens = 0
+	if u.InputTokensDetails != nil {
+		u.InputTokensDetails.CachedTokens = 0
+	}
+}
+
+// Responses 的输出细分可能只出现在原生计费快照中，缺少总数时仍能证明产生了输出。
+func observeOutputDetails(u *dto.Usage, raw gjson.Result) {
+	if details := raw.Get("output_tokens_details"); details.IsObject() {
+		var output dto.OutputTokenDetails
+		if common.UnmarshalJsonStr(details.Raw, &output) == nil {
+			dto.MergeUsageNonZero(u, &dto.Usage{CompletionTokenDetails: output})
+		}
+	}
+}
+
+// 合并原始快照，保留显式的零缓存。不能让转换器生成的用量覆盖实际输入。
+func observeOpenAIUsage(info *relaycommon.RelayInfo, u *dto.Usage, raw gjson.Result) {
+	if u == nil {
+		return
+	}
+	g := &info.Generation
+	if u.PromptTokens == 0 {
+		u.PromptTokens = u.InputTokens
+	}
+	if u.CompletionTokens == 0 {
+		u.CompletionTokens = u.OutputTokens
+	}
+	observeOutputDetails(u, raw)
+	native := raw.Get("billing_usage.openai_usage")
+	if b := u.BillingUsage; b != nil && b.OpenAIUsage != nil {
+		observeOutputDetails(b.OpenAIUsage, native)
+	}
+	g.Usage = dto.MergeUsageNonZero(g.Usage, u)
+	if value := reportedCacheRead(raw); value.Exists() {
+		g.CacheReadCleared = value.Num == 0 && u.PromptTokensDetails.CachedTokens == 0 && u.PromptCacheHitTokens == 0
+		if g.CacheReadCleared {
+			clearCacheRead(g.Usage)
+		}
+	}
+	if b := g.Usage.BillingUsage; b == nil || b.OpenAIUsage == nil {
+		g.NativeInputReported, g.NativeCacheReported = false, false
+	} else if native.IsObject() {
+		g.NativeInputReported = g.NativeInputReported || native.Get("input_tokens").Type == gjson.Number || native.Get("prompt_tokens").Type == gjson.Number
+		if cache := reportedCacheRead(native); cache.Exists() {
+			g.NativeCacheReported = true
+			if cache.Num == 0 {
+				clearCacheRead(b.OpenAIUsage)
+			}
+		}
+	}
+}
+
+// 原生 Chat 与转 Responses 的非流式请求共用计费快照和工具计数。
+func observeChatResponse(info *relaycommon.RelayInfo, raw []byte, response *dto.OpenAITextResponse) {
+	ObserveChat(info, string(raw), false)
+	service.EstimateForwardedOutput(info, func() string {
+		var text strings.Builder
+		for _, choice := range response.Choices {
+			text.WriteString(choice.Message.StringContent())
+			text.WriteString(choice.Message.GetReasoningContent())
+		}
+		return text.String()
+	})
+	for _, choice := range response.Choices {
+		for _, tool := range choice.Message.ParseToolCalls() {
+			info.CountBillableToolCallOnce(dto.BuildInCallFunctionCall, tool.Function.Name, tool.ID)
+		}
+	}
+}
+
+// ObserveChat 先于流式转换与错误返回观察原始响应，不把角色和纯用量帧记为已交付。
+func ObserveChat(info *relaycommon.RelayInfo, data string, stream bool) (failed bool, err error) {
+	finished := false
+	var frame chatStreamFrame
+	if err := common.UnmarshalJsonStr(data, &frame); err != nil {
+		return false, err
+	}
+	if frame.Usage != nil {
+		if info.HasChannelMeta() {
+			applyUsagePostProcessing(info, frame.Usage, common.StringToByteSlice(data))
+		}
+		observeOpenAIUsage(info, frame.Usage, gjson.Get(data, "usage"))
+	}
+	failed = frame.Type == "error" || hasNonEmptyJSONValue(frame.Error)
+	for _, choice := range frame.Choices {
+		if hasNonEmptyJSONValue(choice.Text) || choice.Delta.hasOutput() || choice.Message.hasOutput() {
+			info.Generation.HasOutput = true
+		}
+		if choice.FinishReason != nil {
+			switch *choice.FinishReason {
+			case "":
+			case "error", "failed":
+				failed = true
+			case "content_filter":
+				info.Generation.Rejected = true
+				finished = true
+			default:
+				finished = true
+			}
+		}
+	}
+	if stream && finished {
+		info.StreamTerminal = true
+	}
+	if !stream || failed {
+		info.Generation.Unfinished = failed || !finished
+	}
+	return failed, nil
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/c1cadaBob/NexusTok/logger"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
+	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/gin-gonic/gin"
 )
@@ -100,7 +101,14 @@ func SettleBilling(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, actualQuo
 }
 
 // 结算回滚时用量按已确认的预扣额记录，提交回执未知时同时保留预期金额供管理员对账。
-func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, billable bool) (int, map[string]any) {
+func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, quota int, billable bool) (int, map[string]any) {
+	// 必须按零结算才能释放预留。扣费、统计和消费日志共用最终金额。
+	g := &info.Generation
+	g.EmptyFailure = IsEmptyGenerationFailure(ctx, info, usage)
+	if g.EmptyFailure && info.HasChannelMeta() && info.ChannelSetting.NoChargeEmptyFailure {
+		quota, billable = 0, false
+		g.Waived = true
+	}
 	var failure map[string]any
 	if err := SettleBilling(ctx, info, quota); err != nil {
 		reserved := info.FinalPreConsumedQuota
@@ -110,7 +118,8 @@ func settleUsageQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, 
 		failure = map[string]any{"expected_quota": quota, "pre_consumed_quota": reserved, "commit_unknown": errors.Is(err, model.ErrSettlementCommitUnknown)}
 		logger.LogError(ctx, fmt.Sprintf("额度结算异常，用户 %d，预扣 %d，应扣 %d，需对账 %v", info.UserId, reserved, quota, err))
 		quota = reserved
-	} else if billable && !info.HasPartialStreamUsage() {
+		g.Waived = false
+	} else if billable && !info.HasPartialStreamUsage() && !g.EmptyFailure && !g.FailureSettled {
 		TouchSelectedUpstreamKeyLastUsed(ctx, info)
 	}
 	if billable || quota > 0 {

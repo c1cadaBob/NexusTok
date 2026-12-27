@@ -149,7 +149,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, "+
 			"tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, modelName, relayInfo.FinalPreConsumedQuota))
 	}
-	quota, failure := settleUsageQuota(ctx, relayInfo, quota, shouldTouchSelectedUpstreamKey)
+	quota, failure := settleUsageQuota(ctx, relayInfo, nil, quota, shouldTouchSelectedUpstreamKey)
 
 	logModel := modelName
 	if extraContent != "" {
@@ -282,7 +282,8 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, "+
 			"tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, billingModelName, relayInfo.FinalPreConsumedQuota))
 	}
-	quota, failure := settleUsageQuota(ctx, relayInfo, quota, shouldTouchSelectedUpstreamKey)
+	pricedQuota := quota
+	quota, failure := settleUsageQuota(ctx, relayInfo, usage, quota, shouldTouchSelectedUpstreamKey)
 
 	logModel := billingModelName
 	if extraContent != "" {
@@ -297,6 +298,9 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		other.SetAdmin("settlement_failure", failure)
 	}
 	attachQuotaSaturation(ctx, relayInfo, other)
+	if relayInfo.Generation.Waived {
+		other.SetAdmin("quota_before_waiver", pricedQuota)
+	}
 	ResolvePlatformSiteUsageCostForLog(ctx, relayInfo.ChannelId, billingModelName, quota, other, false)
 	model.RecordConsumeLog(ctx, relayInfo.UserId, model.RecordConsumeLogParams{
 		ChannelId:        relayInfo.ChannelId,
@@ -312,7 +316,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
-	if relayInfo.PartialStreamUsage != nil {
+	if relayInfo.PartialStreamUsage != nil || relayInfo.Generation.EmptyFailure || relayInfo.Generation.FailureSettled {
 		return
 	}
 	perfmetrics.RecordRelaySample(relayInfo, true, int64(usage.CompletionTokens))

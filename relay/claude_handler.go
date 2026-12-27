@@ -81,7 +81,7 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return newApiErr
 		}
 
-		service.PostTextConsumeQuota(c, info, usage, nil)
+		SettleGenerationUsage(c, info, usage)
 		return nil
 	}
 
@@ -152,6 +152,6 @@ func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return newAPIError
 	}
 
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	SettleGenerationUsage(c, info, usage.(*dto.Usage))
 	return nil
 }

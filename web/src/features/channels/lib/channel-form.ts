@@ -278,6 +278,7 @@ export const channelFormSchema = z
     // Channel extra settings (stored in setting JSON, not sent directly)
     force_format: z.boolean().optional(),
     thinking_to_content: z.boolean().optional(),
+    no_charge_empty_failure: z.boolean().optional(),
     proxy: z
       .string()
       .optional()
@@ -504,6 +505,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   // Channel extra settings
   force_format: false,
   thinking_to_content: false,
+  no_charge_empty_failure: false,
   proxy: '',
   http_protocol: HTTP_PROTOCOL_AUTO,
   http2_connection_shards: 1,
@@ -545,6 +547,7 @@ export function transformChannelToFormDefaults(
     task_plugin_key: '',
     force_format: false,
     thinking_to_content: false,
+    no_charge_empty_failure: false,
     proxy: '',
     http_protocol: HTTP_PROTOCOL_AUTO as 'auto' | 'http1',
     http2_connection_shards: 1,
@@ -564,6 +567,7 @@ export function transformChannelToFormDefaults(
         task_plugin_key: parsed.task_plugin_key || '',
         force_format: parsed.force_format || false,
         thinking_to_content: parsed.thinking_to_content || false,
+        no_charge_empty_failure: parsed.no_charge_empty_failure === true,
         proxy: parsed.proxy || '',
         http_protocol: protocol,
         http2_connection_shards: protocol === HTTP_PROTOCOL_HTTP1 ? 1 : shards,
@@ -700,6 +704,7 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
         : undefined,
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
+    no_charge_empty_failure: formData.no_charge_empty_failure || undefined,
     proxy: formData.proxy?.trim() || '',
     pass_through_body_enabled: formData.pass_through_body_enabled || false,
     system_prompt: formData.system_prompt || '',
@@ -886,8 +891,7 @@ function buildPlatformSitePayload(
     if (payload.auth_flow_id) {
       return payload
     }
-    payload.username =
-      formData.platform_site_username?.trim() || undefined
+    payload.username = formData.platform_site_username?.trim() || undefined
     payload.password = formData.platform_site_password || undefined
     return payload
   }
@@ -909,9 +913,7 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
 } {
   const mode = formData.multi_key_mode || 'single'
   const channelType =
-    formData.upstream_kind === 'platform_site'
-      ? formData.type
-      : formData.type
+    formData.upstream_kind === 'platform_site' ? formData.type : formData.type
 
   const channel: Partial<Channel> = {
     name: formData.name,
@@ -976,9 +978,7 @@ export function transformFormDataToUpdatePayload(
   channelId: number
 ): Partial<Channel> & { platform_site?: PlatformSiteInput } {
   const channelType =
-    formData.upstream_kind === 'platform_site'
-      ? formData.type
-      : formData.type
+    formData.upstream_kind === 'platform_site' ? formData.type : formData.type
   const payload: Partial<Channel> & { platform_site?: PlatformSiteInput } = {
     id: channelId,
     name: formData.name,

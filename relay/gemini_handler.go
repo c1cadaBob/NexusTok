@@ -158,7 +158,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		return openaiErr
 	}
 
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
+	SettleGenerationUsage(c, info, usage.(*dto.Usage))
 	return nil
 }
 
@@ -231,7 +231,7 @@ func normalizeGeminiFunctionMedia(response *dto.GeminiFunctionResponse) error {
 func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
-	isBatch := strings.HasSuffix(c.Request.URL.Path, "batchEmbedContents")
+	_, isBatch := info.Request.(*dto.GeminiBatchEmbeddingRequest)
 	info.IsGeminiBatchEmbedding = isBatch
 
 	var req dto.Request
@@ -239,6 +239,11 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 	var embeddings []*dto.GeminiEmbeddingRequest
 
 	if isBatch {
+		switch info.ApiType {
+		case constant.APITypeGemini, constant.APITypeNewAPI, constant.APITypeSub2API, constant.APITypeAdvancedCustom:
+		default:
+			return types.NewErrorWithStatusCode(fmt.Errorf("该渠道不支持 Gemini 批量向量请求"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
 		batchRequest := &dto.GeminiBatchEmbeddingRequest{}
 		err = common.UnmarshalBodyReusable(c, batchRequest)
 		if err != nil {

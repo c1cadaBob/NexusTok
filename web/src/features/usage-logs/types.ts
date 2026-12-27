@@ -114,7 +114,10 @@ export interface ToolSurchargeItem {
 }
 
 export interface LogOtherData {
+  empty_failure?: boolean
+  empty_failure_waived?: boolean
   admin_info?: {
+    quota_before_waiver?: number
     is_multi_key?: boolean
     multi_key_index?: number
     key_id?: number
