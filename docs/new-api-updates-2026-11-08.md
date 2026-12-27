@@ -436,16 +436,20 @@
 
 主模块最终全量验证执行以下命令。主程序输出写入临时目录。
 
-```bashexport GOMAXPROCS=4
+```bash
+export GOMAXPROCS=4
 go test -p 1 ./... -count=1
-go build -o "$t/gateway" .```
+go build -o "$t/gateway" .
+```
 
 主库矩阵在 SQLite 临时库及隔离的 MySQL、PostgreSQL 测试库运行。后两者通过 <code>TEST_MYSQL_DSN</code> 和 <code>TEST_POSTGRES_DSN</code> 环境变量指定。连接地址为回环临时实例，不含生产数据库。专项命令如下。
 
-```bashexport GOMAXPROCS=4
+```bash
+export GOMAXPROCS=4
 go test -p 1 ./controller -run '^TestDistributeModelAvailability$' -v -count=1
 go test -p 2 ./middleware ./service ./model ./i18n ./router -count=1
-go test -p 1 ./middleware -run 'Test(TaskPluginModelRouteErrors|PrepareTaskPluginStaticQueryHidesTaskExistenceAndSanitizesErrors|RespondTaskPluginErrorNeverExposesInternalDetails|NoAvailableChannelMessageNamesClaimingTaskPlugin)' -count=1 -v```
+go test -p 1 ./middleware -run 'Test(TaskPluginModelRouteErrors|PrepareTaskPluginStaticQueryHidesTaskExistenceAndSanitizesErrors|RespondTaskPluginErrorNeverExposesInternalDetails|NoAvailableChannelMessageNamesClaimingTaskPlugin)' -count=1 -v
+```
 
 ### 第五阶段验证记录
 
