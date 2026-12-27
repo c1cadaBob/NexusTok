@@ -167,3 +167,9 @@ pricing and clamps billing conversions.
 **变更前** Google Veo 写入 numberOfVideos，可能与 metadata 中的数量冲突。Vidu 的结果和下载仅识别原视频地址。
 
 **变更后** 内置 Google Veo 删除旧数量参数并固定 sampleCount 为 1。内置 Vidu 的结果和下载优先选取非空 watermarked_url，缺失或空白时回退到 url。两个内置插件版本均为 1.0.3，不覆盖自定义插件。
+
+## 2026-12-27 私有渠道产物
+
+**变更前** 私有渠道的插件下载也被公共抓取策略拦截。
+
+**变更后** [同源渠道内容请求](./v1.md#2026-12-27-任务内容请求的渠道边界)可复用渠道客户端。无凭据请求和额外允许的主机不享有此例外。

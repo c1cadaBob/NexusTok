@@ -190,19 +190,23 @@ func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error)
 	if pluginKey == "" {
 		pluginKey = channelModel.Key
 	}
-	baseURL := channelModel.GetBaseURL()
-	if baseURL == "" {
-		baseURL = constant.GetChannelBaseURL(channelModel.Type)
-	}
 	adaptor.Init(&relaycommon.RelayInfo{
 		ChannelMeta: &relaycommon.ChannelMeta{
 			ChannelType:    channelModel.Type,
-			ChannelBaseUrl: baseURL,
+			ChannelBaseUrl: taskMediaBaseURL(channelModel),
 			ApiKey:         pluginKey,
 			ChannelSetting: channelModel.GetSetting(),
 		},
 	})
 	return adaptor, nil
+}
+
+func taskMediaBaseURL(channelModel *model.Channel) string {
+	baseURL := channelModel.GetBaseURL()
+	if baseURL == "" {
+		baseURL = constant.GetChannelBaseURL(channelModel.Type)
+	}
+	return baseURL
 }
 
 func taskHasPluginExecution(task *model.Task) bool {
