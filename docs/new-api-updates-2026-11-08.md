@@ -4,16 +4,16 @@
 
 ## 适配结论
 
-截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前六阶段与专项迁移共 58 个代码提交涉及 81 条上游记录**。其中 61 条已修复、15 条按本站接口适配、5 条仅修复部分内容。其余 82 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
+截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前六阶段与专项迁移共 59 个代码提交涉及 83 条上游记录**。其中 63 条已修复、15 条按本站接口适配、5 条仅修复部分内容。其余 80 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
 
 | 处理结果 | 数量 | 如何阅读 |
 | --- | ---: | --- |
-| 已修复 | 61 | 本站对应路径已修改并验证，详情见下方本地提交 |
+| 已修复 | 63 | 本站对应路径已修改并验证，详情见下方本地提交 |
 | 已适配 | 15 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 4、11、73、79、80、96、102、116、120、127、129、135、142、143、150 项 |
 | 部分修复 | 5 | 第 7、8、97、105、145 项只覆盖表中注明的部分 |
 | 已具备 | 2 | 第 23、74 项已由原有组件处理，无需重复修改 |
 | 后续优先 | 0 | 此前列出的第 62 项已完成，见第六阶段记录 |
-| 专项迁移 | 26 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
+| 专项迁移 | 24 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
 | 可选功能 | 12 | 需要增加部署选项、模型、渠道或改变产品策略，未开启 |
 | 不适用 | 17 | 缺少前置模块、配置或界面，直接套用补丁没有对应入口 |
 | 维护 | 23 | 上游自有文档、工作流、版本号或依赖组合，未同步 |
@@ -234,7 +234,7 @@
 | 顺序 | 上游序号 | 范围与验收条件 | 进度 |
 | --- | --- | --- | --- |
 | P0-1 | 4、41 | 易支付同时校验签名、商户、时间与金额，保留 MD5 旧模式，验证重复履约和配置回滚 | 已完成 |
-| P0-2 | 139、141 | Responses 搜索次数优先采信精确上报值，区分有效零、动作、Azure 及其他供应商，JSON 与 SSE 一致 | 待处理 |
+| P0-2 | 139、141 | Responses 搜索次数优先采信精确上报值，区分有效零、动作、Azure 及其他供应商，JSON 与 SSE 一致 | 已完成 |
 | P0-3 | 53 | Gemini 内联音频仅在缺用量时估算，约束时长并验证混合内容 | 待处理 |
 | P0-4 | 119、121、140 | Gemini、Imagen、即梦按交付数结算，核对断流、重复输出、预留与差额 | 待处理 |
 | P1-1 | 110、124、126 | 统一 Base64 变体、输入错误和实例额度，保持透传字节不变 | 待处理 |
@@ -246,9 +246,17 @@
 
 #### P0-1 易支付签名与商户校验
 
+[本站提交 af7cbcc7](https://github.com/c1cadaBob/NexusTok/commit/af7cbcc75e5c96ae511ec7da5ac3766def6b1e50)
+
 2026-12-27 变更前只支持 MD5。变更后保留旧配置，管理员可选 RSA。切换前需核对待支付订单，回调不降级。配置和订单边界见[支付说明](architecture/billing-and-quota.md#2026-12-27-易支付签名和商户校验)。
 
 使用临时双密钥和隔离主库、独立日志库执行 `TEST_MANAGE_USER_DIALECT=<sqlite|mysql|postgres> TEST_MANAGE_USER_SEPARATE_LOG_DB=1 GOMAXPROCS=4 go test -p 1 ./controller -run '^Test(Epay|Payment)' -count=1 -v`。SQLite 3.50.4、MySQL 8.2.0、PostgreSQL 15.19 全部通过。MySQL 和 PostgreSQL 使用本地容器及对应测试 DSN。覆盖私钥密文、商户不匹配、签名过期、降级拒绝、待付款、金额不符、重复投递和数据库写入失败。未接入真实支付平台。
+
+#### P0-2 Responses 搜索次数与计价
+
+2026-12-27 变更前原生 Responses 按输出项累计搜索，流式只看逐项事件，忽略上报次数和动作类型。变更后OpenAI 与 Azure 共用 JSON 和 SSE 终帧的 tool_usage.web_search.num_requests。非负整数按十进制精确读取，零次覆盖逐项计数，小数、负数和字符串回退。OpenAI 回退仅接受已完成的搜索，兼容省略状态或动作。日期版本归入标准或预览键。Azure 有效上报按 bing_web_search 单独计价，默认每千次 14 美元，沿用工具单价和管理员零价覆盖。其他渠道不采信此字段。
+
+执行 `GOMAXPROCS=4 go test -p 2 ./relay/channel/openai ./relay/common ./setting/operation_setting ./service -count=1`，以及前端工具价格校验测试和类型检查。覆盖仅终帧、重复事件、超长指数、下溢和供应商差异。
 
 ## 逐项清单
 
@@ -416,9 +424,9 @@
 | 136 | 12-23 | [ba83a025](https://github.com/QuantumNous/new-api/commit/ba83a025c253a3d213ff355591094857a140983d) | 支付 | Stripe 结账使用实际折扣与数量 | 已修复（Stripe 结账按分组、折扣和数量计算，核对币种最小单位及会话小计） |
 | 137 | 12-23 | [eeed74f5](https://github.com/QuantumNous/new-api/commit/eeed74f5f06ab150c11d6b69f034a904b857b692) | 运维 | Compose 增加三分钟优雅停机期 | 已修复 |
 | 138 | 12-23 | [e608ed09](https://github.com/QuantumNous/new-api/commit/e608ed091293e2a3871a91fafc05de06fe127527) | 支付 | Pancake 查询订单暂时失败时触发回调重试 | 已修复（Pancake 充值和订阅查询故障返回 503，履约失败返回 500，订单不符不发放） |
-| 139 | 12-23 | [97eef98d](https://github.com/QuantumNous/new-api/commit/97eef98d8faba96203a11c0f8ac6be4bb1ac5c51) | 计费 | Responses 按工具用量统计搜索次数 | 专项迁移（本站无上游的供应商用量覆盖接口，需同时实现有效零值、计数上界和动作筛选） |
+| 139 | 12-23 | [97eef98d](https://github.com/QuantumNous/new-api/commit/97eef98d8faba96203a11c0f8ac6be4bb1ac5c51) | 计费 | Responses 按工具用量统计搜索次数 | 已修复（精确计数、动作过滤与上限） |
 | 140 | 12-23 | [b373c5fe](https://github.com/QuantumNous/new-api/commit/b373c5feed4867f920b82c325d2a5cbe8bea603e) | 计费 | Imagen 和即梦按交付图片数结算 | 专项迁移（需核对 Imagen、即梦部分成功与重复图片的判定，避免仅改变结算一侧） |
-| 141 | 12-24 | [bce0802e](https://github.com/QuantumNous/new-api/commit/bce0802e6b02de1c062065ae7a0284d184977898) | 计费 | 统一 Responses JSON 和 SSE 搜索计数 | 专项迁移（依赖第 139 项，需验证 JSON 和 SSE 终帧相同，区分 Azure 与其他提供商） |
+| 141 | 12-24 | [bce0802e](https://github.com/QuantumNous/new-api/commit/bce0802e6b02de1c062065ae7a0284d184977898) | 计费 | 统一 Responses JSON 和 SSE 搜索计数 | 已修复（原生 JSON 和 SSE 共用计数及 Azure 分支） |
 | 142 | 12-24 | [11976406](https://github.com/QuantumNous/new-api/commit/11976406b1851d6738819a501d01deb458555499) | 支付 | 统一多种支付提供方的报价和下单金额 | 已适配（按网关共用询价和下单计算，保留原响应并附带预计到账额度和已知币种，钱包丢弃过期报价） |
 | 143 | 12-24 | [3ed5604e](https://github.com/QuantumNous/new-api/commit/3ed5604e31c6f1275f904b11a0fb4f4cf76a9024) | 运维 | 隔离批量写入失败并在关闭前写回 | 已适配（用量和次数按行提交，已回滚行回队，提交结果不明告警对账，关闭时重试可确定回滚的行） |
 | 144 | 12-24 | [bd43861a](https://github.com/QuantumNous/new-api/commit/bd43861af9771240c5a09d288f9306a276a152d5) | 选配 | 新增 OpenCode 渠道 | 可选功能（新渠道需独立接入端点、请求转换、模型发现和计价规则） |

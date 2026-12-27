@@ -265,3 +265,78 @@ func TestOaiResponsesStreamHandlerDoesNotCountPartialImageEvent(t *testing.T) {
 
 	assert.Equal(t, 0, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolImageGeneration].CallCount)
 }
+
+func TestResponsesSearchCharges(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	oldTimeout := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+	const search = `{"type":"web_search_call","id":"s","status":"completed","action":{"type":"search"}}`
+	const page = `{"type":"web_search_call","id":"p","action":{"type":"open_page"}}`
+	const failed = `{"type":"web_search_call","status":"failed"}`
+	const preview = "web_search_preview"
+	const standard = "web_search"
+	const azure = constant.ChannelTypeAzure
+	const oai = constant.ChannelTypeOpenAI
+	for _, tc := range []struct {
+		name                 string
+		channel              int
+		declared, count, key string
+		want                 int
+	}{
+		{"精确上报覆盖", oai, "web_search_2025_08_26", "1.5e1", standard, 15},
+		{"预览版零次", oai, "web_search_preview_2025_03_11", "0e999999", preview, 0},
+		{"只有完成的搜索", oai, "web_search_2025_08_26", "null", standard, 1},
+		{"字符串无效", oai, preview, `"3"`, preview, 1},
+		{"负数无效", oai, standard, "-1", standard, 1},
+		{"小数不能近似整数", oai, standard, "2.9999999999999999999", standard, 1},
+		{"下溢不能清零", oai, standard, "1e-999999999999999999999", standard, 1},
+		{"超限审计", oai, standard, "1e99999999999999999999", standard, 10000},
+		{"Azure 按事务", azure, preview, "4", "bing_web_search", 4},
+		{"Azure 无上报沿用逐项", azure, preview, "null", preview, 3},
+		{"其他供应商不读上报", constant.ChannelTypeXai, standard, "0", standard, 3},
+	} {
+		for _, mode := range []string{"JSON", "逐项加终帧", "只有终帧"} {
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				info := &relaycommon.RelayInfo{DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: tc.channel, UpstreamModelName: "gpt-5.1"},
+					ResponsesUsageInfo: &relaycommon.ResponsesUsageInfo{BuiltInTools: map[string]*relaycommon.BuildInToolInfo{tc.declared: {ToolName: tc.declared}}},
+				}
+				body := `{"status":"completed","output":[` + search + "," + page + "," + failed + `],"tool_usage":{"web_search":{"num_requests":` + tc.count + `}}}`
+				contentType := "application/json"
+				if mode != "JSON" {
+					contentType = "text/event-stream"
+					body = `data: {"type":"response.done","response":` + body + "}\n\ndata: [DONE]\n\n"
+					if mode == "逐项加终帧" {
+						item := `data: {"type":"response.output_item.done","output_index":0,"item":` + search + "}\n\n"
+						body = item + item + body
+					}
+				}
+				resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{"Content-Type": {contentType}}}
+				if mode == "JSON" {
+					_, err := OaiResponsesHandler(ctx, info, resp)
+					require.Nil(t, err)
+				} else {
+					_, err := OaiResponsesStreamHandler(ctx, info, resp)
+					require.Nil(t, err)
+				}
+				charges := map[string]int{}
+				for name, tool := range info.BuiltInTools {
+					if tool.CallCount != 0 {
+						charges[name] = tool.CallCount
+					}
+				}
+				if tc.want == 0 {
+					assert.Empty(t, charges)
+				} else {
+					assert.Equal(t, map[string]int{tc.key: tc.want}, charges)
+				}
+				if tc.want == 10000 {
+					require.NotNil(t, info.QuotaClamp)
+					assert.Equal(t, 10000, info.QuotaClamp.Clamped)
+				}
+			})
+		}
+	}
+}

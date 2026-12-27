@@ -40,11 +40,11 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 	// compute usage
 	usage := relayconvert.NormalizeResponsesUsage(responsesResponse.Usage)
-	// Count actual tool invocations from Output (not tool declarations).
+	var search responsesSearchUsage
+	search.snapshot(info, &responsesResponse, responseBody)
+	search.commit(info)
 	for _, output := range responsesResponse.Output {
 		switch output.Type {
-		case dto.BuildInCallWebSearchCall:
-			info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
 		case dto.BuildInCallFileSearchCall:
 			info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
 		case dto.BuildInCallFunctionCall:
@@ -74,6 +74,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	var usage = &dto.Usage{}
 	var responseTextBuilder strings.Builder
+	var search responsesSearchUsage
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	imageCommitted := false
 	failed := false
@@ -92,6 +93,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			usage = dto.MergeUsageNonZero(usage, relayconvert.NormalizeResponsesUsage(streamResponse.Response.Usage))
 		}
 		if responsesFailed(&streamResponse) {
+			search.snapshot(info, nil, common.StringToByteSlice(data))
 			failed = true
 			imageCounter.Reset()
 			imageCounter.Commit(info)
@@ -108,6 +110,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		if streamResponse.Type == "response.completed" || streamResponse.Type == "response.done" || streamResponse.Type == "response.incomplete" {
 			info.StreamTerminal = true
+			search.snapshot(info, streamResponse.Response, common.StringToByteSlice(data))
 		}
 
 		switch streamResponse.Type {
@@ -144,7 +147,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			if streamResponse.Item != nil {
 				switch streamResponse.Item.Type {
 				case dto.BuildInCallWebSearchCall:
-					info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
+					search.observe(info, streamResponse.Item, streamResponse.OutputIndex)
 				case dto.BuildInCallFileSearchCall:
 					info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
 				case dto.BuildInCallFunctionCall:
@@ -158,6 +161,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 	})
 
+	search.commit(info)
 	if usage.CompletionTokens == 0 {
 		// 计算输出文本的 token 数量
 		tempStr := responseTextBuilder.String()

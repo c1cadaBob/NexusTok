@@ -41,6 +41,7 @@ const (
 // constants, not a mutable package map or operator configuration.
 func seedHardcodedToolPrices(prices map[string]float64) {
 	prices["web_search"] = defaultWebSearchToolPrice
+	prices["bing_web_search"] = 14 // Azure 上报的 Bing 事务，每千次美元价格
 	prices["web_search_preview"] = defaultWebSearchPreviewToolPrice
 	prices["file_search"] = defaultFileSearchToolPrice
 	prices["google_search"] = defaultGoogleSearchToolPrice

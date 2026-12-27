@@ -11,7 +11,10 @@ import (
 	"github.com/c1cadaBob/NexusTok/setting/operation_setting"
 )
 
+const bingWebSearch = "bing_web_search"
+
 var reservedBillableToolNames = map[string]struct{}{
+	bingWebSearch:                   {},
 	dto.BuildInToolWebSearchPreview: {},
 	dto.BuildInToolWebSearch:        {},
 	dto.BuildInToolFileSearch:       {},
@@ -54,13 +57,42 @@ func (info *RelayInfo) CountBillableToolCall(itemType string, functionName strin
 }
 
 func resolveWebSearchToolName(tools map[string]*BuildInToolInfo) string {
-	if _, ok := tools[dto.BuildInToolWebSearchPreview]; ok {
-		return dto.BuildInToolWebSearchPreview
+	key := dto.BuildInToolWebSearchPreview
+	for name := range tools {
+		if name == dto.BuildInToolWebSearchPreview || strings.HasPrefix(name, "web_search_preview_") {
+			return dto.BuildInToolWebSearchPreview
+		}
+		if name == dto.BuildInToolWebSearch || strings.HasPrefix(name, "web_search_2") {
+			key = dto.BuildInToolWebSearch
+		}
 	}
-	if _, ok := tools[dto.BuildInToolWebSearch]; ok {
-		return dto.BuildInToolWebSearch
+	return key
+}
+
+// SetResponsesSearchCount 每次上游请求只提交一行搜索用量，避免重试或切换 Azure 时叠加旧计数。
+func (info *RelayInfo) SetResponsesSearchCount(count int, bing bool) {
+	if info.ResponsesUsageInfo == nil {
+		info.ResponsesUsageInfo = &ResponsesUsageInfo{}
 	}
-	return dto.BuildInToolWebSearchPreview
+	if info.BuiltInTools == nil {
+		info.BuiltInTools = make(map[string]*BuildInToolInfo)
+	}
+	key := resolveWebSearchToolName(info.BuiltInTools)
+	if bing {
+		key = bingWebSearch
+	}
+	for _, name := range []string{dto.BuildInToolWebSearch, dto.BuildInToolWebSearchPreview, bingWebSearch} {
+		if tool := info.BuiltInTools[name]; tool != nil {
+			tool.CallCount = 0
+		}
+	}
+	if count <= 0 {
+		return
+	}
+	if info.BuiltInTools[key] == nil {
+		info.BuiltInTools[key] = &BuildInToolInfo{ToolName: key}
+	}
+	info.BuiltInTools[key].CallCount = count
 }
 
 func (info *RelayInfo) incrementBillableToolCall(name string) {

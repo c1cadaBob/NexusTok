@@ -26,6 +26,7 @@ func TestToolPriceHardcodedFallbacksSurviveMissingOperatorConfig(t *testing.T) {
 
 	expectedDefaults := map[string]float64{
 		"web_search":         10,
+		"bing_web_search":    14,
 		"web_search_preview": 10,
 		"file_search":        2.5,
 		"google_search":      14,
