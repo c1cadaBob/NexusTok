@@ -27,6 +27,7 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(modelSyncHandler(model.SystemTaskTypeModelMetadataSync))
 	service.RegisterSystemTaskHandler(modelSyncHandler(model.SystemTaskTypeModelPricingSync))
 	service.RegisterSystemTaskHandler(upstreamSiteSyncHandler{})
+	service.RegisterSystemTaskHandler(platformSiteUsageCostSyncHandler{})
 	service.RegisterSystemTaskHandler(routingKeyRecoveryHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
@@ -85,6 +86,39 @@ func (upstreamSiteSyncHandler) Run(ctx context.Context, task *model.SystemTask, 
 		"success_count": successCount,
 		"failure_count": failureCount,
 	}
+	if err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, result, err)
+		return
+	}
+	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, result, nil)
+}
+
+type platformSiteUsageCostSyncHandler struct{}
+
+func (platformSiteUsageCostSyncHandler) Type() string {
+	return model.SystemTaskTypePlatformSiteUsageCost
+}
+
+func (platformSiteUsageCostSyncHandler) Enabled() bool {
+	if !common.GetEnvOrDefaultBool("PLATFORM_SITE_USAGE_COST_SYNC_TASK_ENABLED", true) {
+		return false
+	}
+	accounts, err := model.ListPlatformSiteUsageCostAccounts()
+	return err == nil && len(accounts) > 0
+}
+
+func (platformSiteUsageCostSyncHandler) Interval() time.Duration {
+	minutes := common.GetEnvOrDefault("PLATFORM_SITE_USAGE_COST_SYNC_TASK_INTERVAL_MINUTES", 5)
+	if minutes < 1 {
+		minutes = 5
+	}
+	return time.Duration(minutes) * time.Minute
+}
+
+func (platformSiteUsageCostSyncHandler) NewPayload() any { return nil }
+
+func (platformSiteUsageCostSyncHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	result, err := service.SyncPlatformSiteUsageCosts(ctx, time.Now().UTC())
 	if err != nil {
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, result, err)
 		return

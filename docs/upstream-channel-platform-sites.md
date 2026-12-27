@@ -1,7 +1,7 @@
 # 上游渠道与平台站点设计
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-26
+> 事实基线日期：2026-12-27
 > 主要代码来源：`model/upstream_channel.go`、`model/routing_key.go`、`service/upstream_site.go`、`controller/upstream_channel.go`、`controller/channel-test.go`
 > 关联架构文档：[`docs/architecture/relay-routing-and-conversion.md`](architecture/relay-routing-and-conversion.md)、[`docs/architecture/provider-capability-matrix.md`](architecture/provider-capability-matrix.md)、[`docs/architecture/data-cache-and-background-jobs.md`](architecture/data-cache-and-background-jobs.md)、[`平台站点资源获取比较`](platform-site-resource-acquisition-comparison.md)
 
@@ -1456,4 +1456,20 @@ usage 记录优先按精确请求 ID匹配。失败日志只记录脱敏阶段�
 
 **变更后** `service/platform_site_usage_cost.go` 以结算时刻为准。New API 的 `GET /api/log/self` 传 `type=2&p=1&page_size=100`，有响应 ID 时只附加 `request_id`，避免别名和时间过滤排除精确结果。无 ID 时才附加 `start_timestamp`、`end_timestamp` 和可用的 `model_name`。Sub2API 继续按 UTC 日期、模型分页，读取响应 `X-Client-Request-ID` 对应的 `client:<id>`。两者优先取日志的 `request_id`，缺失时兼容 `upstream_request_id`。模型筛选优先用已记录的映射后模型。
 
-首次查询成功但精确 ID 未命中，等待 250 毫秒补查一次，沿用 8 秒查询预算。无 ID 时仅接受结算前后 3 秒内的唯一同模型候选。权限拒绝、限流、重复匹配和无效响应不触发延迟补查。普通接口仅在 404 或 405 时向管理员路径回退。没有修改认证、资源同步或历史数据。参考入口为 New API 的 `middleware/request-id.go`、`model/log.go`、Sub2API 的 `service/gateway_usage_billing.go` 及 all-api-hub 的 `services/history/usageHistory/sync.ts`。
+首次查询成功但精确 ID 未命中，按 250 毫秒、750 毫秒和 1.5 秒间隔补查，沿用 8 秒总预算。无 ID 时仍只接受结算前后 3 秒内的唯一同模型候选。权限拒绝、限流、重复匹配和无效响应不触发请求内补查。普通接口仅在 404 或 405 时向管理员路径回退。没有修改用户扣费或历史估算。
+
+## 2026-12-27 上游成本延迟对账与会话节流
+
+**变更前** 即时查询最多等 250 毫秒，上游记录稍晚落库的请求永久保留估算。NewAPI 平台账号 1 的生产观察中，v0.2.12 启动后最初观察到的会话签发限流请求均回退估算。Sub2API 仍使用同一条即时关联和分页路径。
+
+**变更后** 对可信精确请求 ID 的空结果或无匹配结果，在最多 2.5 秒内执行最多 3 次延迟补查。单个 Relay 等待超时仍为 8 秒。每个适配器仍使用原有普通用户查询路径，仅在真实 `404/405` 路由缺失时回退；权限失败、`429`、歧义和非法记录不触发即时重试。模型和三秒模糊匹配窗口不扩大，避免扩大串单成本风险。
+
+密码或临时令牌会话的基础进程内缓存期为 15 分钟。已知更短的 Token 到期时间仍优先，并预留 30 秒失效提前量。`AUTH_SESSION_ISSUANCE_LIMIT` 进入 30 分钟冷却。认证会话不跨节点共享，不写入密码凭据、日志或 Redis。生产渠道 1 为 NewAPI、`password` 认证。遇到签发限流时，推荐管理员在上游控制台核实后配置现有 Access Token 或专用只读 Cookie，避免把频繁密码登录当成恢复办法。
+
+本会话策略参考 OWASP ASVS 5.0.0 V6.3.1、V7.2.1、V7.3.1 和 V7.3.2。验证仍由平台自己的认证 API 完成。缓存期限受平台令牌绝对到期限制，遇到身份失效立即丢弃并重新认证。NewAPI 的上游认证限流不被重试绕过，`429` 被抑制 30 分钟。这里不声称覆盖上游 MFA、泄漏通知或平台会话撤销等控制。
+
+新注册的 `platform_site_usage_cost` 系统任务每 5 分钟处理已完成的 UTC 五分钟窗口。未匹配的窗口最多再处理三次，间隔五分钟。异步补查仍只能按唯一精确请求 ID，或现有的无 ID 严格模型/时间匹配写入真实成本。迟到的上游日志可在即时超时后修正估算值；已确认的真实成本仍不能被估算覆盖。任务仅在存在 NewAPI/Sub2API 渠道时启用，可通过 `PLATFORM_SITE_USAGE_COST_SYNC_TASK_ENABLED=false` 关闭，默认间隔可由 `PLATFORM_SITE_USAGE_COST_SYNC_TASK_INTERVAL_MINUTES` 调整，最小一分钟。
+
+为兼容可核实的 NewAPI 家族日志接口变体，成本列表请求同时携带 `type/p/page_size` 和 `log_type/page/size`。现有官方 New API 读取前一组字段，all-api-hub 的 DoneHub 变体读取后一组字段；响应列表接受 `data.items`、根级 `data[]`、`data.data[]` 及等价 `items/list/results` 命名，分页接受 `pages/total_pages` 和 `total_count/totalCount + page_size/size`。未知的响应键仍不会被解释为成本字段，成本记录还必须通过现有金额与关联验证。
+
+本功能没有新增或改变供应商、Endpoint、认证权限、成本单位、用户扣费规则或日志库结构。生产只读核对显示 Sub2API 渠道 5 已观察到的请求全部关联真实成本，主要缺口集中在 NewAPI 渠道 1 的历史空结果和认证会话限流。旧有统计不能当作部署后或所有平台的成功率承诺。New API 普通账号 `/api/log/self` 和 Sub2API 用户 `/api/v1/usage` 的参数、响应字段和权限分别以 `/opt/project/new-api-main`、`/opt/project/sub2api-main` 真实实现为准；all-api-hub 变体结构不自动等同本站已支持协议。

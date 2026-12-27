@@ -1215,4 +1215,10 @@ Origin、Capture ID 校验的失败消息。失败不调用完成接口、不创
 
 **变更前** 重试选渠后，上次响应的优先 ID 可能挡住本次的标准响应头。长流按起始时间查账时易落入本地估算。
 
-**变更后** `PreparePlatformSiteRelayRequest` 清除前次响应 ID、来源标记和已携带成本，保留本站请求 ID。每次结算以当前平台和实际映射模型查账。精确 ID 没有命中时最多延迟补查一次，仍未命中则保留估算。仅缺少 ID 时按结算前后 3 秒唯一匹配。管理员在橙色金额上可查看原因，绿色为上游实值。密钥倍率快照、优先级为零时跨渠道同档、其他优先级、权重、健康样本和重试顺序均不变。详见[平台成本](upstream-channel-platform-sites.md#2026-12-27-长请求的上游成本关联)。
+**变更后** `PreparePlatformSiteRelayRequest` 清除前次响应 ID、来源标记和已携带成本，保留本站请求 ID。每次结算以当前平台和实际映射模型查账。精确 ID 没有命中时在 2.5 秒内最多补查三次，未即时命中继续由后台成本窗口重试，仍无法安全确认则保留估算。仅缺少 ID 时按结算前后 3 秒唯一匹配。管理员在橙色金额上可查看原因，绿色为上游实值。密钥倍率快照、优先级为零时跨渠道同档、其他优先级、权重、健康样本和重试顺序均不变。详见[平台成本](upstream-channel-platform-sites.md#2026-12-27-长请求的上游成本关联)和[延迟对账](upstream-channel-platform-sites.md#2026-12-27-上游成本延迟对账与会话节流)。
+
+## 2026-12-27 上游成本延迟对账
+
+**变更前** `lookupPlatformSiteUsageCost` 精确关联失败只等待 250 毫秒再查询一次，异步用量日志写入较慢时，管理员看到倍率估算。NewAPI 密码会话缓存 10 分钟时也可能遭遇上游会话签发限流。
+
+**变更后** 有精确 ID 时按最多 3 个等待间隔补查，总计不超过 2.5 秒；NewAPI/Sub2API 的成本会话默认缓存 15 分钟，尊重已知 Token 过期时间，NewAPI `AUTH_SESSION_ISSUANCE_LIMIT` 冷却 30 分钟。后台 SystemTask 每五分钟重新匹配近期消费日志，最多重试三轮，并只让可靠上游 ID 或现有无 ID 唯一匹配覆盖估算。失败原因仍写管理员日志 `other.admin_info.upstream_cost_fallback_reason/status/code`，成功来源仍为 `upstream_cost_source=upstream`。没有改变候选过滤、密钥可用模型、优先级、权重或失败回退。

@@ -29,13 +29,18 @@ const (
 	platformSiteUsageCostMaxPages               = 1000
 	platformSiteUsageCostBatchWindows           = 24
 	platformSiteUsageCostLookupTimeout          = 8 * time.Second
-	platformSiteUsageCostWriteDelay             = 250 * time.Millisecond
 	platformSiteUsageCostMatchWindowSeconds     = int64(3)
 	platformSiteUsageCostMatchWindow            = 3 * time.Second
-	platformSiteUsageCostSessionTTL             = 10 * time.Minute
+	platformSiteUsageCostSessionTTL             = 15 * time.Minute
 	platformSiteUsageCostSessionExpirySkew      = 30 * time.Second
-	platformSiteUsageCostSessionFailureCooldown = time.Minute
+	platformSiteUsageCostSessionFailureCooldown = 30 * time.Minute
 )
+
+var platformSiteUsageCostRetryDelays = [...]time.Duration{
+	250 * time.Millisecond,
+	750 * time.Millisecond,
+	1500 * time.Millisecond,
+}
 
 type platformSiteUsageCostRecord struct {
 	requestID  string
@@ -283,14 +288,14 @@ func lookupPlatformSiteUsageCost(ctx context.Context, account *model.PlatformSit
 		if !hasID && account.Platform == model.PlatformSub2API && diagnostic.reason != model.PlatformSiteUsageCostFallbackAmbiguousMatch {
 			diagnostic.reason = model.PlatformSiteUsageCostFallbackRequestIDUnavailable
 		}
-		if !hasID || attempt > 0 || (diagnostic.reason != model.PlatformSiteUsageCostFallbackRequestIDNoMatch &&
+		if !hasID || attempt >= len(platformSiteUsageCostRetryDelays) || (diagnostic.reason != model.PlatformSiteUsageCostFallbackRequestIDNoMatch &&
 			diagnostic.reason != model.PlatformSiteUsageCostFallbackEmptyResult) {
 			return nil, diagnostic, nil
 		}
 		select {
 		case <-ctx.Done():
 			return nil, platformSiteUsageCostDiagnosticFromError(ctx.Err()), ctx.Err()
-		case <-time.After(platformSiteUsageCostWriteDelay):
+		case <-time.After(platformSiteUsageCostRetryDelays[attempt]):
 		}
 	}
 }
@@ -968,10 +973,13 @@ func fetchNewAPIUsageCosts(
 	for page := 1; page <= platformSiteUsageCostMaxPages; page++ {
 		query := url.Values{
 			"type":            {strconv.Itoa(model.LogTypeConsume)},
+			"log_type":        {strconv.Itoa(model.LogTypeConsume)},
 			"start_timestamp": {strconv.FormatInt(start-platformSiteUsageCostMatchWindowSeconds, 10)},
 			"end_timestamp":   {strconv.FormatInt(end+platformSiteUsageCostMatchWindowSeconds, 10)},
 			"p":               {strconv.Itoa(page)},
+			"page":            {strconv.Itoa(page)},
 			"page_size":       {strconv.Itoa(platformSiteUsageCostPageSize)},
+			"size":            {strconv.Itoa(platformSiteUsageCostPageSize)},
 		}
 		payload, err := platformSiteRequest(ctx, session, http.MethodGet, usagePath, query, nil)
 		if err != nil && usagePath == "/api/log/self" && platformSiteUsageCostRouteFallback(err) {
@@ -1013,8 +1021,11 @@ func fetchNewAPIUsageCostsOnce(
 	}
 	query := url.Values{
 		"type":      {strconv.Itoa(model.LogTypeConsume)},
+		"log_type":  {strconv.Itoa(model.LogTypeConsume)},
 		"p":         {"1"},
+		"page":      {"1"},
 		"page_size": {strconv.Itoa(platformSiteUsageCostPageSize)},
+		"size":      {strconv.Itoa(platformSiteUsageCostPageSize)},
 	}
 	if upstreamRequestID != "" {
 		// New API 的 request_id 唯一定位这一跳，不能再用本地别名或时钟排除它。
@@ -1056,22 +1067,57 @@ func usageCostPage(payload any) ([]any, int, error) {
 	if !ok {
 		return nil, 0, ErrPlatformSiteResponse
 	}
-	data, ok := object["data"].(map[string]any)
-	if !ok {
+	metadata := object
+	var items []any
+	switch data := object["data"].(type) {
+	case map[string]any:
+		metadata = data
+		for _, key := range []string{"items", "data", "list", "results"} {
+			if values, ok := data[key].([]any); ok {
+				items = values
+				break
+			}
+		}
+	case []any:
+		items = data
+	default:
+		for _, key := range []string{"items", "list", "results"} {
+			if values, ok := object[key].([]any); ok {
+				items = values
+				break
+			}
+		}
+	}
+	if items == nil {
 		return nil, 0, ErrPlatformSiteResponse
 	}
-	items, ok := data["items"].([]any)
-	if !ok {
-		return nil, 0, ErrPlatformSiteResponse
+	pagesValue := firstMapValue(metadata, "pages", "page_count", "total_page", "totalPage")
+	if pagesValue == nil {
+		pagesValue = firstMapValue(object, "pages", "page_count", "total_page", "totalPage")
 	}
-	pages := numericInt(data["pages"])
+	pages := numericInt(pagesValue)
 	if pages == 0 {
-		pages = numericInt(data["total_pages"])
+		pagesValue = firstMapValue(metadata, "total_pages", "totalPages")
+		if pagesValue == nil {
+			pagesValue = firstMapValue(object, "total_pages", "totalPages")
+		}
+		pages = numericInt(pagesValue)
 	}
 	if pages == 0 {
-		total := numericInt(data["total"])
-		pageSize := numericInt(data["page_size"])
-		if total > 0 && pageSize > 0 {
+		totalValue := firstMapValue(metadata, "total", "total_count", "totalCount")
+		if totalValue == nil {
+			totalValue = firstMapValue(object, "total", "total_count", "totalCount")
+		}
+		total := numericInt(totalValue)
+		pageSizeValue := firstMapValue(metadata, "page_size", "pageSize", "size")
+		if pageSizeValue == nil {
+			pageSizeValue = firstMapValue(object, "page_size", "pageSize", "size")
+		}
+		pageSize := numericInt(pageSizeValue)
+		if pageSize == 0 {
+			pageSize = platformSiteUsageCostPageSize
+		}
+		if total > 0 {
 			pages = total / pageSize
 			if total%pageSize > 0 {
 				pages++

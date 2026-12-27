@@ -360,6 +360,9 @@ func TestFetchNewAPIUsageCostsUsesSelfAndOnlyFallsBackForMissingRoute(t *testing
 				writer.Header().Set("Content-Type", "application/json")
 				switch request.URL.Path {
 				case "/api/log/self":
+					assert.Equal(t, strconv.Itoa(model.LogTypeConsume), request.URL.Query().Get("log_type"))
+					assert.Equal(t, "1", request.URL.Query().Get("page"))
+					assert.Equal(t, "100", request.URL.Query().Get("size"))
 					if testCase.selfStatus != http.StatusOK {
 						http.Error(writer, `{"message":"forbidden"}`, testCase.selfStatus)
 						return
@@ -485,6 +488,13 @@ func TestPlatformSiteUsageCostPasswordSessionReuseExpiryAndSessionLimitCooldown(
 	)
 	require.NoError(t, err)
 	require.Len(t, records, 1)
+	platformSiteUsageCostSessionCache.Lock()
+	entry := platformSiteUsageCostSessionCache.entries[channelID]
+	platformSiteUsageCostSessionCache.Unlock()
+	require.NotNil(t, entry)
+	entry.mu.Lock()
+	assert.False(t, entry.expiresAt.Before(time.Now().Add(14*time.Minute)))
+	entry.mu.Unlock()
 	_, err = fetchPlatformSiteUsageCostRecordsOnce(
 		context.Background(), account, createdAt, "", "newapi-upstream-request", "gpt-test",
 	)
@@ -492,10 +502,6 @@ func TestPlatformSiteUsageCostPasswordSessionReuseExpiryAndSessionLimitCooldown(
 	assert.Equal(t, 1, serverLoginRequests)
 	assert.Equal(t, 2, usageRequests)
 
-	platformSiteUsageCostSessionCache.Lock()
-	entry := platformSiteUsageCostSessionCache.entries[channelID]
-	platformSiteUsageCostSessionCache.Unlock()
-	require.NotNil(t, entry)
 	entry.mu.Lock()
 	entry.expiresAt = time.Now().Add(-time.Second)
 	entry.mu.Unlock()
@@ -527,6 +533,13 @@ func TestPlatformSiteUsageCostPasswordSessionReuseExpiryAndSessionLimitCooldown(
 	require.Error(t, err)
 	assert.ErrorIs(t, err, ErrPlatformSiteSessionLimit)
 	assert.Equal(t, 1, serverLoginRequests)
+	platformSiteUsageCostSessionCache.Lock()
+	entry = platformSiteUsageCostSessionCache.entries[channelID]
+	platformSiteUsageCostSessionCache.Unlock()
+	require.NotNil(t, entry)
+	entry.mu.Lock()
+	assert.False(t, entry.authFailureUntil.Before(time.Now().Add(29*time.Minute)))
+	entry.mu.Unlock()
 }
 
 func TestPlatformSiteUsageCostRequestUsesExactIDOnceAndKeepsErrorAtZero(t *testing.T) {
@@ -711,13 +724,18 @@ func TestPlatformSiteUsageCostRequestUsesExactIDOnceAndKeepsErrorAtZero(t *testi
 func TestPlatformSiteUsageCostPaginationReadsAllNewAPIPages(t *testing.T) {
 	requestedPages := make([]string, 0, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		page := request.URL.Query().Get("p")
+		page := request.URL.Query().Get("page")
+		assert.Equal(t, page, request.URL.Query().Get("p"))
+		assert.Equal(t, "2", request.URL.Query().Get("log_type"))
+		assert.Equal(t, "2", request.URL.Query().Get("type"))
+		assert.Equal(t, "100", request.URL.Query().Get("size"))
+		assert.Equal(t, "100", request.URL.Query().Get("page_size"))
 		requestedPages = append(requestedPages, page)
 		if page == "1" {
-			_, _ = writer.Write([]byte(`{"success":true,"data":{"page":1,"page_size":100,"total":101,"pages":2,"items":[{"upstream_request_id":"r-1","model_name":"gpt-test","created_at":1791900601,"quota":100}]}}`))
+			_, _ = writer.Write([]byte(`{"success":true,"data":[{"upstream_request_id":"r-1","model_name":"gpt-test","created_at":1791900601,"quota":100}],"total_count":101}`))
 			return
 		}
-		_, _ = writer.Write([]byte(`{"success":true,"data":{"page":2,"page_size":100,"total":101,"pages":2,"items":[{"upstream_request_id":"r-2","model_name":"gpt-test","created_at":1791900602,"quota":200}]}}`))
+		_, _ = writer.Write([]byte(`{"success":true,"data":[{"upstream_request_id":"r-2","model_name":"gpt-test","created_at":1791900602,"quota":200}],"total_count":101}`))
 	}))
 	defer server.Close()
 
@@ -738,6 +756,50 @@ func TestPlatformSiteUsageCostPaginationReadsAllNewAPIPages(t *testing.T) {
 	assert.Equal(t, []string{"1", "2"}, requestedPages)
 	assert.Equal(t, int64(100), records[0].cost)
 	assert.Equal(t, int64(200), records[1].cost)
+}
+
+func TestUsageCostPageSupportsCompatibleNewAPIEnvelopes(t *testing.T) {
+	item := map[string]any{"request_id": "compatible-request"}
+	for _, testCase := range []struct {
+		name      string
+		payload   map[string]any
+		wantPages int
+	}{
+		{
+			name:      "flat array",
+			wantPages: 2,
+			payload: map[string]any{
+				"data":        []any{item},
+				"total_count": 101,
+			},
+		},
+		{
+			name:      "nested array",
+			wantPages: 3,
+			payload: map[string]any{
+				"data": map[string]any{
+					"data":       []any{item},
+					"totalCount": 201,
+					"size":       100,
+				},
+			},
+		},
+		{
+			name:      "root pagination metadata",
+			wantPages: 2,
+			payload: map[string]any{
+				"data":        map[string]any{"items": []any{item}},
+				"total_count": 101,
+			},
+		},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			items, pages, err := usageCostPage(testCase.payload)
+			require.NoError(t, err)
+			assert.Equal(t, []any{item}, items)
+			assert.Equal(t, testCase.wantPages, pages)
+		})
+	}
 }
 
 func TestPlatformSiteUsageCostMatchingPrefersIDsAndRejectsAmbiguity(t *testing.T) {
@@ -8541,7 +8603,7 @@ func TestPlatformSiteUsageCostSettlementDatabaseMatrix(t *testing.T) {
 				now := time.Now().Unix()
 				end, _ := strconv.ParseInt(q.Get("end_timestamp"), 10, 64)
 				// 模拟按落账时间过滤，并在下一次查询才可见的流式日志。
-				if end > 0 && end < now || q.Get("request_id") == "delayed" && n == 1 || q.Get("model_name") == "alias" {
+				if end > 0 && end < now || q.Get("request_id") == "delayed" && n < 3 || q.Get("model_name") == "alias" {
 					_, _ = io.WriteString(w, `{"success":true,"data":{"items":[]}}`)
 					return
 				}
@@ -8579,9 +8641,9 @@ func TestPlatformSiteUsageCostSettlementDatabaseMatrix(t *testing.T) {
 			wantReason string
 		}{
 			{"immediate", 1, ""},
-			{"delayed", 2, ""},
+			{"delayed", 3, ""},
 			{"", 1, ""},
-			{"missing", 2, model.PlatformSiteUsageCostFallbackRequestIDNoMatch},
+			{"missing", 4, model.PlatformSiteUsageCostFallbackRequestIDNoMatch},
 			{"denied", 1, model.PlatformSiteUsageCostFallbackPermissionDenied},
 			{"duplicate", 1, model.PlatformSiteUsageCostFallbackAmbiguousMatch},
 		} {
