@@ -1473,3 +1473,9 @@ usage 记录优先按精确请求 ID匹配。失败日志只记录脱敏阶段�
 为兼容可核实的 NewAPI 家族日志接口变体，成本列表请求同时携带 `type/p/page_size` 和 `log_type/page/size`。现有官方 New API 读取前一组字段，all-api-hub 的 DoneHub 变体读取后一组字段；响应列表接受 `data.items`、根级 `data[]`、`data.data[]` 及等价 `items/list/results` 命名，分页接受 `pages/total_pages` 和 `total_count/totalCount + page_size/size`。未知的响应键仍不会被解释为成本字段，成本记录还必须通过现有金额与关联验证。
 
 本功能没有新增或改变供应商、Endpoint、认证权限、成本单位、用户扣费规则或日志库结构。生产只读核对显示 Sub2API 渠道 5 已观察到的请求全部关联真实成本，主要缺口集中在 NewAPI 渠道 1 的历史空结果和认证会话限流。旧有统计不能当作部署后或所有平台的成功率承诺。New API 普通账号 `/api/log/self` 和 Sub2API 用户 `/api/v1/usage` 的参数、响应字段和权限分别以 `/opt/project/new-api-main`、`/opt/project/sub2api-main` 真实实现为准；all-api-hub 变体结构不自动等同本站已支持协议。
+
+## 2026-12-27 使用日志上游成本权限
+
+**变更前** 使用日志按管理视图决定能否看成本。
+
+**变更后** 只有 root 可读取列表成本和汇总。个人视图仅附加 `other.admin_info.upstream_cost` 与 `upstream_cost_source`，全部视图还可查估算原因。切换范围只读取本地数据，不触发上游访问。

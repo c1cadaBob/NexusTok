@@ -643,14 +643,15 @@ type Stat struct {
 	Tpm   int `json:"tpm"`
 }
 
-// SumUserUsedQuota 将查询限定到登录账号，改名后也能统计原有消费记录。
-func (f LogFilter) SumUserUsedQuota(userID int) (Stat, error) {
+// ForUser 按个人日志列表的范围限定用量与成本，账号改名后仍包含原有记录。
+func (f LogFilter) ForUser(userID int) (LogFilter, error) {
 	if userID <= 0 {
-		return Stat{}, errors.New("无效的用户 ID")
+		return LogFilter{}, errors.New("无效的用户 ID")
 	}
 	f.userID = userID
 	f.Username = ""
-	return f.SumUsedQuota()
+	f.Channel = 0
+	return f, nil
 }
 
 func (f LogFilter) SumUsedQuota() (stat Stat, err error) {

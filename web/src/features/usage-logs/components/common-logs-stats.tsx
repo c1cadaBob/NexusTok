@@ -50,12 +50,22 @@ function StatBadge(props: {
 
 export function CommonLogsStats() {
   const { t } = useTranslation()
-  const { isAdminView: isAdmin } = useLogsViewScope()
+  const {
+    isAdminView: isAdmin,
+    canViewUpstreamCost,
+    viewerId,
+  } = useLogsViewScope()
   const searchParams = route.useSearch()
   const { sensitiveVisible } = useUsageLogsContext()
 
   const { data: stats, isLoading } = useQuery({
-    queryKey: ['usage-logs-stats', isAdmin, searchParams],
+    queryKey: [
+      'usage-logs-stats',
+      isAdmin,
+      viewerId,
+      canViewUpstreamCost,
+      searchParams,
+    ],
     queryFn: async () => {
       const params = buildApiParams({
         page: 1,
@@ -73,14 +83,15 @@ export function CommonLogsStats() {
         ? result.data || DEFAULT_LOG_STATS
         : DEFAULT_LOG_STATS
     },
-    placeholderData: (previousData) => previousData,
   })
 
   if (isLoading) {
     return (
       <div className='flex flex-wrap items-center gap-2'>
         <Skeleton className='h-7 w-[150px] rounded-md' />
-        {isAdmin && <Skeleton className='h-7 w-[150px] rounded-md' />}
+        {canViewUpstreamCost && (
+          <Skeleton className='h-7 w-[150px] rounded-md' />
+        )}
         <Skeleton className='h-7 w-[100px] rounded-md' />
         <Skeleton className='h-7 w-[120px] rounded-md' />
       </div>
@@ -97,7 +108,7 @@ export function CommonLogsStats() {
         value={sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••'}
         accent='bg-sky-500/70'
       />
-      {isAdmin && (
+      {canViewUpstreamCost && (
         <StatBadge
           label={t('Upstream Cost')}
           value={sensitiveVisible ? upstreamCost : '••••'}

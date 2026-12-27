@@ -58,12 +58,13 @@ const log = usageLogSchema.parse({
 })
 
 function Fixture(props: {
+  root?: boolean
   admin?: boolean
   visibility?: VisibilityState
   logs?: UsageLog[]
   loading?: boolean
 }) {
-  const columns = useCommonLogsColumns(props.admin ?? true, false)
+  const columns = useCommonLogsColumns(props.admin ?? true, props.root ?? false)
   const context = useUsageLogsContext()
   const table = useReactTable({
     data: props.logs ?? [log],
@@ -172,7 +173,7 @@ it('keeps input, output and cache quantities readable without empty metric cells
   expect(screen.getByText('Cache ↑ 200')).toBeVisible()
 })
 
-it('shows the upstream cost beside the fee on mobile for administrators', () => {
+it.each([true, false])('移动端 root 可查看成本，全部视图 %s', (admin) => {
   const logWithCost = {
     ...log,
     other: JSON.stringify({
@@ -182,7 +183,7 @@ it('shows the upstream cost beside the fee on mobile for administrators', () => 
       },
     }),
   }
-  renderLogs({ logs: [logWithCost] })
+  renderLogs({ root: true, admin, logs: [logWithCost] })
 
   expect(screen.getByText('Fee')).toBeVisible()
   expect(screen.getByText('Upstream Cost')).toBeVisible()
@@ -193,7 +194,7 @@ it('shows the upstream cost beside the fee on mobile for administrators', () => 
   ).toBeVisible()
 })
 
-it('hides upstream cost on mobile in the self view', () => {
+it.each([true, false])('移动端非 root 隐藏成本，全部视图 %s', (admin) => {
   const logWithCost = {
     ...log,
     other: JSON.stringify({
@@ -203,7 +204,7 @@ it('hides upstream cost on mobile in the self view', () => {
       },
     }),
   }
-  renderLogs({ admin: false, logs: [logWithCost] })
+  renderLogs({ admin, logs: [logWithCost] })
   expect(screen.queryByText('Upstream Cost')).not.toBeInTheDocument()
 })
 
@@ -246,7 +247,9 @@ it.each([false, true])(
 it('retains the user avatar and model badge in the mobile summary', () => {
   renderLogs()
   expect(screen.getByText('P')).toBeVisible()
-  const modelButton = screen.getByRole('button', { name: `Model: ${longName}` })
+  const modelButton = screen.getByRole('button', {
+    name: `Model: ${longName}`,
+  })
   expect(modelButton.querySelector('[data-slot="status-badge"]')).not.toBeNull()
 })
 

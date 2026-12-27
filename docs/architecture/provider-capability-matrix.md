@@ -701,3 +701,9 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 **变更前** NewAPI/Sub2API 的平台日志只在请求结束时做有限次数关联，异步日志迟到或登录会话限流后没有持续补偿。
 
 **变更后** 仍只对显式适配的 NewAPI `/api/log/self`、`/api/log/` 和 Sub2API `/api/v1/usage`、`/api/v1/admin/usage` 路径发起管理面查询。按登录权限分别读取普通用户资源，只有现有 `404/405` 路由缺失语义允许管理员路径回退。New API 家族分页接受官方 `type/p/page_size` 与 all-api-hub 已记录的 DoneHub `log_type/page/size` 组合，响应支持官方 `data.items` 和该变体的 `data[]/total_count`。其他变体和授权仍须单独按参考源码核查，不能因为同类名称自动推断为已支持。精确 ID 延迟查询和后台五分钟成本窗口复用现有适配器，不增加供应商、Relay Endpoint、模型能力或计费方式。详见[平台站点成本诊断与补偿](../upstream-channel-platform-sites.md#2026-12-27-上游成本延迟对账与会话节流)。
+
+## 2026-12-27 使用日志上游成本权限
+
+**变更前** 站点成本向全部日志的管理员展示。
+
+**变更后** 站点成本只对 root 的全部和个人范围开放。此项只控制本站日志的展示和字段返回，不新增上游端点或改变平台权限。

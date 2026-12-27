@@ -770,7 +770,7 @@ export function useCommonLogsColumns(
         return <LogCostDisplay quota={quota} other={other} />
       },
     },
-    ...(isAdmin
+    ...(isRoot
       ? [
           {
             id: 'upstream_cost',

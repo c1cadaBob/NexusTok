@@ -651,7 +651,7 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 
 **变更前** 本人用量和速率按用户名过滤，改名会漏掉历史记录。
 
-**变更后** GET `/api/log/self/stat` 经 `UserAuth` 后由 `LogFilter.SumUserUsedQuota` 使用登录账号 ID，忽略外部用户名和用户 ID，拒绝无效身份。用量统计所选时段内的消费，RPM、TPM 统计最近 60 秒。管理员 `/api/log/stat` 仍支持用户名检索和上游成本。
+**变更后** GET `/api/log/self/stat` 经 `UserAuth` 后由 `LogFilter.ForUser` 使用登录账号 ID，忽略外部用户名和用户 ID，拒绝无效身份。用量统计所选时段内的消费，RPM、TPM 统计最近 60 秒。管理员 `/api/log/stat` 仍支持用户名检索，成本仅对 root 开放。
 
 ## 2026-12-26 模型广场与管理看板的分组范围
 
@@ -887,3 +887,9 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 **变更前** 平台站点成功结算后最多等 250 毫秒补查一次精确 ID。New API 等平台的异步用量日志晚于该时限写入时会一直保留估算。NewAPI 密码成本查询会话最多缓存 10 分钟，生产上观察到 `AUTH_SESSION_ISSUANCE_LIMIT`。
 
 **变更后** 即时查询对精确 ID 的空结果或无匹配结果，在最多 2.5 秒内按 250 毫秒、750 毫秒和 1.5 秒间隔补查。已知 Token 到期时间仍优先，平台会话仍只在单进程内按渠道序列化保护，不放入 Redis 或持久化凭据。未匹配窗口的后台重试恢复为主库 SystemTask，每 5 分钟读取一个已完成的 UTC 五分钟日志窗口并重试未命中项，最多重试三次。系统没有平台站点时不创建该任务。环境变量 `PLATFORM_SITE_USAGE_COST_SYNC_TASK_ENABLED` 控制开关，`PLATFORM_SITE_USAGE_COST_SYNC_TASK_INTERVAL_MINUTES` 控制间隔，默认开启、默认五分钟，间隔下限一分钟。成本仍只写主库，管理日志在查询时从该映射注入。
+
+## 2026-12-27 使用日志上游成本权限
+
+**变更前** 列表和统计仅按视图区分成本权限。
+
+**变更后** `LogFilter.ForUser` 让本人用量和成本共用登录 ID，忽略外部用户名、用户 ID 和渠道条件。只有 root 执行成本查询，继续复用同库子查询及独立日志库分批汇总。前端列表和统计缓存区分账号、范围与成本权限，切换范围不沿用其他范围的金额。

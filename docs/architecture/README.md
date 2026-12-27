@@ -332,3 +332,9 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 **变更前** 请求内快速补查后立即固定估值，NewAPI 会话缓存和最近日志窗口没有针对签发限流及异步落库持续补偿。
 
 **变更后** 见[平台站点接口、会话与成本匹配](../upstream-channel-platform-sites.md#2026-12-27-上游成本延迟对账与会话节流)、[成本窗口任务](data-cache-and-background-jobs.md#2026-12-27-上游成本延迟对账和会话缓存)、[结算来源边界](billing-and-quota.md#2026-12-27-上游成本迟到记录补偿)、[密钥日志字段](../key-routing-strategy.md#2026-12-27-上游成本延迟对账)及[无新增平台能力](provider-capability-matrix.md#2026-12-27-平台站点成本延迟对账)。管理员只能看到经可靠关联后的真实成本，不能凭倍率估算作真实上游账单。
+
+## 2026-12-27 使用日志上游成本权限
+
+**变更前** 管理员全部日志显示成本，root 切到个人范围后看不到成本。
+
+**变更后** 仅 root 可在两个范围查看上游成本。详见[身份与字段权限](./authentication-and-authorization.md)和[成本汇总](./billing-and-quota.md)。

@@ -942,7 +942,7 @@ Origin、Capture ID 校验的失败消息。失败不调用完成接口、不创
 
 **变更前** 本人用量和速率按用户名过滤，改名会漏掉历史记录。
 
-**变更后** GET `/api/log/self/stat` 经 `UserAuth` 后由 `LogFilter.SumUserUsedQuota` 使用登录账号 ID，忽略外部用户名和用户 ID，拒绝无效身份。用量统计所选时段内的消费，RPM、TPM 统计最近 60 秒。管理员 `/api/log/stat` 仍支持用户名检索和上游成本。
+**变更后** GET `/api/log/self/stat` 经 `UserAuth` 后由 `LogFilter.ForUser` 使用登录账号 ID，忽略外部用户名和用户 ID，拒绝无效身份。用量统计所选时段内的消费，RPM、TPM 统计最近 60 秒。管理员 `/api/log/stat` 仍支持用户名检索，成本仅对 root 开放。
 
 ## 2026-12-26 渠道标签与缓存重建
 
@@ -1222,3 +1222,9 @@ Origin、Capture ID 校验的失败消息。失败不调用完成接口、不创
 **变更前** `lookupPlatformSiteUsageCost` 精确关联失败只等待 250 毫秒再查询一次，异步用量日志写入较慢时，管理员看到倍率估算。NewAPI 密码会话缓存 10 分钟时也可能遭遇上游会话签发限流。
 
 **变更后** 有精确 ID 时按最多 3 个等待间隔补查，总计不超过 2.5 秒；NewAPI/Sub2API 的成本会话默认缓存 15 分钟，尊重已知 Token 过期时间，NewAPI `AUTH_SESSION_ISSUANCE_LIMIT` 冷却 30 分钟。后台 SystemTask 每五分钟重新匹配近期消费日志，最多重试三轮，并只让可靠上游 ID 或现有无 ID 唯一匹配覆盖估算。失败原因仍写管理员日志 `other.admin_info.upstream_cost_fallback_reason/status/code`，成功来源仍为 `upstream_cost_source=upstream`。没有改变候选过滤、密钥可用模型、优先级、权重或失败回退。
+
+## 2026-12-27 使用日志上游成本权限
+
+**变更前** 管理员在全部日志可读成本，root 在个人日志无法查看。
+
+**变更后** 仅 root 能在「用量」后查看当前筛选范围的成本，两种视图均显示。个人列表只按本人请求与渠道补充金额及来源，完整估算原因仅在全部视图可见。管理员、普通用户及令牌接口不返回成本。不改变密钥候选、优先级、权重或失败回退。

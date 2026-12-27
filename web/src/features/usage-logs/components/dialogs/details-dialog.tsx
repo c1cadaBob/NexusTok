@@ -164,6 +164,7 @@ function BillingBreakdown(props: {
   log: UsageLog
   other: LogOtherData
   isAdmin: boolean
+  canViewUpstreamCost: boolean
 }) {
   const { t } = useTranslation()
   const { log, other, isAdmin } = props
@@ -364,7 +365,7 @@ function BillingBreakdown(props: {
         value={formatLogQuota(log.quota)}
         mono
       />
-      {isAdmin &&
+      {props.canViewUpstreamCost &&
         typeof other.admin_info?.upstream_cost === 'number' &&
         Number.isFinite(other.admin_info.upstream_cost) &&
         (other.admin_info.upstream_cost_source === 'upstream' ||
@@ -917,7 +918,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
           </DetailSection>
         ) : null}
 
-        {props.isRoot && other?.root_info ? (
+        {props.isAdmin && props.isRoot && other?.root_info ? (
           <DetailSection label={t('Root Diagnostics')}>
             {other.root_info.task_plugin ? (
               <>
@@ -1160,6 +1161,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
             log={props.log}
             other={other}
             isAdmin={props.isAdmin}
+            canViewUpstreamCost={props.isRoot}
           />
         )}
 

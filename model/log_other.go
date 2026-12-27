@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/c1cadaBob/NexusTok/common"
 )
@@ -220,6 +221,15 @@ func normalizeLegacyRejectReason(values map[string]json.RawMessage) bool {
 	return true
 }
 
+// 兼容旧日志中的成本、来源和估算诊断，保留其他运营字段。
+func stripUpstreamCostFields(fields map[string]json.RawMessage) bool {
+	before := len(fields)
+	maps.DeleteFunc(fields, func(key string, _ json.RawMessage) bool {
+		return strings.HasPrefix(key, "upstream_cost")
+	})
+	return before != len(fields)
+}
+
 // formatLogOtherJSON applies the role projection while keeping untouched JSON
 // values as RawMessage. This preserves integers larger than JavaScript's safe
 // range instead of round-tripping them through float64.
@@ -236,7 +246,7 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 		return "{}"
 	}
 
-	changed := false
+	changed := visibility != logOtherVisibilityRoot && stripUpstreamCostFields(values)
 	if visibility == logOtherVisibilityUser {
 		for _, key := range []string{logOtherAdminInfoKey, logOtherRootInfoKey, logOtherAuditInfoKey} {
 			if _, exists := values[key]; exists {
@@ -251,8 +261,22 @@ func formatLogOtherJSON(value string, visibility logOtherVisibility) string {
 			}
 		}
 	} else {
-		changed = normalizeLegacyRejectReason(values)
+		changed = normalizeLegacyRejectReason(values) || changed
 		if visibility == logOtherVisibilityAdmin {
+			if raw, exists := values[logOtherAdminInfoKey]; exists {
+				var info map[string]json.RawMessage
+				if err := common.Unmarshal(raw, &info); err != nil {
+					delete(values, logOtherAdminInfoKey)
+					changed = true
+				} else if stripUpstreamCostFields(info) {
+					clean, err := common.Marshal(info)
+					if err != nil {
+						return "{}"
+					}
+					values[logOtherAdminInfoKey] = clean
+					changed = true
+				}
+			}
 			if _, exists := values[logOtherRootInfoKey]; exists {
 				delete(values, logOtherRootInfoKey)
 				changed = true

@@ -274,21 +274,10 @@ func createQuotaTestOperator(t *testing.T, db *gorm.DB, role int) model.User {
 	return operator
 }
 
-func TestPlatformSiteUsageCostIsOnlyAddedToAdminLogs(t *testing.T) {
+func TestPlatformSiteUsageCostIsOnlyAddedToRootLogs(t *testing.T) {
 	db := setupManageUserTestDB(t)
 	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Token{}, &model.PlatformSiteUsageCost{}))
-	logDB, _ := newAuditTestDatabase(t, "sqlite", "")
-	require.NoError(t, logDB.AutoMigrate(&model.Log{}))
-	previousLogDB := model.LOG_DB
-	previousMainType := common.MainDatabaseType()
-	previousLogType := common.LogDatabaseType()
-	model.LOG_DB = logDB
-	t.Cleanup(func() {
-		model.LOG_DB = previousLogDB
-		common.SetDatabaseTypes(previousMainType, previousLogType)
-	})
-	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
-
+	logDB := model.LOG_DB
 	channel := model.Channel{Name: "cost-log-channel"}
 	require.NoError(t, db.Create(&channel).Error)
 	require.NoError(t, logDB.Create(&model.Log{
@@ -301,7 +290,7 @@ func TestPlatformSiteUsageCostIsOnlyAddedToAdminLogs(t *testing.T) {
 		ChannelId: channel.Id,
 		TokenId:   7,
 		RequestId: "admin-visible-cost-request",
-		Other:     `{"admin_info":{"upstream_key_ratio":1.25}}`,
+		Other:     `{"admin_info":{"upstream_key_ratio":1.25,"upstream_cost":999,"upstream_cost_fallback_reason":"no_match"},"root_info":{"internal":42}}`,
 	}).Error)
 	require.NoError(t, db.Create(&model.PlatformSiteUsageCost{
 		RequestID: "admin-visible-cost-request",
@@ -310,20 +299,41 @@ func TestPlatformSiteUsageCostIsOnlyAddedToAdminLogs(t *testing.T) {
 		Source:    model.PlatformSiteUsageCostSourceEstimated,
 	}).Error)
 
-	adminRecorder := httptest.NewRecorder()
-	adminContext, _ := gin.CreateTestContext(adminRecorder)
-	adminContext.Set("role", common.RoleAdminUser)
-	adminContext.Request = httptest.NewRequest(http.MethodGet, "/api/log/", nil)
-	GetAllLogs(adminContext)
-	assert.Contains(t, adminRecorder.Body.String(), `\"upstream_cost\":125`)
-	assert.Contains(t, adminRecorder.Body.String(), `\"upstream_cost_source\":\"estimated\"`)
-
-	userRecorder := httptest.NewRecorder()
-	userContext, _ := gin.CreateTestContext(userRecorder)
-	userContext.Set("id", 23)
-	userContext.Request = httptest.NewRequest(http.MethodGet, "/api/log/self", nil)
-	GetUserLogs(userContext)
-	assert.NotContains(t, userRecorder.Body.String(), "upstream_cost")
+	for _, tc := range []struct {
+		role int
+		self bool
+	}{
+		{common.RoleRootUser, false}, {common.RoleRootUser, true},
+		{common.RoleAdminUser, false}, {common.RoleAdminUser, true}, {common.RoleCommonUser, true},
+	} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("id", 23)
+		c.Set("role", tc.role)
+		if tc.self {
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/log/self", nil)
+			GetUserLogs(c)
+		} else {
+			c.Request = httptest.NewRequest(http.MethodGet, "/api/log/", nil)
+			GetAllLogs(c)
+		}
+		body := rec.Body.String()
+		require.Contains(t, body, "admin-visible-cost-request")
+		if tc.role == common.RoleRootUser {
+			assert.Contains(t, body, `\"upstream_cost\":125`)
+			assert.Contains(t, body, `\"upstream_cost_source\":\"estimated\"`)
+		} else {
+			assert.NotContains(t, body, "upstream_cost")
+		}
+		if tc.self || tc.role != common.RoleRootUser {
+			assert.NotContains(t, body, "root_info")
+		}
+		if tc.self {
+			assert.NotContains(t, body, "upstream_key_ratio")
+		} else {
+			assert.Contains(t, body, "upstream_key_ratio")
+		}
+	}
 
 	tokenRecorder := httptest.NewRecorder()
 	tokenContext, _ := gin.CreateTestContext(tokenRecorder)
@@ -384,27 +394,51 @@ func TestAdminUpstreamCostStats(t *testing.T) {
 	} {
 		rec := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(rec)
+		c.Set("role", common.RoleRootUser)
 		c.Request = httptest.NewRequest(http.MethodGet, "/api/log/stat?"+tc.query, nil)
 		GetLogsStat(c)
 		assert.Contains(t, rec.Body.String(), `"upstream_cost":`+tc.cost, tc.query)
 	}
 	require.NoError(t, model.LOG_DB.Create(&model.Log{
-		UserId: 18, Username: "renamed", CreatedAt: now, Type: model.LogTypeConsume, Quota: 77, PromptTokens: 16,
+		UserId: 18, Username: "renamed", CreatedAt: now, Type: model.LogTypeConsume, Quota: 77, PromptTokens: 16, RequestId: "other", ChannelId: 9,
 	}).Error)
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Set("id", 17)
-	c.Set("username", "renamed")
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/log/self/stat?username=renamed&user_id=18", nil)
-	GetLogsSelfStat(c)
-	var response struct {
-		Data model.Stat `json:"data"`
+	require.NoError(t, model.UpsertPlatformSiteUsageCost(model.PlatformSiteUsageCost{
+		RequestID: "other", ChannelID: 9, Cost: 42, Source: model.PlatformSiteUsageCostSourceUpstream,
+	}))
+	for _, role := range []int{common.RoleRootUser, common.RoleAdminUser, common.RoleCommonUser} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Set("id", 17)
+		c.Set("role", role)
+		c.Set("username", "renamed")
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/log/self/stat?username=renamed&user_id=18&channel=7", nil)
+		GetLogsSelfStat(c)
+		var response struct {
+			Data model.Stat `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
+		assert.Equal(t, model.Stat{Quota: 100, Rpm: 2, Tpm: 12}, response.Data)
+		if role == common.RoleRootUser {
+			assert.Contains(t, rec.Body.String(), `"upstream_cost":85`)
+		} else {
+			assert.NotContains(t, rec.Body.String(), "upstream_cost")
+		}
+		if role == common.RoleCommonUser {
+			continue
+		}
+		rec = httptest.NewRecorder()
+		c, _ = gin.CreateTestContext(rec)
+		c.Set("role", role)
+		c.Request = httptest.NewRequest(http.MethodGet, "/api/log/stat?role=100", nil)
+		GetLogsStat(c)
+		if role == common.RoleRootUser {
+			assert.Contains(t, rec.Body.String(), `"upstream_cost":127`)
+		} else {
+			assert.NotContains(t, rec.Body.String(), "upstream_cost")
+		}
 	}
-	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &response))
-	assert.Equal(t, model.Stat{Quota: 100, Rpm: 2, Tpm: 12}, response.Data)
-	assert.NotContains(t, rec.Body.String(), "upstream_cost")
 	for _, id := range []int{0, -1} {
-		_, err := (model.LogFilter{}).SumUserUsedQuota(id)
+		_, err := (model.LogFilter{}).ForUser(id)
 		require.Error(t, err)
 	}
 }

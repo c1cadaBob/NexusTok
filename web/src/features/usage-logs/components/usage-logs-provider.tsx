@@ -93,16 +93,10 @@ export function useUsageLogsContext() {
   return context
 }
 
-/**
- * Resolves the effective admin scope for usage logs: whether the current
- * user is allowed to view all users' logs (`canManageScope`), and whether
- * their current view preference (`viewScope`) has that scope active
- * (`isAdminView`). Data fetching and admin-only UI should key off
- * `isAdminView` rather than raw role, so an admin who switches to "only
- * mine" is treated exactly like a regular user for that view.
- */
+// 范围决定请求接口和管理字段，成本权限独立按登录角色判断。
 export function useLogsViewScope() {
-  const role = useAuthStore((state) => state.auth.user?.role ?? ROLE.GUEST)
+  const user = useAuthStore((state) => state.auth.user)
+  const role = user?.role ?? ROLE.GUEST
   const { viewScope, setViewScope } = useUsageLogsContext()
   const canManageScope = role >= ROLE.ADMIN
   const viewAccess = resolveLogsViewAccess(role, viewScope)
@@ -110,6 +104,8 @@ export function useLogsViewScope() {
   const isRootView = viewAccess === 'root'
 
   return {
+    viewerId: user?.id,
+    canViewUpstreamCost: role === ROLE.SUPER_ADMIN,
     canManageScope,
     viewScope,
     setViewScope,

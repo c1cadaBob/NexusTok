@@ -32,13 +32,11 @@ func GetAllLogs(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if err := model.AttachPlatformSiteUsageCosts(logs); err != nil {
-		common.SysError("failed to attach platform site usage costs to admin logs")
-	}
-	if c.GetInt("role") < common.RoleRootUser {
-		model.FormatAdminLogs(logs)
-	} else {
+	if c.GetInt("role") == common.RoleRootUser {
+		attachRootLogCosts(logs)
 		model.FormatRootLogs(logs)
+	} else {
+		model.FormatAdminLogs(logs)
 	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(logs)
@@ -61,6 +59,10 @@ func GetUserLogs(c *gin.Context) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if c.GetInt("role") == common.RoleRootUser && userId > 0 {
+		// 个人日志已完成脱敏，只补充当前账号的成本和来源。
+		attachRootLogCosts(logs)
 	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(logs)
@@ -105,30 +107,42 @@ func GetLogByKey(c *gin.Context) {
 	})
 }
 
+func attachRootLogCosts(logs []*model.Log) {
+	if err := model.AttachPlatformSiteUsageCosts(logs); err != nil {
+		common.SysError("使用日志上游成本加载失败")
+	}
+}
+
 func GetLogsStat(c *gin.Context) {
-	filter := logFilterFromQuery(c)
+	writeLogStats(c, logFilterFromQuery(c))
+}
+
+func GetLogsSelfStat(c *gin.Context) {
+	filter, err := logFilterFromQuery(c).ForUser(c.GetInt("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	writeLogStats(c, filter)
+}
+
+func writeLogStats(c *gin.Context, filter model.LogFilter) {
 	stat, err := filter.SumUsedQuota()
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	if c.GetInt("role") != common.RoleRootUser {
+		common.ApiSuccess(c, stat)
+		return
+	}
 	cost, err := filter.SumUpstreamCost()
 	if err != nil {
-		common.SysError("管理员日志上游成本汇总失败：" + err.Error())
+		common.SysError("使用日志上游成本汇总失败：" + err.Error())
 		cost = nil
 	}
 	common.ApiSuccess(c, gin.H{
 		"quota": stat.Quota, "rpm": stat.Rpm, "tpm": stat.Tpm,
 		"upstream_cost": cost,
 	})
-}
-
-func GetLogsSelfStat(c *gin.Context) {
-	filter := logFilterFromQuery(c)
-	stat, err := filter.SumUserUsedQuota(c.GetInt("id"))
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	common.ApiSuccess(c, stat)
 }

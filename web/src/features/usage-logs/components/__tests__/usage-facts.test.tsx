@@ -72,7 +72,11 @@ function makeLog(other: LogOtherData): UsageLog {
   }
 }
 
-function renderDetails(other: LogOtherData, isAdmin = false): QueryClient {
+function renderDetails(
+  other: LogOtherData,
+  isAdmin = false,
+  isRoot = false
+): QueryClient {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
@@ -89,7 +93,7 @@ function renderDetails(other: LogOtherData, isAdmin = false): QueryClient {
       <DetailsDialog
         log={makeLog(other)}
         isAdmin={isAdmin}
-        isRoot={false}
+        isRoot={isRoot}
         open
         onOpenChange={() => undefined}
       />
@@ -190,7 +194,7 @@ describe('usage facts billing details', () => {
     expect(screen.getByText('Total Cost')).toBeInTheDocument()
   })
 
-  test('shows upstream cost in the administrator detail view', () => {
+  test.each([true, false])('root 在详情可查看成本，全部视图 %s', (admin) => {
     const other: LogOtherData = {
       group_ratio: 1,
       admin_info: {
@@ -198,7 +202,7 @@ describe('usage facts billing details', () => {
         upstream_cost_source: 'estimated',
       },
     }
-    queryClients.push(renderDetails(other, true))
+    queryClients.push(renderDetails(other, admin, true))
 
     expect(screen.getByText('Upstream Cost')).toBeVisible()
     expect(
@@ -208,16 +212,22 @@ describe('usage facts billing details', () => {
     ).toBeVisible()
   })
 
-  test('hides upstream cost in the self detail view', () => {
-    queryClients.push(
-      renderDetails({
-        group_ratio: 1,
-        admin_info: {
-          upstream_cost: 12500,
-          upstream_cost_source: 'estimated',
-        },
-      })
-    )
-    expect(screen.queryByText('Upstream Cost')).not.toBeInTheDocument()
-  })
+  test.each([true, false])(
+    '非 root 在详情不可查看成本，全部视图 %s',
+    (admin) => {
+      queryClients.push(
+        renderDetails(
+          {
+            group_ratio: 1,
+            admin_info: {
+              upstream_cost: 12500,
+              upstream_cost_source: 'estimated',
+            },
+          },
+          admin
+        )
+      )
+      expect(screen.queryByText('Upstream Cost')).not.toBeInTheDocument()
+    }
+  )
 })

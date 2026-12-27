@@ -82,6 +82,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const {
     isAdminView: isAdmin,
     isRootView: isRoot,
+    viewerId,
+    canViewUpstreamCost,
     viewAccess,
   } = useLogsViewScope()
   const isMobile = useMediaQuery('(max-width: 640px)')
@@ -130,6 +132,8 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       'logs',
       logCategory,
       viewAccess,
+      viewerId,
+      canViewUpstreamCost,
       pagination.pageIndex + 1,
       pagination.pageSize,
       columnFilters,
@@ -155,7 +159,9 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
     placeholderData: (previousData, previousQuery) => {
       if (
         previousQuery?.queryKey[1] === logCategory &&
-        previousQuery.queryKey[2] === viewAccess
+        previousQuery.queryKey[2] === viewAccess &&
+        previousQuery.queryKey[3] === viewerId &&
+        previousQuery.queryKey[4] === canViewUpstreamCost
       ) {
         return previousData
       }
@@ -164,7 +170,12 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   })
 
   const logs = data?.items || []
-  const columns = useColumnsByCategory(logCategory, isAdmin, isRoot)
+  const columns = useColumnsByCategory(
+    logCategory,
+    isAdmin,
+    isRoot,
+    canViewUpstreamCost
+  )
   const isLoadingData = isLoading || (isFetching && !data)
 
   const { table } = useDataTable({

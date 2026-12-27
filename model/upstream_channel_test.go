@@ -1400,8 +1400,10 @@ func TestUpstreamChannelDatabaseCompatibility(t *testing.T) {
 			require.Len(t, logs, 1)
 			require.NoError(t, AttachPlatformSiteUsageCosts([]*Log{&logs[0]}))
 			adminLogs := []*Log{{Other: logs[0].Other}}
-			FormatAdminLogs(adminLogs)
+			FormatRootLogs(adminLogs)
 			assert.Contains(t, adminLogs[0].Other, `"upstream_cost":100`)
+			FormatAdminLogs(adminLogs)
+			assert.NotContains(t, adminLogs[0].Other, "upstream_cost")
 			userLogs := []*Log{{Other: logs[0].Other}}
 			formatUserLogs(userLogs, 0)
 			assert.NotContains(t, userLogs[0].Other, "upstream_cost")
@@ -2605,7 +2607,7 @@ func TestGetPlatformSiteBalanceSummaryIncludesDisabledAccountsOnce(t *testing.T)
 	assert.Equal(t, int64(400), summary.LastSyncAt)
 }
 
-func TestAttachPlatformSiteUsageCostsOnlySurvivesAdminFormatting(t *testing.T) {
+func TestAttachPlatformSiteUsageCostsOnlySurvivesRootFormatting(t *testing.T) {
 	previousDB := DB
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
@@ -2647,10 +2649,13 @@ func TestAttachPlatformSiteUsageCostsOnlySurvivesAdminFormatting(t *testing.T) {
 	assert.Contains(t, logs[1].Other, `"upstream_cost":0`)
 	assert.Contains(t, logs[1].Other, `"upstream_cost_source":"estimated"`)
 	adminLogs := []*Log{{Other: logs[0].Other}}
-	FormatAdminLogs(adminLogs)
+	FormatRootLogs(adminLogs)
 	assert.Contains(t, adminLogs[0].Other, `"upstream_cost":240`)
 	assert.Contains(t, adminLogs[0].Other, `"upstream_cost_source":"upstream"`)
 	assert.NotContains(t, adminLogs[0].Other, PlatformSiteUsageCostFallbackReasonKey)
+	FormatAdminLogs(adminLogs)
+	assert.NotContains(t, adminLogs[0].Other, "upstream_cost")
+	assert.Contains(t, adminLogs[0].Other, `"upstream_key_ratio":1.2`)
 
 	userLogs := []*Log{{Other: logs[0].Other}}
 	formatUserLogs(userLogs, 0)

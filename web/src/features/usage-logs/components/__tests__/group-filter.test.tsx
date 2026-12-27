@@ -40,12 +40,21 @@ import { formatLogQuota } from '@/lib/format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CommonLogsFilterBar } from '../common-logs-filter-bar'
-import { UsageLogsProvider } from '../usage-logs-provider'
+import { UsageLogsProvider, useLogsViewScope } from '../usage-logs-provider'
 
 const pointerCaptureDescriptor = Object.getOwnPropertyDescriptor(
   HTMLElement.prototype,
   'setPointerCapture'
 )
+
+function ScopeSwitch() {
+  const { setViewScope } = useLogsViewScope()
+  return (
+    <button type='button' onClick={() => setViewScope('self')}>
+      仅自己
+    </button>
+  )
+}
 
 function FilterFixture() {
   const table = useReactTable({
@@ -55,6 +64,7 @@ function FilterFixture() {
   })
   return (
     <UsageLogsProvider>
+      <ScopeSwitch />
       <CommonLogsFilterBar table={table} />
     </UsageLogsProvider>
   )
@@ -80,12 +90,20 @@ async function renderFilter(
     return {
       data: {
         success: true,
-        data: { quota: 0, upstream_cost: 12500, rpm: 0, tpm: 0 },
+        data: {
+          quota: 0,
+          upstream_cost: url.includes('/self/stat?') ? 5000 : 12500,
+          rpm: 0,
+          tpm: 0,
+        },
       },
     }
   })
   const root = createRootRoute()
-  const auth = createRoute({ getParentRoute: () => root, id: '_authenticated' })
+  const auth = createRoute({
+    getParentRoute: () => root,
+    id: '_authenticated',
+  })
   const logs = createRoute({
     getParentRoute: () => auth,
     path: '/usage-logs/$section',
@@ -151,16 +169,31 @@ it('loads personal groups and filters choices without submitting until Search', 
   expect(api.get).not.toHaveBeenCalledWith('/api/group/')
 })
 
-it('仅在管理员视图的用量后汇总上游成本，并跟随金额脱敏', async () => {
-  useAuthStore.getState().auth.setUser({ id: 1, username: 'admin', role: 10 })
+it('root 在全部和仅自己视图均紧跟用量显示对应成本，并跟随金额脱敏', async () => {
+  useAuthStore.getState().auth.setUser({ id: 1, username: 'root', role: 100 })
   await renderFilter()
   const cost = await screen.findByText('Upstream Cost')
   expect(cost.parentElement?.previousElementSibling).toHaveTextContent('Usage')
   expect(cost.parentElement).toHaveTextContent(formatLogQuota(12500))
+  await userEvent.click(screen.getByRole('button', { name: '仅自己' }))
+  const personal = await screen.findByText('Upstream Cost')
+  await waitFor(() =>
+    expect(personal.parentElement).toHaveTextContent(formatLogQuota(5000))
+  )
   await userEvent.click(screen.getByRole('button', { name: 'Hide' }))
-  expect(cost.parentElement).toHaveTextContent('••••')
+  expect(personal.parentElement).toHaveTextContent('••••')
   useAuthStore.getState().auth.setUser({ id: 2, username: 'user', role: 1 })
   await waitFor(() => expect(screen.queryByText('Upstream Cost')).toBeNull())
+})
+
+it.each([10, 1])('非 root 角色 %i 即使收到金额也不显示成本框', async (role) => {
+  useAuthStore.getState().auth.setUser({ id: 2, username: 'other', role })
+  await renderFilter()
+  await screen.findByText('Usage')
+  expect(screen.queryByText('Upstream Cost')).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: '仅自己' }))
+  await screen.findByText('Usage')
+  expect(screen.queryByText('Upstream Cost')).toBeNull()
 })
 
 it('loads all groups in the administrator view', async () => {
@@ -300,7 +333,9 @@ it.each([1, 10])(
     await userEvent.click(option)
     await userEvent.click(screen.getByRole('button', { name: 'Search' }))
     await waitFor(() =>
-      expect(router.state.location.search).toMatchObject({ group: 'auto-team' })
+      expect(router.state.location.search).toMatchObject({
+        group: 'auto-team',
+      })
     )
   }
 )
