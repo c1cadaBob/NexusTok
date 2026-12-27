@@ -22,6 +22,9 @@ func containsPricingMarker(node ast.Node) bool {
 }
 
 func isRequestPriceMultiplier(node ast.Node) bool {
+	if id, ok := node.(*ast.IdentifierNode); ok && id.Value == "image_count" {
+		return true
+	}
 	conditional, ok := node.(*ast.ConditionalNode)
 	if !ok || !usesRequestProbe(conditional.Cond) || containsPricingMarker(conditional.Cond) {
 		return false

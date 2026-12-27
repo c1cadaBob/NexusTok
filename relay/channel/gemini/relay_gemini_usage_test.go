@@ -11,9 +11,12 @@ import (
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
+	"github.com/c1cadaBob/NexusTok/pkg/billingexpr"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
+	relaymode "github.com/c1cadaBob/NexusTok/relay/constant"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
+	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -797,4 +800,49 @@ func TestGeminiInlineEstimateBounds(t *testing.T) {
 	require.NotNil(t, info.QuotaClamp)
 	assert.Equal(t, common.MaxQuota, usage.CompletionTokens)
 	assert.Equal(t, common.MaxQuota, usage.CompletionTokenDetails.AudioTokens)
+}
+
+func TestGeminiDeliveredImageSettlement(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const expr = `tier("images", fixed(0.01)) * image_count`
+	const part = `{"inlineData":{"mimeType":"image/png","data":"aW1n"}}`
+	const mixed = `{"candidates":[{"content":{"parts":[` + part + `,{"thought":true,"inlineData":{"mimeType":"image/png","data":"YQ=="}},{"inlineData":{"mimeType":"image/*","data":"YQ=="}},{"inlineData":{"mimeType":"image/png","data":""}}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":7,"totalTokenCount":8}}`
+	const one = "data: " + mixed + "\n\n"
+	const stop = `data: {"candidates":[{"finishReason":"STOP"}]}` + "\n\n"
+	const fail = `data: {"error":{"code":500}}` + "\n\n"
+	for _, tc := range []struct {
+		name, body                   string
+		stream, failed, disconnected bool
+		reserved, want               int
+	}{
+		{"仅成品图", mixed, false, false, false, 3, 1},
+		{"正常终帧", one + stop, true, false, false, 3, 1},
+		{"缺结束标识", one, true, false, false, 3, 3},
+		{"上游中断", one + fail, true, true, false, 3, 3},
+		{"断流前交付更多", one + one + fail, true, true, false, 1, 2},
+		{"下游关闭即使已收到结束标记", one + stop, true, true, true, 3, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			if tc.disconnected {
+				c.Set("stream_write_failed", true)
+			}
+			info := &relaycommon.RelayInfo{IsStream: tc.stream, DisablePing: true, RelayMode: relaymode.RelayModeGemini, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini"},
+				TieredBillingSnapshot: &billingexpr.BillingSnapshot{BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr), EstimatedImageCount: tc.reserved, QuotaPerUnit: 500000, GroupRatio: 1}}
+			_, err := new(Adaptor).DoResponse(c, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body))}, info)
+			if tc.failed {
+				require.NotNil(t, err)
+				require.NotNil(t, info.PartialStreamUsage)
+			} else {
+				require.Nil(t, err)
+			}
+			ok, quota, result := service.TryTieredSettle(info, billingexpr.TokenParams{})
+			require.True(t, ok)
+			require.NotNil(t, result)
+			assert.Equal(t, tc.want*5000, quota)
+		})
+	}
 }

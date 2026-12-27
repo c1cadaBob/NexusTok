@@ -19,6 +19,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/logger"
 	"github.com/c1cadaBob/NexusTok/relay/channel/openai"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
+	relaymode "github.com/c1cadaBob/NexusTok/relay/constant"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert"
@@ -124,14 +125,25 @@ func countGeminiBillableFunctionCalls(info *relaycommon.RelayInfo, response *dto
 	}
 }
 
+// 协议转换可能丢弃候选内容，只有原生接口显式按张计费才使用全部成品图。
+func billsGeminiImages(info *relaycommon.RelayInfo) bool {
+	return info.RelayMode == relaymode.RelayModeGemini && info.TieredBillingSnapshot != nil && info.TieredBillingSnapshot.EstimatedImageCount > 0
+}
+
 func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) dto.Usage {
 	usage := dto.Usage{PromptTokens: info.GetEstimatePromptTokens()}
 	if metadata := response.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
 		usage = buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
 	}
-	if usage.CompletionTokens == 0 {
-		var media geminiInlineOutput
+	var media geminiInlineOutput
+	perImage := billsGeminiImages(info)
+	if usage.CompletionTokens == 0 || perImage {
 		media.observe(response)
+	}
+	if perImage {
+		info.UpdateImageCount(media.rendered)
+	}
+	if usage.CompletionTokens == 0 {
 		patchGeminiZeroCompletionUsage(c, info, &usage, geminiResponseUsageText(response), media)
 	}
 	if usage.BillingUsage == nil {
@@ -145,8 +157,9 @@ func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, r
 const geminiAudioLimit = (common.MaxQuota/25 + 1) * time.Second
 
 type geminiInlineOutput struct {
-	images int
-	audio  time.Duration
+	images   int
+	rendered int64
+	audio    time.Duration
 }
 
 func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
@@ -165,6 +178,9 @@ func (o *geminiInlineOutput) observe(response *dto.GeminiChatResponse) {
 			}
 			if strings.HasPrefix(kind, "image/") {
 				o.images++
+				if !part.Thought && kind != "image/*" {
+					o.rendered++
+				}
 				continue
 			}
 			if kind == "audio/l16" || kind == "audio/pcm" {
@@ -233,7 +249,8 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	var usage = &dto.Usage{}
 	var media geminiInlineOutput
 	var hasBillableUsageMetadata bool
-	var failed, received bool
+	var failed, received, finished bool
+	perImage := billsGeminiImages(info)
 	var accumulatedUsageMetadata *dto.GeminiUsageMetadata
 	responseText := strings.Builder{}
 
@@ -282,11 +299,14 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		markGeminiGoogleSearchCall(c, &geminiResponse)
 		countGeminiBillableFunctionCalls(info, &geminiResponse)
 
-		if usage.CompletionTokens == 0 {
+		if usage.CompletionTokens == 0 || perImage {
 			media.observe(&geminiResponse)
 		}
 		// 写入成功才可触发部分结算，纯用量帧不计入输出。
 		for _, candidate := range geminiResponse.Candidates {
+			if reason := candidate.FinishReason; reason != nil && strings.EqualFold(strings.TrimSpace(*reason), "STOP") {
+				finished = true
+			}
 			for _, part := range candidate.Content.Parts {
 				if sent && (part.Text != "" || part.FunctionCall != nil || (part.InlineData != nil && part.InlineData.Data != "")) {
 					info.StreamOutputDelivered = true
@@ -305,6 +325,16 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 	patchGeminiZeroCompletionUsage(c, info, usage, responseText.String(), media)
 	attachEstimatedGeminiBillingUsage(usage)
+
+	if perImage {
+		// 扫描器可能早于下游写入收到结束标记。异常结束只允许按已交付的更多成品补差。
+		end := info.StreamStatus
+		complete := end != nil && (end.EndReason == relaycommon.StreamEndReasonDone || end.EndReason == relaycommon.StreamEndReasonEOF && finished)
+		canReduce := complete && !failed && !end.HasErrors() && !helper.DownstreamClosed(c)
+		if canReduce || media.rendered > int64(info.TieredBillingSnapshot.EstimatedImageCount) {
+			info.UpdateImageCount(media.rendered)
+		}
+	}
 
 	// Gemini 原生协议允许最后一帧后自然 EOF。空流、读取异常和写入失败均不能补成功尾帧。
 	if failure := helper.StreamFailure(c, info, failed || !received, usage); failure != nil {
@@ -581,10 +611,6 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		return nil, types.NewOpenAIError(jsonErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	if len(geminiResponse.Predictions) == 0 {
-		return nil, types.NewOpenAIError(errors.New("no images generated"), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
-	}
-
 	// convert to openai format response
 	openAIResponse := dto.ImageResponse{
 		Created: common.GetTimestamp(),
@@ -592,7 +618,7 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	}
 
 	for _, prediction := range geminiResponse.Predictions {
-		if prediction.RaiFilteredReason != "" {
+		if prediction.RaiFilteredReason != "" || strings.TrimSpace(prediction.BytesBase64Encoded) == "" {
 			continue // skip filtered image
 		}
 		openAIResponse.Data = append(openAIResponse.Data, dto.ImageData{
@@ -600,6 +626,10 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 		})
 	}
 
+	generatedImages := len(openAIResponse.Data)
+	if generatedImages == 0 || generatedImages > dto.MaxImageN {
+		return nil, types.NewErrorWithStatusCode(errors.New("Imagen 未返回有效数量的图片"), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
 	jsonResponse, jsonErr := common.Marshal(openAIResponse)
 	if jsonErr != nil {
 		return nil, types.NewError(jsonErr, types.ErrorCodeBadResponseBody)
@@ -612,7 +642,7 @@ func GeminiImageHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.
 	// https://github.com/google-gemini/cookbook/blob/719a27d752aac33f39de18a8d3cb42a70874917e/quickstarts/Counting_Tokens.ipynb
 	// each image has fixed 258 tokens
 	const imageTokens = 258
-	generatedImages := len(openAIResponse.Data)
+	info.UpdateImageCount(int64(generatedImages))
 
 	usage := &dto.Usage{
 		PromptTokens:     imageTokens * generatedImages, // each generated image has fixed 258 tokens

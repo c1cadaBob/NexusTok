@@ -8,9 +8,10 @@ import (
 )
 
 type RequestInput struct {
-	Headers map[string]string
-	Body    []byte
-	Usage   map[string]any
+	ImageCount *int
+	Headers    map[string]string
+	Body       []byte
+	Usage      map[string]any
 }
 
 // TokenParams holds all token dimensions passed into an Expr evaluation.
@@ -57,6 +58,7 @@ type TraceResult struct {
 // auto-group retry and settlement. It is fully serializable and contains no
 // compiled program pointers.
 type BillingSnapshot struct {
+	EstimatedImageCount       int            `json:"estimated_image_count,omitempty"`
 	BillingMode               string         `json:"billing_mode"`
 	ModelName                 string         `json:"model_name"`
 	ExprString                string         `json:"expr_string"`

@@ -4,16 +4,16 @@
 
 ## 适配结论
 
-截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前六阶段与专项迁移共 60 个代码提交涉及 84 条上游记录**。其中 64 条已修复、15 条按本站接口适配、5 条仅修复部分内容。其余 79 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
+截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前六阶段与专项迁移共 61 个代码提交涉及 87 条上游记录**。其中 66 条已修复、16 条按本站接口适配、5 条仅修复部分内容。其余 76 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
 
 | 处理结果 | 数量 | 如何阅读 |
 | --- | ---: | --- |
-| 已修复 | 64 | 本站对应路径已修改并验证，详情见下方本地提交 |
-| 已适配 | 15 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 4、11、73、79、80、96、102、116、120、127、129、135、142、143、150 项 |
+| 已修复 | 66 | 本站对应路径已修改并验证，详情见下方本地提交 |
+| 已适配 | 16 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 4、11、73、79、80、96、102、116、119、120、127、129、135、142、143、150 项 |
 | 部分修复 | 5 | 第 7、8、97、105、145 项只覆盖表中注明的部分 |
 | 已具备 | 2 | 第 23、74 项已由原有组件处理，无需重复修改 |
 | 后续优先 | 0 | 此前列出的第 62 项已完成，见第六阶段记录 |
-| 专项迁移 | 23 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
+| 专项迁移 | 20 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
 | 可选功能 | 12 | 需要增加部署选项、模型、渠道或改变产品策略，未开启 |
 | 不适用 | 17 | 缺少前置模块、配置或界面，直接套用补丁没有对应入口 |
 | 维护 | 23 | 上游自有文档、工作流、版本号或依赖组合，未同步 |
@@ -236,7 +236,7 @@
 | P0-1 | 4、41 | 易支付同时校验签名、商户、时间与金额，保留 MD5 旧模式，验证重复履约和配置回滚 | 已完成 |
 | P0-2 | 139、141 | Responses 搜索次数优先采信精确上报值，区分有效零、动作、Azure 及其他供应商，JSON 与 SSE 一致 | 已完成 |
 | P0-3 | 53 | Gemini 内联音频仅在缺用量时估算，约束时长并验证混合内容 | 已完成 |
-| P0-4 | 119、121、140 | Gemini、Imagen、即梦按交付数结算，核对断流、重复输出、预留与差额 | 待处理 |
+| P0-4 | 119、121、140 | Gemini、Imagen、即梦按交付数结算，核对断流、重复输出、预留与差额 | 已完成 |
 | P1-1 | 110、124、126 | 统一 Base64 变体、输入错误和实例额度，保持透传字节不变 | 待处理 |
 | P1-2 | 149、152、153、157 | 多内容块和工具历史保序，终帧补全且不重复，异常流不伪造成功 | 待处理 |
 | P1-3 | 56、90、107 | Claude 工具约束及 Chat、Responses 自定义工具往返，覆盖扁平与嵌套参数 | 待处理 |
@@ -262,9 +262,17 @@
 
 #### P0-3 Gemini 内联音频用量
 
+[本站提交 f5ac2419](https://github.com/c1cadaBob/NexusTok/commit/f5ac2419766908db4955759d8d3a480f398d3421)
+
 2026-12-27 变更前部分缺量响应把每个有 MIME 类型的分片算作一张图片，非流式和流式口径也不一致。变更后JSON 和 SSE 优先采用上游输出用量，缺量时先估文本。没有文本令牌才按非空图片每张 1,400 枚，加上可测 16 位 PCM 每秒 25 枚，合并时长后向上取整。覆盖估算时替换旧 AUDIO 明细，保留提示和缓存用量。
 
 执行 `GOMAXPROCS=4 go test -p 2 ./relay/channel/gemini ./service -count=1`，验证多分片、图片和音频混合、不可测音频、无效载荷、实际用量优先和超限审计。
+
+#### P0-4 按成品图数量结算
+
+2026-12-27 变更前本站没有 image_count 表达式变量，Imagen 和即梦按请求量保留费用，无法反映部分交付。变更后图片请求可在原始表达式中显式乘 image_count，预扣按 n 或 Gemini 原生 candidateCount，缺省一张，限制为 1 到 128。未乘该变量的固定价表达式仍按次收取。原生 Gemini 忽略思考草图、空图片和通配 MIME。正常结束按有效正数结算，中断或缺结束标识不能下调预留，交付更多时补差。
+
+执行 `GOMAXPROCS=4 go test -p 3 ./pkg/billingexpr ./relay/helper ./relay/common ./service ./relay ./relay/channel/{openai,gemini,jimeng} ./setting/billing_setting -count=1`，验证预扣、分组倍率、普通按次价、超限、断流、客户端关闭及部分交付。
 
 ## 逐项清单
 
@@ -412,9 +420,9 @@
 | 116 | 12-22 | [ecb04dee](https://github.com/QuantumNous/new-api/commit/ecb04deef2f03522ab460b5032e616d54710f916) | 计费 | 直接写库时资金与令牌差额共同结算 | 已适配（钱包或订阅和令牌同事务提交。资金始终直写，统计可批量。实时语音按累计目标追加预留，断开只结算差额） |
 | 117 | 12-22 | [e1f6cc41](https://github.com/QuantumNous/new-api/commit/e1f6cc414f2c70d138d646f9028116e491ada1d9) | 渠道 | 重建渠道缓存时补齐缺失分组映射 | 已修复 |
 | 118 | 12-22 | [7ff301fb](https://github.com/QuantumNous/new-api/commit/7ff301fbe98042020ad0b8b62dee51c45b5eed38) | 账号 | 验证器启用、登录和敏感操作共用一次性动态码逻辑 | 已修复（仅接受服务器当前 30 秒时间段，启用和验证原子消费，同一时间段并发仅一次成功） |
-| 119 | 12-22 | [81ccb574](https://github.com/QuantumNous/new-api/commit/81ccb574d0a4b2f2402e8a901564a855d1328d0d) | 计费 | Gemini 原生按最终生成的图像数量结算 | 专项迁移（需与第 121、140 项一起核对生成数量、交付结果、上限和预留差额） |
+| 119 | 12-22 | [81ccb574](https://github.com/QuantumNous/new-api/commit/81ccb574d0a4b2f2402e8a901564a855d1328d0d) | 计费 | Gemini 原生按最终生成的图像数量结算 | 已适配（新增显式 image_count，原生按成品数结算） |
 | 120 | 12-22 | [69b6fd00](https://github.com/QuantumNous/new-api/commit/69b6fd004ef6e0c797f743c9f1bd46fd31763fa1) | 渠道 | 按管理权限返回渠道配置并隐藏短密钥 | 已适配（按本站读、写、操作与敏感权限裁剪响应，统一密钥预览并保留隐藏配置与审计记录） |
-| 121 | 12-23 | [fe1d2e19](https://github.com/QuantumNous/new-api/commit/fe1d2e19c1148e2d03d8e1f8855935895a770b56) | 计费 | Gemini 断流时保留已预留图片费用 | 专项迁移（断流保留预扣会改变实际收费，需区分已交付、无输出与用量缺失） |
+| 121 | 12-23 | [fe1d2e19](https://github.com/QuantumNous/new-api/commit/fe1d2e19c1148e2d03d8e1f8855935895a770b56) | 计费 | Gemini 断流时保留已预留图片费用 | 已修复（断流保留预留数量，已交付更多时补差） |
 | 122 | 12-23 | [eacc5ef5](https://github.com/QuantumNous/new-api/commit/eacc5ef508b531382dd467b252e5d58c45b81007) | 计费 | 音频按次计价传入实际模型价格 | 已修复 |
 | 123 | 12-23 | [cfa2d8fc](https://github.com/QuantumNous/new-api/commit/cfa2d8fc33430fc14babd5072d5d2e871ace283c) | 支付 | 各渠道充值入账统一计算，修复 Creem 金额换算 | 已修复（五个网关与人工补单共用事务。旧 Creem 使用原始额度，不再二次换算） |
 | 124 | 12-23 | [48b80d5d](https://github.com/QuantumNous/new-api/commit/48b80d5d8f5b2e35078aeed47ab73275863b48d0) | 转发 | 非透传 Gemini 规范化内联 Base64 | 专项迁移（需与第 110 项共用解码规则，保证透传请求的原始字节保持不变） |
@@ -433,7 +441,7 @@
 | 137 | 12-23 | [eeed74f5](https://github.com/QuantumNous/new-api/commit/eeed74f5f06ab150c11d6b69f034a904b857b692) | 运维 | Compose 增加三分钟优雅停机期 | 已修复 |
 | 138 | 12-23 | [e608ed09](https://github.com/QuantumNous/new-api/commit/e608ed091293e2a3871a91fafc05de06fe127527) | 支付 | Pancake 查询订单暂时失败时触发回调重试 | 已修复（Pancake 充值和订阅查询故障返回 503，履约失败返回 500，订单不符不发放） |
 | 139 | 12-23 | [97eef98d](https://github.com/QuantumNous/new-api/commit/97eef98d8faba96203a11c0f8ac6be4bb1ac5c51) | 计费 | Responses 按工具用量统计搜索次数 | 已修复（精确计数、动作过滤与上限） |
-| 140 | 12-23 | [b373c5fe](https://github.com/QuantumNous/new-api/commit/b373c5feed4867f920b82c325d2a5cbe8bea603e) | 计费 | Imagen 和即梦按交付图片数结算 | 专项迁移（需核对 Imagen、即梦部分成功与重复图片的判定，避免仅改变结算一侧） |
+| 140 | 12-23 | [b373c5fe](https://github.com/QuantumNous/new-api/commit/b373c5feed4867f920b82c325d2a5cbe8bea603e) | 计费 | Imagen 和即梦按交付图片数结算 | 已修复（过滤空图与双表示，按有效数量调整） |
 | 141 | 12-24 | [bce0802e](https://github.com/QuantumNous/new-api/commit/bce0802e6b02de1c062065ae7a0284d184977898) | 计费 | 统一 Responses JSON 和 SSE 搜索计数 | 已修复（原生 JSON 和 SSE 共用计数及 Azure 分支） |
 | 142 | 12-24 | [11976406](https://github.com/QuantumNous/new-api/commit/11976406b1851d6738819a501d01deb458555499) | 支付 | 统一多种支付提供方的报价和下单金额 | 已适配（按网关共用询价和下单计算，保留原响应并附带预计到账额度和已知币种，钱包丢弃过期报价） |
 | 143 | 12-24 | [3ed5604e](https://github.com/QuantumNous/new-api/commit/3ed5604e31c6f1275f904b11a0fb4f4cf76a9024) | 运维 | 隔离批量写入失败并在关闭前写回 | 已适配（用量和次数按行提交，已回滚行回队，提交结果不明告警对账，关闭时重试可确定回滚的行） |

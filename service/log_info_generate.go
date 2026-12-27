@@ -346,6 +346,14 @@ func InjectTieredBillingInfo(other *model.LogOther, relayInfo *relaycommon.Relay
 	if snap == nil {
 		return
 	}
+	if snap.EstimatedImageCount > 0 {
+		count := snap.EstimatedImageCount
+		if result != nil && relayInfo.BillingImageCount > 0 {
+			count = relayInfo.BillingImageCount
+		}
+		other.SetPublic("estimated_image_count", snap.EstimatedImageCount)
+		other.SetPublic("image_count", count)
+	}
 	other.SetPublic("billing_mode", "tiered_expr")
 	other.SetPublic("expr_b64", base64.StdEncoding.EncodeToString([]byte(snap.ExprString)))
 	if result != nil {

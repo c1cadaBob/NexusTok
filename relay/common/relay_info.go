@@ -176,6 +176,7 @@ type RelayInfo struct {
 	// and again before settlement. Non-nil only when billing mode is "tiered_expr".
 	TieredBillingSnapshot *billingexpr.BillingSnapshot
 	BillingRequestInput   *billingexpr.RequestInput
+	BillingImageCount     int // 当前尝试的有效成品图数，零表示沿用预留。
 
 	Request dto.Request
 
@@ -210,7 +211,21 @@ type RelayInfo struct {
 	*TaskRelayInfo
 }
 
+// UpdateImageCount 仅对按张结算的请求应用有效交付量，异常计数保留预扣值。
+func (info *RelayInfo) UpdateImageCount(count int64) {
+	if info == nil || count < 1 || count > dto.MaxImageN {
+		return
+	}
+	if info.PriceData.UsePrice {
+		info.PriceData.AddOtherRatio("n", float64(count))
+	} else if info.TieredBillingSnapshot == nil || info.TieredBillingSnapshot.EstimatedImageCount == 0 {
+		return
+	}
+	info.BillingImageCount = int(count)
+}
+
 func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
+	info.BillingImageCount = 0
 	info.FinalRequestRelayFormat = ""
 	info.RequestConversionChain = nil
 	info.InitRequestConversionChain()

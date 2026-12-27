@@ -264,6 +264,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}
 	if useTiered {
 		provider, supported := adaptor.(channel.TaskUsageFactsProvider)
+		if billingexpr.UsedVars(exprStr)["image_count"] {
+			return nil, service.TaskErrorWrapper(fmt.Errorf("任务表达式不支持 image_count"), "model_price_error", http.StatusBadRequest)
+		}
 		if billingexpr.UsesFixedPricing(exprStr) {
 			return nil, service.TaskErrorWrapper(fmt.Errorf("fixed pricing is not supported for task usage expressions"), "model_price_error", http.StatusBadRequest)
 		}

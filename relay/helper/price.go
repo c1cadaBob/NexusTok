@@ -9,6 +9,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/model"
 	"github.com/c1cadaBob/NexusTok/pkg/billingexpr"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
+	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/reasoning"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/setting/billing_setting"
@@ -337,6 +338,31 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		return hosttypes.PriceData{}, err
 	}
 
+	// 只在表达式显式使用图片数量时预留，普通按次价仍然只收一次。
+	imageCount := 0
+	if billingexpr.UsedVars(exprStr)["image_count"] {
+		imageCount = 1
+		switch req := info.Request.(type) {
+		case *dto.ImageRequest:
+			if req.N != nil && *req.N > 0 {
+				if *req.N > dto.MaxImageN {
+					return hosttypes.PriceData{}, fmt.Errorf("n 不能超过 %d", dto.MaxImageN)
+				}
+				imageCount = int(*req.N)
+			}
+		case *dto.GeminiChatRequest:
+			if n := req.GenerationConfig.CandidateCount; n != nil {
+				if *n < 1 || *n > dto.MaxImageN {
+					return hosttypes.PriceData{}, fmt.Errorf("candidateCount 必须在 1 到 %d 之间", dto.MaxImageN)
+				}
+				imageCount = *n
+			}
+		default:
+			return hosttypes.PriceData{}, fmt.Errorf("image_count 仅支持图片请求和 Gemini 原生生成请求")
+		}
+		requestInput.ImageCount = &imageCount
+	}
+
 	rawCost, trace, err := billingexpr.RunExprWithRequest(exprStr, billingexpr.TokenParams{
 		P:   float64(promptTokens),
 		C:   float64(estimatedCompletionTokens),
@@ -368,6 +394,7 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		ExprString:                exprStr,
 		ExprHash:                  exprHash,
 		GroupRatio:                groupRatioInfo.GroupRatio,
+		EstimatedImageCount:       imageCount,
 		EstimatedPromptTokens:     promptTokens,
 		EstimatedCompletionTokens: estimatedCompletionTokens,
 		EstimatedQuotaBeforeGroup: quotaBeforeGroup,

@@ -1117,3 +1117,9 @@ Origin、Capture ID 校验的失败消息。失败不调用完成接口、不创
 **变更前** 工具费明细未区分 Azure 搜索事务。
 
 **变更后** 原生 Responses 的工具费明细 tool_surcharges 按结算次数记录，Azure 有效上报使用 bing_web_search。越界记录在 admin_info.quota_saturation，普通用户看不到审计字段。密钥筛选与调度权重不变。
+
+## 2026-12-27 按成品图数量结算
+
+**变更前** 图片日志仅写请求张数。
+
+**变更后** 图片生成日志优先记录用于计费的实际有效数量。含 image_count 的表达式另在公开用量明细写入 estimated_image_count 和 image_count，分别为预留张数和结算张数。调度优先级与密钥权重不变。

@@ -1,11 +1,12 @@
 package jimeng
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
+	"github.com/c1cadaBob/NexusTok/common"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
@@ -34,17 +35,32 @@ func responseJimeng2OpenAIImage(_ *gin.Context, response *ImageResponse, info *r
 		Created: info.StartTime.Unix(),
 	}
 
+	var urls, encoded int64
 	for _, base64Data := range response.Data.BinaryDataBase64 {
+		if strings.TrimSpace(base64Data) == "" {
+			continue
+		}
+		encoded++
 		imageResponse.Data = append(imageResponse.Data, dto.ImageData{
 			B64Json: base64Data,
 		})
 	}
 	for _, imageUrl := range response.Data.ImageUrls {
+		if strings.TrimSpace(imageUrl) == "" {
+			continue
+		}
+		urls++
 		imageResponse.Data = append(imageResponse.Data, dto.ImageData{
 			Url: imageUrl,
 		})
 	}
 
+	// 同一张图可能同时有网址和 Base64 表示。
+	count := max(urls, encoded)
+	if count == 0 || count > dto.MaxImageN {
+		return nil
+	}
+	info.UpdateImageCount(count)
 	return &imageResponse
 }
 
@@ -57,7 +73,7 @@ func jimengImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.R
 	}
 	service.CloseResponseBodyGracefully(resp)
 
-	err = json.Unmarshal(responseBody, &jimengResponse)
+	err = common.Unmarshal(responseBody, &jimengResponse)
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -74,7 +90,10 @@ func jimengImageHandler(c *gin.Context, resp *http.Response, info *relaycommon.R
 
 	// Convert Jimeng response to OpenAI format
 	fullTextResponse := responseJimeng2OpenAIImage(c, &jimengResponse, info)
-	jsonResponse, err := json.Marshal(fullTextResponse)
+	if fullTextResponse == nil {
+		return nil, types.NewErrorWithStatusCode(fmt.Errorf("即梦未返回有效数量的图片"), types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+	}
+	jsonResponse, err := common.Marshal(fullTextResponse)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}

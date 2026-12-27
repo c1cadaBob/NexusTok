@@ -410,3 +410,9 @@ This enables future evolution without breaking existing expressions.
 **变更前** 部分流式失败会跳过已经交付的用量。实时语音分轮扣款与最终表达式结算分开处理，每轮金额可能重复计入。
 
 **变更后** 已交付的流中断后复用正常请求的文本或音频计费选择，仍使用原有计费快照、实际分组和表达式求值逻辑。实时语音由 `service/quota.go` 的 `realtimeQuota` 使用整条连接的累计输入、输出和输入长度调用 `TryTieredSettle`。每轮只将预留补至累计目标，最终仅调整一次累计费用与已预扣金额的差额。没有变动表达式语法、单价或版本。提交结果不明时不自动重放，见[计费和额度说明](../../docs/architecture/billing-and-quota.md)。
+
+## 2026-12-27 显式图片数量
+
+**变更前** 固定价表达式仅支持按请求收费，响应中返回的成品图数无法参与表达式结算。
+
+**变更后** 原始表达式可写 `tier("images", fixed(0.01)) * image_count` 表示每张 0.01 美元。未使用该变量时继续按原规则。图片请求按已校验的 n、Gemini 原生生成按 candidateCount 预留，默认 1，上限为 dto.MaxImageN。任务用量和实时语音不支持。结算只替换该数量，保留原请求参数与价格快照。图片交付条件见[计费说明](../../docs/architecture/billing-and-quota.md#2026-12-27-按成品图数量结算)。日志中的 fixed_price 是未乘数量和分组倍率的单价。

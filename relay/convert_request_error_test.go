@@ -2,12 +2,17 @@ package relay
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/relay/channel/gemini"
+	"github.com/c1cadaBob/NexusTok/relay/channel/jimeng"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
+	relaymode "github.com/c1cadaBob/NexusTok/relay/constant"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	kitreasoning "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/reasoning"
@@ -156,5 +161,42 @@ func TestLocalRequestErrorsDoNotDisableChannel(t *testing.T) {
 	} {
 		assert.Equal(t, tc.local, service.IsLocalRelayError(tc.err), tc.err.GetErrorCode())
 		assert.Equal(t, tc.disable, service.ShouldDisableChannel(tc.err), tc.err.GetErrorCode())
+	}
+}
+
+func TestDeliveredImagePriceRatio(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		imagen     bool
+		want       int
+	}{
+		{"Imagen 过滤与空图", `{"predictions":[{"raiFilteredReason":"filtered","bytesBase64Encoded":"aA=="},{"bytesBase64Encoded":"aQ=="},{"bytesBase64Encoded":""}]}`, true, 1},
+		{"即梦多种表示", `{"code":10000,"data":{"image_urls":["url1","url2",""],"binary_data_base64":["YQ==",""]}}`, false, 2},
+		{"Imagen 全部过滤", `{"predictions":[{"raiFilteredReason":"filtered"}]}`, true, 0},
+		{"即梦空响应", `{"code":10000,"data":{"image_urls":[" "]}}`, false, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+			info := &relaycommon.RelayInfo{RelayMode: relaymode.RelayModeImagesGenerations, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "imagen"}}
+			info.PriceData.UsePrice = true
+			info.PriceData.AddOtherRatio("n", 3)
+			resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(tc.body))}
+			var apiErr *types.NewAPIError
+			if tc.imagen {
+				_, apiErr = new(gemini.Adaptor).DoResponse(ctx, resp, info)
+			} else {
+				_, apiErr = new(jimeng.Adaptor).DoResponse(ctx, resp, info)
+			}
+			if tc.want == 0 {
+				require.NotNil(t, apiErr)
+				assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+				assert.True(t, types.IsSkipRetryError(apiErr))
+				assert.False(t, ctx.Writer.Written())
+				return
+			}
+			require.Nil(t, apiErr)
+			assert.Equal(t, float64(tc.want), info.PriceData.OtherRatios()["n"])
+		})
 	}
 }

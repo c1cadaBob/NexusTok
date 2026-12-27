@@ -26,6 +26,12 @@ func ComputeTieredQuota(snap *BillingSnapshot, params TokenParams) (TieredResult
 }
 
 func ComputeTieredQuotaWithRequest(snap *BillingSnapshot, params TokenParams, request RequestInput) (TieredResult, error) {
+	if snap.TaskUsageBilling && UsedVars(snap.ExprString)["image_count"] {
+		return TieredResult{}, fmt.Errorf("任务表达式不支持 image_count")
+	}
+	if request.ImageCount == nil && snap.EstimatedImageCount > 0 {
+		request.ImageCount = &snap.EstimatedImageCount
+	}
 	if snap.TaskUsageBilling && UsesFixedPricing(snap.ExprString) {
 		return TieredResult{}, fmt.Errorf("fixed pricing is not supported for task usage expressions")
 	}

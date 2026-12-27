@@ -10,6 +10,7 @@ import (
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
+	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/c1cadaBob/NexusTok/setting/billing_setting"
 	"github.com/c1cadaBob/NexusTok/setting/config"
 	"github.com/c1cadaBob/NexusTok/setting/model_setting"
@@ -694,4 +695,50 @@ func TestModelPriceHelperNativeGeminiNoThinkingDoesNotAliasBillingModel(t *testi
 	assert.Equal(t, "gemini-3-pro", info.GetBillingModelName())
 	assert.Equal(t, 1.25, priceData.ModelRatio)
 	assert.NotEqual(t, 37.5, priceData.ModelRatio)
+}
+
+func TestImageCountReservationAndSettlement(t *testing.T) {
+	saved := map[string]string{}
+	require.NoError(t, config.GlobalConfig.SaveToDB(func(key, value string) error {
+		saved[key] = value
+		return nil
+	}))
+	t.Cleanup(func() { require.NoError(t, config.GlobalConfig.LoadFromDB(saved)) })
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"billing_setting.billing_mode":    `{"per-image":"tiered_expr","flat-image":"tiered_expr"}`,
+		"billing_setting.billing_expr":    `{"per-image":"tier(\"image\", fixed(0.01)) * image_count","flat-image":"tier(\"once\", fixed(0.01))"}`,
+		"group_ratio_setting.group_ratio": `{"default":1.5}`,
+	}))
+	n := uint(3)
+	over := dto.MaxImageN + 1
+	for _, tc := range []struct {
+		model       string
+		request     dto.Request
+		delivered   int64
+		pre, actual int
+	}{
+		{"per-image", &dto.ImageRequest{N: &n}, 2, 22500, 15000},
+		{"flat-image", &dto.ImageRequest{N: &n}, 2, 7500, 7500},
+		{"per-image", &dto.GeminiChatRequest{}, 2, 7500, 15000},
+		{"per-image", &dto.ImageRequest{N: &n}, dto.MaxImageN + 1, 22500, 22500},
+		{"per-image", &dto.GeminiChatRequest{GenerationConfig: dto.GeminiChatGenerationConfig{CandidateCount: &over}}, 0, 0, 0},
+	} {
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+		info := &relaycommon.RelayInfo{OriginModelName: tc.model, UserGroup: "default", UsingGroup: "default", Request: tc.request}
+		price, err := ModelPriceHelper(ctx, info, 1, &types.TokenCountMeta{})
+		if tc.pre == 0 {
+			require.Error(t, err)
+			assert.Nil(t, info.TieredBillingSnapshot)
+			continue
+		}
+		require.NoError(t, err)
+		assert.Equal(t, tc.pre, price.QuotaToPreConsume)
+		info.UpdateImageCount(tc.delivered)
+		ok, quota, result := service.TryTieredSettle(info, billingexpr.TokenParams{})
+		require.True(t, ok)
+		require.NotNil(t, result)
+		assert.Equal(t, tc.actual, quota)
+		assert.Equal(t, tc.pre, info.TieredBillingSnapshot.EstimatedQuotaAfterGroup)
+	}
 }

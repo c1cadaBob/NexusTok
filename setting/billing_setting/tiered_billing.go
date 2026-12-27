@@ -166,6 +166,9 @@ func SmokeTestTaskExpr(exprStr string, schema map[string]jsplugin.UsageFieldSche
 	if _, err := billingexpr.CompileFromCache(exprStr); err != nil {
 		return err
 	}
+	if billingexpr.UsedVars(exprStr)["image_count"] {
+		return fmt.Errorf("任务表达式不支持 image_count")
+	}
 	if billingexpr.UsesFixedPricing(exprStr) {
 		return fmt.Errorf("fixed pricing is not supported for task usage expressions")
 	}
