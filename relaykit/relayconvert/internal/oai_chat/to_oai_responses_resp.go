@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	chatFinishReasonLength        = "length"
-	chatFinishReasonContentFilter = "content_filter"
+	responsesOutputTypeCustomToolCall = "custom_tool_call"
+	chatFinishReasonLength            = "length"
+	chatFinishReasonContentFilter     = "content_filter"
 
 	responsesEventCreated                   = "response.created"
 	responsesEventCompleted                 = "response.completed"
@@ -216,6 +217,24 @@ func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID stri
 			Name:      toolCall.Function.Name,
 			Arguments: chatArgumentsRawMessage(toolCall.Function.Arguments),
 		}, nil
+	}
+	if toolCall.Type == dto.CustomType && len(toolCall.Custom) > 0 {
+		var custom struct {
+			Name  string `json:"name"`
+			Input string `json:"input"`
+		}
+		if err := kitutil.Unmarshal(toolCall.Custom, &custom); err == nil {
+			name := strings.TrimSpace(custom.Name)
+			return dto.ResponsesOutput{
+				Type:   responsesOutputTypeCustomToolCall,
+				ID:     callID,
+				Status: status,
+				CallId: callID,
+				Name:   name,
+
+				Input: chatArgumentsRawMessage(custom.Input),
+			}, nil
+		}
 	}
 	return dto.ResponsesOutput{
 		Type:      toolCall.Type,

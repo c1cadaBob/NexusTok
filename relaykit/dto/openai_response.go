@@ -126,10 +126,38 @@ func (c *ChatCompletionsStreamResponseChoiceDelta) SetReasoningContent(s string)
 
 type ToolCallResponse struct {
 	// Index is not nil only in chat completion chunk object
-	Index    *int             `json:"index,omitempty"`
-	ID       string           `json:"id,omitempty"`
-	Type     any              `json:"type"`
-	Function FunctionResponse `json:"function"`
+	Index    *int                    `json:"index,omitempty"`
+	ID       string                  `json:"id,omitempty"`
+	Type     any                     `json:"type"`
+	Function FunctionResponse        `json:"function"`
+	Custom   *CustomToolCallResponse `json:"custom,omitempty"`
+}
+
+func (c ToolCallResponse) MarshalJSON() ([]byte, error) {
+	if c.Custom != nil &&
+		c.Function.Description == "" &&
+		c.Function.Name == "" &&
+		c.Function.Parameters == nil &&
+		c.Function.Arguments == "" {
+		return kitutil.Marshal(struct {
+			Index  *int                    `json:"index,omitempty"`
+			ID     string                  `json:"id,omitempty"`
+			Type   any                     `json:"type,omitempty"`
+			Custom *CustomToolCallResponse `json:"custom"`
+		}{
+			Index:  c.Index,
+			ID:     c.ID,
+			Type:   c.Type,
+			Custom: c.Custom,
+		})
+	}
+	type Alias ToolCallResponse
+	return kitutil.Marshal((*Alias)(&c))
+}
+
+type CustomToolCallResponse struct {
+	Name  string `json:"name,omitempty"`
+	Input string `json:"input"`
 }
 
 func (c *ToolCallResponse) SetIndex(i int) {
@@ -184,6 +212,9 @@ func (c *ChatCompletionsStreamResponse) ClearToolCalls() {
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].ID = ""
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Type = nil
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Function.Name = ""
+			if c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Custom != nil {
+				c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Custom.Name = ""
+			}
 		}
 	}
 }
@@ -327,6 +358,7 @@ type IncompleteDetails struct {
 }
 
 type ResponsesOutput struct {
+	Input               json.RawMessage                 `json:"input,omitempty"`
 	Type                string                          `json:"type"`
 	ID                  string                          `json:"id"`
 	Status              string                          `json:"status"`
@@ -360,6 +392,8 @@ type ResponsesOutput struct {
 // calls, whose fields must not leak into web_search_call or mcp_call items.
 func (r ResponsesOutput) MarshalJSON() ([]byte, error) {
 	switch r.Type {
+	case "custom_tool_call":
+		return kitutil.Marshal(map[string]any{"type": r.Type, "id": r.ID, "status": r.Status, "call_id": r.CallId, "name": r.Name, "input": r.Input})
 	case "web_search_call":
 		return kitutil.Marshal(struct {
 			Type   string          `json:"type"`
@@ -474,6 +508,13 @@ func (r *ResponsesOutput) ArgumentsString() string {
 	return ResponsesArgumentsString(r.Arguments)
 }
 
+func (r *ResponsesOutput) InputString() string {
+	if r == nil {
+		return ""
+	}
+	return ResponsesArgumentsString(r.Input)
+}
+
 // ResponsesArgumentsString returns function call arguments in the string form expected by Chat Completions.
 func ResponsesArgumentsString(arguments json.RawMessage) string {
 	return kitutil.JsonRawMessageToString(arguments)
@@ -512,6 +553,7 @@ const (
 
 // ResponsesStreamResponse 用于处理 /v1/responses 流式响应
 type ResponsesStreamResponse struct {
+	Input           *string                  `json:"input,omitempty"`
 	Type            string                   `json:"type"`
 	Response        *OpenAIResponsesResponse `json:"response,omitempty"`
 	Code            string                   `json:"code,omitempty"`

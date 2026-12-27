@@ -192,7 +192,7 @@ func responsesInputItemToChatMessages(item map[string]any, messages []dto.Messag
 			return nil, err
 		}
 		return appendToolCallToLastAssistant(messages, toolCall), nil
-	case responsesInputTypeFunctionCallOutput:
+	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
 		callID := strings.TrimSpace(kitutil.Interface2String(item["call_id"]))
 		content := responseToolOutputToChatContent(item["output"])
 		return append(messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content}), nil
@@ -304,19 +304,16 @@ func responsesFunctionCallItemToChatToolCall(item map[string]any) (dto.ToolCallR
 }
 
 func responsesCustomToolCallItemToChatToolCall(item map[string]any) (dto.ToolCallRequest, error) {
-	raw, err := kitutil.Marshal(item)
+	name, _ := item["name"].(string)
+	input, ok := item["input"].(string)
+	if !ok || strings.TrimSpace(name) == "" {
+		return dto.ToolCallRequest{}, fmt.Errorf("invalid custom_tool_call")
+	}
+	raw, err := kitutil.Marshal(dto.CustomToolCallResponse{Name: name, Input: input})
 	if err != nil {
 		return dto.ToolCallRequest{}, err
 	}
-	return dto.ToolCallRequest{
-		ID:     responsesCallID(item),
-		Type:   dto.CustomType,
-		Custom: raw,
-		Function: dto.FunctionRequest{
-			Name:      strings.TrimSpace(kitutil.Interface2String(item["name"])),
-			Arguments: responsesArgumentsString(item["input"]),
-		},
-	}, nil
+	return dto.ToolCallRequest{ID: responsesCallID(item), Type: dto.CustomType, Custom: raw}, nil
 }
 
 func appendToolCallToLastAssistant(messages []dto.Message, toolCall dto.ToolCallRequest) []dto.Message {

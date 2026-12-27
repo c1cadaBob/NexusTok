@@ -47,6 +47,7 @@ type ChatToResponsesStreamState struct {
 }
 
 type chatToResponsesStreamTool struct {
+	Custom      bool
 	ChatIndex   int
 	OutputIndex int
 	ItemID      string
@@ -484,6 +485,11 @@ func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallRe
 	if toolCall.Index != nil {
 		chatIndex = *toolCall.Index
 	}
+	custom := toolCall.Custom != nil || toolCall.Type == dto.CustomType
+	name, delta := strings.TrimSpace(toolCall.Function.Name), toolCall.Function.Arguments
+	if toolCall.Custom != nil {
+		name, delta = strings.TrimSpace(toolCall.Custom.Name), toolCall.Custom.Input
+	}
 	incomingID := strings.TrimSpace(toolCall.ID)
 	tool := s.toolsByIndex[chatIndex]
 	events := make([]ChatToResponsesStreamEvent, 0, 2)
@@ -492,7 +498,7 @@ func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallRe
 			ChatIndex:   chatIndex,
 			OutputIndex: s.nextIndex("tool", chatIndex),
 			CallID:      incomingID,
-			Name:        strings.TrimSpace(toolCall.Function.Name),
+			Name:        name, Custom: custom,
 		}
 		tool.ItemID = incomingID
 		if tool.ItemID == "" {
@@ -503,14 +509,7 @@ func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallRe
 			Type:        responsesEventOutputItemAdded,
 			OutputIndex: intPtr(tool.OutputIndex),
 			ItemID:      tool.ItemID,
-			Item: &dto.ResponsesOutput{
-				Type:      responsesOutputTypeFunctionCall,
-				ID:        tool.ItemID,
-				Status:    "in_progress",
-				CallId:    tool.callID(),
-				Name:      tool.Name,
-				Arguments: []byte(`""`),
-			},
+			Item:        s.toolOutput(tool, "in_progress"),
 		}))
 	}
 	if tool.Done {
@@ -522,20 +521,27 @@ func (s *ChatToResponsesStreamState) appendToolCallDelta(toolCall dto.ToolCallRe
 		}
 		tool.CallID = incomingID
 	}
-	incomingName := strings.TrimSpace(toolCall.Function.Name)
+	if custom != tool.Custom && (toolCall.Type != nil || toolCall.Custom != nil || delta != "") {
+		return nil, fmt.Errorf("tool-call stream index %d changed type", chatIndex)
+	}
+	incomingName := name
 	if incomingName != "" {
 		if tool.Name != "" && tool.Name != incomingName {
 			return nil, fmt.Errorf("tool-call stream index %d changed name from %q to %q", chatIndex, tool.Name, incomingName)
 		}
 		tool.Name = incomingName
 	}
-	if toolCall.Function.Arguments != "" {
-		tool.Arguments.WriteString(toolCall.Function.Arguments)
-		events = append(events, s.event(responsesEventFunctionArgsDelta, dto.ResponsesStreamResponse{
-			Type:        responsesEventFunctionArgsDelta,
+	if delta != "" {
+		tool.Arguments.WriteString(delta)
+		eventType := responsesEventFunctionArgsDelta
+		if tool.Custom {
+			eventType = "response.custom_tool_call_input.delta"
+		}
+		events = append(events, s.event(eventType, dto.ResponsesStreamResponse{
+			Type:        eventType,
 			OutputIndex: intPtr(tool.OutputIndex),
 			ItemID:      tool.ItemID,
-			Delta:       toolCall.Function.Arguments,
+			Delta:       delta,
 		}))
 	}
 	return events, nil
@@ -595,11 +601,14 @@ func (s *ChatToResponsesStreamState) doneDeltaEvents() []ChatToResponsesStreamEv
 			OutputIndex: intPtr(tool.OutputIndex),
 			ItemID:      tool.ItemID,
 		}
-		if s.EmitSequenceNumber {
+		if tool.Custom {
+			argumentsDone.Type = "response.custom_tool_call_input.done"
+			argumentsDone.Input = kitutil.GetPointer(tool.Arguments.String())
+		} else if s.EmitSequenceNumber {
 			argumentsDone.Arguments = kitutil.GetPointer(tool.Arguments.String())
 			argumentsDone.Name = tool.Name
 		}
-		events = append(events, s.event(responsesEventFunctionArgsDone, argumentsDone))
+		events = append(events, s.event(argumentsDone.Type, argumentsDone))
 		events = append(events, s.event(responsesEventOutputItemDone, dto.ResponsesStreamResponse{
 			Type:        responsesEventOutputItemDone,
 			OutputIndex: intPtr(tool.OutputIndex),
@@ -768,6 +777,9 @@ func (s *ChatToResponsesStreamState) reasoningOutput(status string) *dto.Respons
 }
 
 func (s *ChatToResponsesStreamState) toolOutput(tool *chatToResponsesStreamTool, status string) *dto.ResponsesOutput {
+	if tool.Custom {
+		return &dto.ResponsesOutput{Type: responsesOutputTypeCustomToolCall, ID: tool.ItemID, Status: status, CallId: tool.callID(), Name: tool.Name, Input: chatArgumentsRawMessage(tool.Arguments.String())}
+	}
 	return &dto.ResponsesOutput{
 		Type:      responsesOutputTypeFunctionCall,
 		ID:        tool.ItemID,

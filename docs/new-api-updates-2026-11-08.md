@@ -4,16 +4,16 @@
 
 ## 适配结论
 
-截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前六阶段与专项迁移共 62 个代码提交涉及 89 条上游记录**。其中 68 条已修复、16 条按本站接口适配、5 条仅修复部分内容。其余 74 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
+截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前六阶段与专项迁移共 63 个代码提交涉及 92 条上游记录**。其中 70 条已修复、17 条按本站接口适配、5 条仅修复部分内容。其余 71 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
 
 | 处理结果 | 数量 | 如何阅读 |
 | --- | ---: | --- |
-| 已修复 | 68 | 本站对应路径已修改并验证，详情见下方本地提交 |
-| 已适配 | 16 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 4、11、73、79、80、96、102、116、119、120、127、129、135、142、143、150 项 |
+| 已修复 | 70 | 本站对应路径已修改并验证，详情见下方本地提交 |
+| 已适配 | 17 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 4、11、56、73、79、80、96、102、116、119、120、127、129、135、142、143、150 项 |
 | 部分修复 | 5 | 第 7、8、97、105、145 项只覆盖表中注明的部分 |
 | 已具备 | 2 | 第 23、74 项已由原有组件处理，无需重复修改 |
 | 后续优先 | 0 | 此前列出的第 62 项已完成，见第六阶段记录 |
-| 专项迁移 | 17 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
+| 专项迁移 | 14 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
 | 可选功能 | 12 | 需要增加部署选项、模型、渠道或改变产品策略，未开启 |
 | 不适用 | 18 | 缺少前置模块、配置或界面，直接套用补丁没有对应入口 |
 | 维护 | 23 | 上游自有文档、工作流、版本号或依赖组合，未同步 |
@@ -239,7 +239,7 @@
 | P0-4 | 119、121、140 | Gemini、Imagen、即梦按交付数结算，核对断流、重复输出、预留与差额 | 已完成 |
 | P1-1 | 110、124、126 | 统一 Base64 变体和输入错误，核查附件权限，生成请求透传保持原字节 | 已完成 |
 | P1-2 | 149、152、153、157 | 多内容块和工具历史保序，终帧补全且不重复，异常流不伪造成功 | 待处理 |
-| P1-3 | 56、90、107 | Claude 工具约束及 Chat、Responses 自定义工具往返，覆盖扁平与嵌套参数 | 待处理 |
+| P1-3 | 56、90、107 | Claude 工具约束及 Chat、Responses 自定义工具往返，覆盖扁平与嵌套参数 | 已完成 |
 | P2-1 | 106、108、47 | 任务批量查询缺失项和错误，验证 Sobek 排队、取消、回收与内存预算 | 待处理 |
 | P2-2 | 154、158、159、160、161、162 | 按实际端点保留缓存边界，核对数量、位置、时长和不支持时的行为 | 待处理 |
 | P2-3 | 25 | 对齐缓存计费变量、编辑器、用量日志和多语言时长 | 待处理 |
@@ -278,9 +278,17 @@
 
 #### P1-1 内联媒体与错误归因
 
+[本站提交 db0df2ce](https://github.com/c1cadaBob/NexusTok/commit/db0df2ce460c0bc5247abee181203d488c8b1dff)
+
 2026-12-27 变更前内联媒体仅支持带填充的标准 Base64，缓存只比对前缀与长度，错误可能被当作渠道失败。变更后统一处理 RFC 4648 标准和网址安全字母表、带或不带填充、换行及 data 前缀，缓存按完整载荷与类型区分。解码和图片头校验发现的输入错误返回 400，跳过重试、渠道错误处理和失败采样。下载和存储故障保留原分类。
 
 执行 `GOMAXPROCS=4 go test -p 3 ./controller ./relay ./relay/helper ./service ./pkg/jsplugin -count=1`，覆盖计数端点、同前缀附件、非透传转发与透传重试副本。第 126 项的请求插件读取接口在本站不存在。
+
+#### P1-3 自定义工具往返与 Claude 输入约束
+
+2026-12-27 变更前Chat 与 Responses 间的自定义工具会丢失类型、语法、选择或原始输入，Claude 不接受工具顶层组合约束。变更后复用工具编解码与流式状态，Chat 转 Responses 支持扁平和嵌套 custom、tool_choice、grammar，反向输出嵌套定义并关联 tool 结果。自定义工具用 input，普通函数用 arguments。Claude 工具仅展开顶层 oneOf、anyOf、allOf，前两者取分支必填交集，后者取并集，再合并顶层必填。同名差异保留为属性内 anyOf。
+
+第 152 项终帧恢复需要自定义工具定义，先处理此依赖。执行 `cd relaykit && GOWORK=off go build ./... && GOWORK=off go test ./... -count=1`，并在根模块验证 ./relay、OpenAI、Claude、Gemini 和 ./service。
 
 ## 逐项清单
 
@@ -355,7 +363,7 @@
 | 53 | 11-27 | [3333fc67](https://github.com/QuantumNous/new-api/commit/3333fc67661f35eed392e3e8cb2bc9fe7277c638) | 计费 | Gemini 缺少用量时内联音频按时长估算 | 已修复（缺量估算与音频结算明细） |
 | 54 | 11-27 | [caa32a30](https://github.com/QuantumNous/new-api/commit/caa32a3012fad325b51c737f3d4c897671742a27) | 转发 | Claude SSE 数据帧去掉多余换行 | 已修复 |
 | 55 | 11-27 | [0c1be7b1](https://github.com/QuantumNous/new-api/commit/0c1be7b1a97f07a36ef50072381abb2b6aac9432) | 异构 | 插件契约单独拆分 pluginkit | 不适用（本站任务插件契约保留在 pkg/jsplugin，未拆分 pluginkit） |
-| 56 | 11-27 | [5ff8157d](https://github.com/QuantumNous/new-api/commit/5ff8157dd22cf37764cb963bd455bbf6687d3ec3) | 转发 | Claude 工具输入顶层组合 schema 兼容 | 专项迁移（本站入参使用映射，展开顶层组合会损失约束，需校验必填字段及转换告警） |
+| 56 | 11-27 | [5ff8157d](https://github.com/QuantumNous/new-api/commit/5ff8157dd22cf37764cb963bd455bbf6687d3ec3) | 转发 | Claude 工具输入顶层组合 schema 兼容 | 已适配（按映射结构展开 Claude 工具输入并提示约束损失） |
 | 57 | 11-27 | [dc2750cd](https://github.com/QuantumNous/new-api/commit/dc2750cd5d233efc4ad0f855c91431c39f992ff1) | 异构 | 独立构建 pluginkit 使用仓库中的 relaykit | 不适用（本站无 pluginkit 模块，已独立编译现有 relaykit） |
 | 58 | 11-27 | [d6ab606b](https://github.com/QuantumNous/new-api/commit/d6ab606bd361fb96f14b1eabd7707103a800e667) | 选配 | 海螺支持 MiniMax-H3-Max | 可选功能（需校验模型可用端点、参数限制和定价来源） |
 | 59 | 11-27 | [bea36164](https://github.com/QuantumNous/new-api/commit/bea3616473070fc1c6060e4b029fd66429c1d5f8) | 选配 | 高级自定义渠道支持 Responses 转 Messages | 可选功能（需明确自定义路由何时启用新转换并覆盖流式与非流式请求） |
@@ -394,7 +402,7 @@
 | 87 | 12-13 | [657fcd76](https://github.com/QuantumNous/new-api/commit/657fcd7636d48f1adb80905f6f750c20909ac267) | 依赖 | 更新图标包 | 维护（未更换本站图标依赖） |
 | 88 | 12-13 | [1a28c9d0](https://github.com/QuantumNous/new-api/commit/1a28c9d07708a05d111640ee8ff3513cb00e2993) | 选配 | 百炼视频增加 happywan | 可选功能（新增百炼视频模型需核对时长、计费和轮询能力） |
 | 89 | 12-13 | [8cbf6f6f](https://github.com/QuantumNous/new-api/commit/8cbf6f6f64348129c7e4f2de4f31af01ae8a9fbd) | 任务 | Vidu 结果与制品优先使用水印视频 | 已修复 |
-| 90 | 12-13 | [f165fba6](https://github.com/QuantumNous/new-api/commit/f165fba68efae4ba8e9dfcb0f904c5dd0e418eea) | 转发 | Chat 和 Responses 支持自定义工具双向转换 | 专项迁移（需保持自定义工具类型、参数、选择与历史调用的双向一致性） |
+| 90 | 12-13 | [f165fba6](https://github.com/QuantumNous/new-api/commit/f165fba68efae4ba8e9dfcb0f904c5dd0e418eea) | 转发 | Chat 和 Responses 支持自定义工具双向转换 | 已修复（自定义工具定义、历史、响应与流式事件双向保留） |
 | 91 | 12-13 | [464c5899](https://github.com/QuantumNous/new-api/commit/464c589982263194e1cd1a80d375861707abbc5c) | 计费 | 低额度通知按实际结算后的余额判断 | 已修复（按主库实际余额判断，去重标记有效期内只提醒一次，充值、签到、邀请转入、兑换、人工加款和退款达到阈值后恢复） |
 | 92 | 12-13 | [abb94811](https://github.com/QuantumNous/new-api/commit/abb94811a6128699c556f08e9614557f77820f32) | 任务 | 声明豆包草稿对视频协议的依赖 | 已修复 |
 | 93 | 12-13 | [8a84f11a](https://github.com/QuantumNous/new-api/commit/8a84f11a2906e57c0412347c8b6ff3072ef23d1a) | 依赖 | 更新 Brotli 至 1.2.7 | 已修复 |
@@ -411,7 +419,7 @@
 | 104 | 12-14 | [65e80c79](https://github.com/QuantumNous/new-api/commit/65e80c796ab47c42e0e37a27fddf6bf21c6f6b11) | 异构 | 更新渠道免扣费开关的界面测试 | 不适用（未新增第 98 项对应的渠道开关） |
 | 105 | 12-17 | [1ed50703](https://github.com/QuantumNous/new-api/commit/1ed5070315b912e9902e66b4725cefac08ec6dbc) | 任务 | 修复豆包单张参考图和百炼图片模型映射 | 部分修复（豆包单图。本站百炼插件仅提供视频，没有上游图片任务映射入口） |
 | 106 | 12-17 | [f45ab1c2](https://github.com/QuantumNous/new-api/commit/f45ab1c2d5ffbf3f7a8ef732a5287767eabef2c2) | 插件 | 任务插件批量查询收集未命中项并支持自定义错误 | 专项迁移（需对照本站任务租约、未命中项和重试条件定义批量查询契约） |
-| 107 | 12-17 | [dcd91be6](https://github.com/QuantumNous/new-api/commit/dcd91be658dfee3f6c933155c9cd56b668698b58) | 转发 | Chat 转 Responses 接受扁平自定义工具和工具选择 | 专项迁移（依赖第 90 项的工具编解码规则，需覆盖扁平与嵌套输入） |
+| 107 | 12-17 | [dcd91be6](https://github.com/QuantumNous/new-api/commit/dcd91be658dfee3f6c933155c9cd56b668698b58) | 转发 | Chat 转 Responses 接受扁平自定义工具和工具选择 | 已修复（扁平与嵌套输入、选择和名称校验） |
 | 108 | 12-17 | [01432535](https://github.com/QuantumNous/new-api/commit/0143253591179419b6a1a374ee8e350018dd6c66) | 插件 | 插件并发、挂起和空闲池上限可配置 | 专项迁移（本站使用 Sobek，需先验证实例池、取消和排队总量，再决定是否开放配置） |
 
 ### main 未发版（55 项）

@@ -173,3 +173,27 @@ func TestFailedResponseHidesConnectionInBothEvents(t *testing.T) {
 	assert.Equal(t, map[string]any{"code": "server_error", "message": plain.Payload.Message}, terminal.Payload.Response.Error)
 	assert.Empty(t, state.Fail("server_error", "重复终态", ""))
 }
+
+func TestChatCustomToolStreamToResponses(t *testing.T) {
+	state := NewChatToResponsesStreamState("r", "test")
+	events := mustResponsesEventsFromChatChunk(t, state, &dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta:        dto.ChatCompletionsStreamResponseChoiceDelta{ToolCalls: []dto.ToolCallResponse{{ID: "c1", Type: dto.CustomType, Custom: &dto.CustomToolCallResponse{Name: "edit", Input: "body"}}}},
+			FinishReason: lo.ToPtr("tool_calls"),
+		}}})
+	var got []string
+	for _, e := range events {
+		switch e.Type {
+		case "response.custom_tool_call_input.delta":
+			got = append(got, e.Payload.Delta)
+		case "response.custom_tool_call_input.done":
+			require.NotNil(t, e.Payload.Input)
+			got = append(got, *e.Payload.Input)
+		case "response.output_item.done":
+			assert.Equal(t, "custom_tool_call", e.Payload.Item.Type)
+			assert.Empty(t, e.Payload.Item.Arguments)
+			got = append(got, e.Payload.Item.InputString())
+		}
+	}
+	assert.Equal(t, []string{"body", "body", "body"}, got)
+}

@@ -35,7 +35,7 @@ func hasDiagnosticCode(diagnostics []types.ConversionDiagnostic, code string) bo
 func TestDefaultPolicyAllowsGeminiCodeExecutionToOpenAI(t *testing.T) {
 	t.Parallel()
 
-	_, set, err := ExtractRequest(types.RelayFormatGemini, geminiCodeExecutionRequest(t))
+	_, set, err := ExtractRequest(types.RelayFormatGemini, types.RelayFormatOpenAI, geminiCodeExecutionRequest(t))
 	require.NoError(t, err)
 	target := &dto.GeneralOpenAIRequest{
 		Model:    "gpt-4o",
@@ -81,7 +81,7 @@ func TestResponsePhaseNeverRejectsEvenUnderStrictPolicy(t *testing.T) {
 func TestSafePolicyRejectsRequestPhaseHostedToolLoss(t *testing.T) {
 	t.Parallel()
 
-	_, set, err := ExtractRequest(types.RelayFormatGemini, geminiCodeExecutionRequest(t))
+	_, set, err := ExtractRequest(types.RelayFormatGemini, types.RelayFormatOpenAI, geminiCodeExecutionRequest(t))
 	require.NoError(t, err)
 	target := &dto.GeneralOpenAIRequest{
 		Model:    "gpt-4o",
@@ -100,4 +100,22 @@ func TestSafePolicyRejectsRequestPhaseHostedToolLoss(t *testing.T) {
 	require.NotEmpty(t, loss.Diagnostics)
 	assert.True(t, hasDiagnosticCode(loss.Diagnostics, "unsupported_hosted_tool"))
 	assert.True(t, hasDiagnosticCode(diagnostics, "unsupported_hosted_tool"))
+}
+
+func TestClaudeToolTopLevelSchema(t *testing.T) {
+	var source dto.OpenAIResponsesRequest
+	const tools = `[{"type":"function","name":"edit","parameters":{"additionalProperties":false,"required":["id"],
+ "oneOf":[{"properties":{"x":{"type":"string"}},"required":["x","a"]},{"properties":{"x":{"type":"number"}},"required":["x","b"]}],
+ "anyOf":[{"required":["y"]},{"required":["z"]}],
+ "allOf":[{"properties":{"addr":{"oneOf":[{"type":"string"},{"type":"number"}]}},"required":["c"]},{"required":["d"]}]}}]`
+	source.Tools = []byte(tools)
+	_, set, err := ExtractRequest(types.RelayFormatOpenAIResponses, types.RelayFormatClaude, &source)
+	require.NoError(t, err)
+	out, diagnostics, err := AttachRequest(types.RelayFormatClaude, &dto.ClaudeRequest{}, set, nil)
+	require.NoError(t, err)
+	assert.True(t, hasDiagnosticCode(diagnostics, "claude_top_level_schema_union_flattened"))
+	data, err := kitutil.Marshal(out.(*dto.ClaudeRequest).Tools)
+	require.NoError(t, err)
+	assert.JSONEq(t, `[{"name":"edit","input_schema":{"type":"object","additionalProperties":false,"required":["id","x","c","d"],"properties":{"x":{"anyOf":[{"type":"string"},{"type":"number"}]},"addr":{"oneOf":[{"type":"string"},{"type":"number"}]}}}}]`, string(data))
+	assert.JSONEq(t, tools, string(source.Tools))
 }

@@ -8,6 +8,7 @@ import (
 
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/convmeta"
+	sharedclaude "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/internal/shared/claude"
 	sharedgemini "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/internal/shared/gemini"
 	kitutil "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/kitutil"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
@@ -89,6 +90,23 @@ func attachOpenAIChatRequest(request any, set Set) (any, []types.ConversionDiagn
 			}
 			target.WebSearchOptions = options
 		default:
+			if set.Source == types.RelayFormatOpenAIResponses && definition.NativeType == dto.CustomType {
+				var custom map[string]any
+				if err := kitutil.Unmarshal(definition.Raw, &custom); err != nil {
+					return nil, diagnostics, err
+				}
+				delete(custom, "type")
+				if format, ok := custom["format"].(map[string]any); ok && format["type"] == "grammar" {
+					delete(format, "type")
+					custom["format"] = map[string]any{"type": "grammar", "grammar": format}
+				}
+				raw, err := kitutil.Marshal(custom)
+				if err != nil {
+					return nil, diagnostics, err
+				}
+				target.Tools = append(target.Tools, dto.ToolCallRequest{Type: dto.CustomType, Custom: raw})
+				continue
+			}
 			diagnostics = append(diagnostics, semanticLoss(
 				fmt.Sprintf("tools[%d]", index),
 				"unsupported_hosted_tool",
@@ -167,7 +185,9 @@ func attachOpenAIResponsesRequest(request any, set Set) (any, []types.Conversion
 			}
 			tools = append(tools, tool)
 		default:
-			if set.Source == types.RelayFormatOpenAIResponses && len(definition.Raw) > 0 {
+			if (set.Source == types.RelayFormatOpenAIResponses ||
+				(set.Source == types.RelayFormatOpenAI && definition.NativeType == dto.CustomType)) &&
+				len(definition.Raw) > 0 {
 				var tool any
 				if err := kitutil.Unmarshal(definition.Raw, &tool); err != nil {
 					return nil, diagnostics, err
@@ -224,6 +244,10 @@ func attachClaudeRequest(request any, set Set, options *convmeta.Options) (any, 
 			inputSchema, err := functionParametersMap(definition.Function.Parameters)
 			if err != nil {
 				return nil, diagnostics, fmt.Errorf("tools[%d].input_schema: %w", index, err)
+			}
+			inputSchema, flattened := sharedclaude.MergeInputSchema(inputSchema)
+			if len(flattened) > 0 {
+				diagnostics = append(diagnostics, presentationLoss(fmt.Sprintf("tools[%d].input_schema", index), "claude_top_level_schema_union_flattened", fmt.Sprintf("Claude 工具已合并顶层 %s 约束，分支条件可能丢失", strings.Join(flattened, ", "))))
 			}
 			tools = append(tools, &dto.Tool{
 				Name:        definition.Function.Name,
@@ -1185,6 +1209,9 @@ func encodeOpenAIChatChoice(choice *Choice) (any, []types.ConversionDiagnostic) 
 	case ChoiceRequired:
 		return "required", nil
 	case ChoiceNamed:
+		if choice.NativeType == dto.CustomType && choice.Name != "" {
+			return map[string]any{"type": "custom", "custom": map[string]any{"name": choice.Name}}, nil
+		}
 		if choice.Kind == KindFunction {
 			return map[string]any{"type": "function", "function": map[string]any{"name": choice.Name}}, nil
 		}
@@ -1212,6 +1239,12 @@ func encodeOpenAIResponsesChoice(choice *Choice, source types.RelayFormat) (json
 			value = map[string]any{"type": "function", "name": choice.Name}
 		case KindWebSearch:
 			value = map[string]any{"type": "web_search"}
+		case KindNative:
+			if choice.NativeType == dto.CustomType && choice.Name != "" {
+				value = map[string]any{"type": dto.CustomType, "name": choice.Name}
+				break
+			}
+			return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "OpenAI Responses has no verified hosted tool-choice mapping")}, nil
 		default:
 			return nil, []types.ConversionDiagnostic{semanticLoss("tool_choice", "unsupported_tool_choice", "OpenAI Responses has no verified hosted tool-choice mapping")}, nil
 		}

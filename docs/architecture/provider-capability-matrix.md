@@ -598,3 +598,9 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 **变更前** 内联媒体仅支持带填充的标准 Base64，缓存只比对前缀与长度，错误可能被当作渠道失败。
 
 **变更后** Gemini 非透传生成及嵌入接收标准或网址安全 Base64。Claude 本地令牌计数启用媒体解析时对非法图片返回 invalid_request_error。此规则不保证上游支持所有图片格式。
+
+## 2026-12-27 自定义工具往返与 Claude 输入约束
+
+**变更前** Chat 与 Responses 间的自定义工具会丢失类型、语法、选择或原始输入，Claude 不接受工具顶层组合约束。
+
+**变更后** OpenAI Chat 和 Responses 的 custom 类型互转。Claude 只对可转换的函数输入合并顶层组合约束，不新增自定义语法工具的原生支持。
