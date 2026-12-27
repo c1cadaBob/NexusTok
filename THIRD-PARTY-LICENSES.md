@@ -49,7 +49,7 @@ Transitive dependencies should be audited before a final external release.
 | backend     | production  | Go        | `github.com/samber/lo`                                | `v1.52.0`                            | MIT                                                |
 | backend     | production  | Go        | `github.com/shirou/gopsutil`                          | `v3.21.11+incompatible`              | BSD-3-Clause                                       |
 | backend     | production  | Go        | `github.com/shopspring/decimal`                       | `v1.4.0`                             | MIT                                                |
-| backend     | production  | Go        | `github.com/stretchr/testify`                         | `v1.11.1`                            | MIT                                                |
+| backend     | production  | Go        | `github.com/stretchr/testify`                         | `v1.12.1`                            | MIT                                                |
 | backend     | production  | Go        | `github.com/stripe/stripe-go/v81`                     | `v81.4.0`                            | MIT                                                |
 | backend     | production  | Go        | `github.com/tcolgate/mp3`                             | `v0.0.0-20170426193717-e79c5a46d300` | MIT                                                |
 | backend     | production  | Go        | `github.com/thanhpk/randstr`                          | `v1.0.6`                             | MIT                                                |
@@ -90,20 +90,21 @@ Transitive dependencies should be audited before a final external release.
 | web | production | npm | `@visactor/vchart` | `2.1.4` | MIT |
 | web | production | npm | `ai` | `7.0.31` | Apache-2.0 |
 | web | production | npm | `auto-skeleton-react` | `1.0.5` | MIT |
-| web | production | npm | `axios` | `1.18.1` | MIT |
+| web | production | npm | `axios` | `1.23.0` | MIT |
 | web | production | npm | `class-variance-authority` | `0.7.1` | Apache-2.0 |
 | web | production | npm | `clsx` | `2.1.1` | MIT |
 | web | production | npm | `cmdk` | `1.1.1` | MIT |
 | web | production | npm | `dayjs` | `1.11.21` | MIT |
-| web | production | npm | `dompurify` | `3.4.11` | Apache-2.0 OR MPL-2.0 |
+| web | production | npm | `dompurify` | `3.5.2` | Apache-2.0 OR MPL-2.0 |
 | web | production | npm | `i18next` | `26.3.6` | MIT |
 | web | production | npm | `i18next-browser-languagedetector` | `8.2.1` | MIT |
 | web | production | npm | `input-otp` | `1.4.2` | MIT |
-| web | production | npm | `katex` | `0.17.0` | MIT |
+| web | production | npm | `katex` | `0.19.4` | MIT |
 | web | production | npm | `lucide-react` | `1.25.0` | ISC |
 | web | production | npm | `marked` | `18.0.6` | MIT |
 | web | production | npm | `motion` | `12.42.2` | MIT |
 | web | production | npm | `nanoid` | `5.1.16` | MIT |
+| web | production | npm | `node-forge` | `1.4.6` | BSD-3-Clause OR GPL-2.0 |
 | web | production | npm | `next-themes` | `0.4.6` | MIT |
 | web | production | npm | `qrcode.react` | `4.2.0` | ISC |
 | web | production | npm | `react` | `19.2.7` | MIT |
@@ -115,6 +116,7 @@ Transitive dependencies should be audited before a final external release.
 | web | production | npm | `react-resizable-panels` | `4.12.2` | MIT |
 | web | production | npm | `react-top-loading-bar` | `3.0.2` | MIT |
 | web | production | npm | `recharts` | `3.9.1` | MIT |
+| web | production | npm | `semver` | `7.8.6` | ISC |
 | web | production | npm | `shiki` | `4.3.1` | MIT |
 | web | production | npm | `sonner` | `2.0.7` | MIT |
 | web | production | npm | `sse.js` | `2.8.0` | Apache-2.0 |
@@ -125,7 +127,7 @@ Transitive dependencies should be audited before a final external release.
 | web | production | npm | `tw-animate-css` | `1.4.0` | MIT |
 | web | production | npm | `use-stick-to-bottom` | `1.1.6` | MIT |
 | web | production | npm | `vaul` | `1.1.2` | MIT |
-| web | production | npm | `zod` | `4.4.3` | MIT |
+| web | production | npm | `zod` | `4.6.7` | MIT |
 | web | production | npm | `zustand` | `5.0.14` | MIT |
 | web | development | npm | `@rsbuild/core` | `2.1.6` | MIT |
 | web | development | npm | `@rsbuild/plugin-react` | `2.1.0` | MIT |
@@ -142,10 +144,11 @@ Transitive dependencies should be audited before a final external release.
 | web | development | npm | `knip` | `6.27.0` | ISC |
 | web | development | npm | `oxfmt` | `0.57.0` | MIT |
 | web | development | npm | `oxlint` | `1.74.0` | MIT |
-| web | development | npm | `shadcn` | `4.13.1` | MIT |
+| web | development | npm | `shadcn` | `4.24.1` | MIT |
+| web | development | npm | `vitest` | `4.1.12` | MIT |
 | electron    | development | npm       | `cross-env`                                           | `7.0.3`                              | MIT                                                |
-| electron    | development | npm       | `electron`                                            | `39.8.5`                             | MIT                                                |
-| electron    | development | npm       | `electron-builder`                                    | `26.7.0`                             | MIT                                                |
+| electron    | development | npm       | `electron`                                            | `44.9.1`                             | MIT                                                |
+| electron    | development | npm       | `electron-builder`                                    | `26.15.3`                            | MIT                                                |
 
 ## License Texts
 
