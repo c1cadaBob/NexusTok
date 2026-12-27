@@ -19,6 +19,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/model"
 	"github.com/c1cadaBob/NexusTok/pkg/jsplugin"
 	builtinplugins "github.com/c1cadaBob/NexusTok/plugins"
+	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -1362,6 +1363,30 @@ func TestSanitizedTaskPluginErrorIgnoresDetailOn5xx(t *testing.T) {
 	got = sanitizedTaskPluginError(http.StatusBadGateway, "https://user:password@upstream.invalid")
 	assert.Equal(t, "server_error", got.Code)
 	assert.Equal(t, "Task request failed", got.Message)
+}
+
+func TestTaskPluginModelRouteErrors(t *testing.T) {
+	plugin := compileTaskRoutePlugin(t, genericTaskPluginSource)
+	for _, tc := range []struct {
+		status int
+		code   string
+	}{
+		{http.StatusNotFound, "model_not_found"},
+		{http.StatusServiceUnavailable, "server_error"},
+	} {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/vendor/jobs", nil)
+		c.Set(jsplugin.ContextKeyPinnedRoute, jsplugin.PinnedRoute{Plugin: plugin})
+		c.Set(jsplugin.ContextKeyRouteRequest, jsplugin.RouteRequestContext{Path: "/vendor/jobs", Method: http.MethodPost})
+
+		abortWithOpenAiMessage(c, tc.status, "模型路由失败", types.ErrorCodeModelNotFound)
+
+		require.Equal(t, tc.status, recorder.Code)
+		var body dto.TaskError
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &body))
+		assert.Equal(t, tc.code, body.Code)
+	}
 }
 
 func TestTaskPluginErrorFallbackMessageIncludesRequestID(t *testing.T) {

@@ -327,8 +327,9 @@ func platformSiteRoutingModels(channel *Channel) []string {
 		modelSet[modelName] = struct{}{}
 		normalizedModelSet[ratio_setting.RoutingMatchModelName(modelName)] = struct{}{}
 	}
-	for source := range parseChannelModelMappingForRouting(channel) {
-		target := resolveChannelUpstreamModelName(channel, source)
+	mapping := parseChannelModelMappingForRouting(channel)
+	for source := range mapping {
+		target := resolveMappedModelName(mapping, source)
 		if _, ok := modelSet[target]; ok {
 			models = append(models, source)
 			continue

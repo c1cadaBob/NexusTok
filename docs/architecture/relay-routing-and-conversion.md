@@ -59,15 +59,13 @@ Claude `/messages/count_tokens` 当前在路由中被注释；文件、Fine-tune
 
 ## 3. 渠道分发顺序
 
-`middleware/distributor.go` 的实际职责包括：
+以 `POST /v1/chat/completions` 和 `POST /v1/messages` 为例，`router/relay-router.go` 先挂载性能检查、令牌鉴权与模型请求限流，再进入 `middleware.Distribute`。
 
-1. 解析请求模型和 Relay Format 需要的模型字段。
-2. 检查 Token 的模型限制、用户组和请求级渠道约束。
-3. 解析用户组、Auto Group、分组倍率和可用能力。
-4. 读取渠道缓存/模型能力索引，过滤禁用、模型不匹配、状态不允许或余额/过期不满足的渠道。
-5. 优先使用命中的渠道亲和规则；亲和渠道失效时按配置决定清理亲和缓存或是否跳过一次普通重试。
-6. 选择渠道、设置 Context keys，并初始化 `RelayInfo`/`ChannelMeta`。
-7. 进入 Controller/Relay；失败后由 Relay 层根据可重试错误、渠道亲和和 Auto Group 状态继续尝试。
+1. 记录请求路径和任务插件约束，解析模型。固定渠道先校验渠道状态、路径和插件身份，沿用专门的错误处理。
+2. 普通选渠先检查令牌的模型限制。需要选渠时校验模型名，游乐场还会检查请求指定的分组权限。
+3. 优先检查亲和渠道的状态、请求约束和分组模型能力。未命中时调用 `CacheGetRandomSatisfiedChannel`，按实际分组和可用密钥选渠。
+4. 首次选渠无候选时执行[模型配置核对](#2026-12-27-首次选渠的模型状态码)。选中渠道后复核请求约束，再设置请求上下文。
+5. 进入 Controller 和 Relay，按既有策略处理失败、亲和和跨分组重试。
 
 Auto Group 的跨分组重试在 `service/channel_select.go`；渠道排序、模型/分组索引和缓存主要在 `model/channel_cache.go`；普通密钥和平台站点子密钥候选在 `model/upstream_routing.go`。
 
@@ -292,4 +290,18 @@ NewAPI 与 Sub2API 的管理地址和 Relay 地址分开保存：
 
 **变更后** `relaykit/types/error.go` 保留内部错误链，OpenAI、Claude 和实时接口在输出时将识别出的连接故障转为 `Network connection failed or server not responding`。处理范围包括 URL 请求、TCP、DNS、证书、Redis 重定向和已知凭据格式。OpenAI 错误的敏感元数据和参数一并清除。`controller/relay.go` 在转换后附加请求 ID。正常的业务错误仍可用于定位问题。
 
-`ChatToResponsesStreamState.Fail` 对 `error` 与 `response.failed` 使用同一条安全消息。宿主此前已通过 `helper.StreamErrorEvent` 发送固定的中断提示，继续沿用已写出响应时的处理规则。`stream_status.end_error` 和 `errors` 写入前过滤，保留结束原因、状态及普通业务提示。渠道重试、自动停用判定、部分输出计费和无候选状态码均未调整。
+`ChatToResponsesStreamState.Fail` 对 `error` 与 `response.failed` 使用同一条安全消息。宿主此前已通过 `helper.StreamErrorEvent` 发送固定的中断提示，继续沿用已写出响应时的处理规则。`stream_status.end_error` 和 `errors` 写入前过滤，保留结束原因、状态及普通业务提示。第五阶段的错误过滤保留了原有重试、自动停用和部分输出计费规则。首次选渠无候选的状态码见下一节。
+
+## 2026-12-27 首次选渠的模型状态码
+
+**变更前** 普通选渠找不到候选时统一返回 HTTP 503。自动分组会忽略单组查询错误，无法判断所有分组是否真的都没有配置模型。
+
+**变更后** 仅当首次普通选渠没有候选且查询未报错时，`abortChannelSelectionFailure` 调用 `model.IsModelConfiguredForGroups`。普通请求使用当前分组，游乐场使用已通过权限校验的分组。自动分组按 `GetRequestAutoGroups` 检查全部适用分组，显式令牌列表遵循当前权限与数量上限，不回退到全局列表。
+
+| 首次分发结果 | HTTP | 客户端处理建议 |
+| --- | ---: | --- |
+| 当前请求可用的分组均未配置请求名或路由标准名 | 404 | 检查模型拼写、分组和平台映射，避免原样重复请求 |
+| 有配置但没有合格候选，或没有可用的自动分组 | 503 | 检查分组、渠道状态、路径约束、插件、密钥健康和额度 |
+| 选渠或配置核对报错，且没有其他分组成功 | 503 | 保留请求 ID，核查服务状态，必要时退避重试 |
+
+普通错误响应沿用 `error.code=model_not_found` 和请求 ID。客户端应以 HTTP 状态区分上述两类失败。404 不列出其他分组或插件。错误提示不拼接底层查询异常。缺少模型、令牌模型限制、固定渠道、任务查询和上游实际返回的 HTTP 状态仍按各自入口处理。重试阶段不执行配置核对，选渠出错沿用 `get_channel_failed`。

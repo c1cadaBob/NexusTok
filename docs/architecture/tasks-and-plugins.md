@@ -203,3 +203,9 @@ Capability URL 不是上游 URL。读取时 Host 仍要加载任务、用户和�
 **变更后** `model.Task` 在失败插入、按原状态更新时清理失败原因和数据中的诊断字段，清空失败结果地址。状态更新用副本写入，保留当前轮次的插件结算输入。任务详情、列表和 `BuildTaskPluginView` 读取历史失败数据时也使用公开信息。失败任务的 `GetResultURL` 返回空，旧成功任务仍可识别保存在原失败原因字段中的 HTTP、HTTPS 或 data 地址。
 
 单个和批量轮询先处理连接错误。任务错误响应对整个错误对象清理，保留 HTTP 状态及原有 429 提示。任务业务数据只过滤诊断字段，保留 Sora 等插件使用的正常媒体链接。未改变任务归属、产物访问校验、轮询次数上限、终态竞争与退款规则。
+
+## 2026-12-27 插件提交与查询的错误码
+
+**变更前** 插件原生路由把 404 统一转换为 `task_not_found`，无法表达创建任务前的模型配置缺失。
+
+**变更后** `router/plugin-router.go` 中的提交请求通过 `PrepareTaskPluginRoute` 后进入 `Distribute`。未配置模型时，`RespondTaskPluginError` 向 `native.error` 或宿主回退响应传递 404 和 `model_not_found`。已配置但不可用时仍返回 503 和通用 `server_error`。原生任务查询在选渠前结束，任务不存在或不可见时继续返回 `task_not_found`。插件声明范围和参数校验沿用原有 400。

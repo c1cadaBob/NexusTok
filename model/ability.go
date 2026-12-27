@@ -3,11 +3,13 @@ package model
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/dto"
+	"github.com/c1cadaBob/NexusTok/setting/ratio_setting"
 
 	"github.com/samber/lo"
 	"gorm.io/gorm"
@@ -51,6 +53,48 @@ func GetGroupEnabledModels(group string) []string {
 	}
 	models = uniqueModelNames(models)
 	return models
+}
+
+// IsModelConfiguredForGroups 只核对本地配置，渠道禁用、快照不可用和密钥健康均不影响判断。
+func IsModelConfiguredForGroups(groups []string, modelName string) (bool, error) {
+	if len(groups) == 0 {
+		return false, errors.New("没有可用于查询模型配置的分组")
+	}
+	names := []string{modelName}
+	if normalized := ratio_setting.RoutingMatchModelName(modelName); normalized != "" && normalized != modelName {
+		names = append(names, normalized)
+	}
+
+	// 数据库排序规则可能忽略大小写，按路由实际使用的分组名和模型名再次精确匹配。
+	var abilities []Ability
+	if err := DB.Select("group", "model").Where(map[string]any{"group": groups, "model": names}).Find(&abilities).Error; err != nil {
+		return false, err
+	}
+	for _, ability := range abilities {
+		if slices.Contains(groups, ability.Group) && slices.Contains(names, ability.Model) {
+			return true, nil
+		}
+	}
+
+	// 平台站点不写普通能力表，只需父渠道的模型、映射和分组，无需读取密钥或访问上游。
+	var sites []Channel
+	if err := DB.Select("upstream_kind", "group", "models", "model_mapping").
+		Where("upstream_kind = ?", UpstreamKindPlatformSite).Find(&sites).Error; err != nil {
+		return false, err
+	}
+	for i := range sites {
+		site := &sites[i]
+		if !slices.ContainsFunc(site.GetGroups(), func(group string) bool { return slices.Contains(groups, group) }) {
+			continue
+		}
+		models := platformSiteRoutingModels(site)
+		for _, name := range names {
+			if slices.Contains(models, name) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 func GetEnabledModels() []string {

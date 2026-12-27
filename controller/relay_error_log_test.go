@@ -1,12 +1,14 @@
 package controller
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,12 +17,14 @@ import (
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
 	taskdto "github.com/c1cadaBob/NexusTok/dto"
+	"github.com/c1cadaBob/NexusTok/i18n"
 	"github.com/c1cadaBob/NexusTok/middleware"
 	"github.com/c1cadaBob/NexusTok/model"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
+	"github.com/c1cadaBob/NexusTok/setting"
 	"github.com/c1cadaBob/NexusTok/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
@@ -106,6 +110,187 @@ func TestProcessChannelErrorUsesSnapshotWithoutLeakingChannelMetadata(t *testing
 	assert.NotContains(t, userOther, "admin_info")
 	for _, key := range []string{"channel_id", "channel_name", "channel_type"} {
 		assert.NotContains(t, userOther, key)
+	}
+}
+
+func seedModelAvailabilityRoutes(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.NoError(t, db.AutoMigrate(&model.RoutingKeyHealth{}, &model.PlatformSiteAccount{}, &model.UpstreamKey{}, &model.UpstreamKeyAbility{}))
+	site := &model.Channel{
+		Group: "private,vip", Models: "site-real,site-empty",
+		Type: constant.ChannelTypeNewAPI, UpstreamKind: model.UpstreamKindPlatformSite,
+		ModelMapping: common.GetPointer(`{"alias":"middle","middle":"site-real","no-quota":"site-empty","bad-alias":"absent"}`),
+	}
+	unhealthy := &model.Channel{Group: "default", Models: "unhealthy"}
+	channels := []*model.Channel{
+		{Group: "default", Models: "live"},
+		{Group: "default", Models: "paused,gpt-4-gizmo-*", Status: common.ChannelStatusAutoDisabled},
+		{Group: "vip", Models: "offline", Status: common.ChannelStatusManuallyDisabled},
+		{Group: "private", Models: "hidden"},
+		{Group: "default", Models: "filtered", Type: constant.ChannelTypeAdvancedCustom},
+		{Group: "default", Models: "no-snapshot", Type: constant.ChannelTypeSub2API, UpstreamKind: model.UpstreamKindPlatformSite},
+		{Group: "vip", Models: "site-disabled", Status: common.ChannelStatusManuallyDisabled, Type: constant.ChannelTypeNewAPI, UpstreamKind: model.UpstreamKindPlatformSite},
+		site, unhealthy,
+	}
+	for _, channel := range channels {
+		if channel.Type == 0 {
+			channel.Type = constant.ChannelTypeOpenAI
+		}
+		if channel.UpstreamKind != model.UpstreamKindPlatformSite {
+			channel.Key = common.GetUUID()
+		}
+		require.NoError(t, db.Create(channel).Error)
+		require.NoError(t, channel.AddAbilities(db))
+		require.NoError(t, model.SyncChannelKeysFromLegacyField(db, channel))
+	}
+	t.Cleanup(func() {
+		require.NoError(t, db.Delete(&channels).Error)
+		common.MemoryCacheEnabled = true
+		model.InitChannelCache()
+	})
+	var key model.ChannelKey
+	require.NoError(t, db.Where("channel_id = ?", unhealthy.Id).First(&key).Error)
+	require.NoError(t, db.Create(&model.RoutingKeyHealth{
+		RoutingKeyID: key.RoutingKeyID, ChannelID: unhealthy.Id, Source: model.RoutingKeySourceKeyChannel,
+		SamplesJSON: "[]", SampleCount: 5, SuccessCount: 0, LastSampleAt: time.Now().Unix(),
+	}).Error)
+	require.NoError(t, db.Create(&model.PlatformSiteAccount{
+		ChannelID: site.Id, Platform: model.PlatformNewAPI, SyncStatus: model.UpstreamSiteSyncSuccess,
+	}).Error)
+	for _, item := range []struct {
+		name  string
+		quota int64
+	}{{"site-real", 100}, {"site-empty", 0}} {
+		ciphertext, err := model.EncryptPlatformSiteCredential(model.PlatformSiteCredential{AccessToken: common.GetUUID()})
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&model.UpstreamKey{
+			ChannelID: site.Id, ExternalID: item.name, Models: item.name,
+			SecretCiphertext: ciphertext, Status: model.UpstreamKeyStatusEnabled, ModelsSynced: true, RemainQuota: &item.quota,
+		}).Error)
+	}
+}
+
+func TestDistributeModelAvailability(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	autoGroups, usableGroups := setting.AutoGroups2JsonString(), setting.UserUsableGroups2JSONString()
+	groupRatios, maxGroups := ratio_setting.GroupRatio2JSONString(), setting.GetMaxTokenAutoGroups()
+	secret := common.CryptoSecret
+	t.Cleanup(func() {
+		common.CryptoSecret = secret
+		require.NoError(t, setting.UpdateAutoGroupsByJsonString(autoGroups))
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(usableGroups))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(groupRatios))
+		require.NoError(t, setting.UpdateMaxTokenAutoGroups(strconv.Itoa(maxGroups)))
+	})
+	common.CryptoSecret = common.GetUUID()
+	require.NoError(t, setting.UpdateAutoGroupsByJsonString(`["default","vip"]`))
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"默认","vip":"会员"}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":1,"private":1}`))
+	require.NoError(t, setting.UpdateMaxTokenAutoGroups("2"))
+
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			dsn := os.Getenv("TEST_" + strings.ToUpper(dialect) + "_DSN")
+			if dialect != "sqlite" && dsn == "" {
+				t.Skip("未配置测试数据库")
+			}
+			db := modelManagementDB(t, dialect, dsn)
+			seedModelAvailabilityRoutes(t, db)
+			for _, cache := range []bool{false, true} {
+				common.MemoryCacheEnabled = cache
+				model.InitChannelCache()
+				for _, tc := range []struct {
+					name, group, modelName           string
+					status                           int
+					tokenGroups                      []string
+					path, failTable, playgroundGroup string
+					denyModel                        bool
+				}{
+					{name: "未配置", group: "default", modelName: "missing", status: 404},
+					{name: "Gemini路径指定模型", group: "default", modelName: "paused", path: "/v1beta/models/paused:generateContent", status: 503},
+					{name: "游乐场选择组生效", group: "default", modelName: "offline", path: "/pg/chat/completions", playgroundGroup: "vip", status: 503},
+					{name: "其他组独有", group: "default", modelName: "hidden", path: "/v1/messages", status: 404},
+					{name: "自动组排除无权分组", group: "auto", tokenGroups: []string{"default", "private"}, modelName: "hidden", status: 404},
+					{name: "令牌限定组不回退全局", group: "auto", tokenGroups: []string{"default"}, modelName: "offline", status: 404},
+					{name: "显式空组", group: "auto", tokenGroups: []string{}, modelName: "missing", status: 503},
+					{name: "手动禁用", group: "vip", modelName: "offline", path: "/v1/messages", status: 503},
+					{name: "自动禁用", group: "default", modelName: "paused", status: 503},
+					{name: "首组配置仍生效", group: "auto", modelName: "paused", status: 503},
+					{name: "后续组标准名", group: "auto", modelName: "offline@effort:max", status: 503},
+					{name: "通配模型", group: "default", modelName: "gpt-4-gizmo-abc", status: 503},
+					{name: "模型大小写", group: "default", modelName: "PAUSED", status: 404},
+					{name: "路径不匹配", group: "default", modelName: "filtered", status: 503},
+					{name: "健康窗口不可用", group: "default", modelName: "unhealthy", status: 503},
+					{name: "平台父渠道禁用", group: "vip", modelName: "site-disabled", status: 503},
+					{name: "平台无可用快照", group: "default", modelName: "no-snapshot", status: 503},
+					{name: "平台跨组不可见", group: "default", modelName: "alias", status: 404},
+					{name: "映射目标不存在", group: "vip", modelName: "bad-alias", status: 404},
+					{name: "映射目标额度耗尽", group: "auto", modelName: "no-quota@thinking:on", status: 503},
+					{name: "平台多级映射可用", group: "vip", modelName: "alias", status: 204},
+					{name: "令牌限制先于选渠", group: "default", modelName: "missing", denyModel: true, status: 403},
+					{name: "缺少模型", group: "default", status: 400},
+					{name: "平台配置读取失败", group: "default", modelName: "missing", failTable: "channels", status: 503},
+					{name: "自动组查询失败", group: "auto", modelName: "missing", failTable: "abilities", status: 503},
+					{name: "前组失败后仍能命中", group: "auto", tokenGroups: []string{"vip", "default"}, modelName: "live", failTable: "abilities", status: 204},
+				} {
+					t.Run("缓存="+strconv.FormatBool(cache)+"/"+tc.name, func(t *testing.T) {
+						if tc.failTable != "" {
+							failed := false
+							queries := db.Callback().Query()
+							const callback = "test:route_lookup_error"
+							require.NoError(t, queries.Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+								if !failed && tx.Statement.Table == tc.failTable {
+									failed = true
+									tx.AddError(errors.New("路由数据库内部详情"))
+								}
+							}))
+							t.Cleanup(func() {
+								require.NoError(t, queries.Remove(callback))
+								assert.Equal(t, !cache || tc.status != 204, failed)
+							})
+						}
+						path := common.GetStringIfEmpty(tc.path, "/v1/chat/completions")
+						router := gin.New()
+						router.POST(path, func(c *gin.Context) {
+							defer common.CleanupBodyStorage(c)
+							c.Set(common.RequestIdKey, "route-test")
+							common.SetContextKey(c, constant.ContextKeyUsingGroup, tc.group)
+							common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+							if tc.tokenGroups != nil {
+								common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, tc.tokenGroups)
+							}
+							common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, tc.denyModel)
+							c.Next()
+						}, middleware.Distribute(), func(c *gin.Context) {
+							assert.Positive(t, common.GetContextKeyInt(c, constant.ContextKeyRoutingKeyId))
+							c.Status(http.StatusNoContent)
+						})
+						payload := map[string]string{"model": tc.modelName}
+						if tc.playgroundGroup != "" {
+							payload["group"] = tc.playgroundGroup
+						}
+						if strings.HasPrefix(path, "/v1beta/models/") {
+							delete(payload, "model")
+						}
+						body, err := common.Marshal(payload)
+						require.NoError(t, err)
+						req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
+						req.Header.Set("Content-Type", "application/json")
+						req.Header.Set("Accept-Language", "zh-CN")
+						w := httptest.NewRecorder()
+						router.ServeHTTP(w, req)
+						require.Equal(t, tc.status, w.Code, w.Body.String())
+						if tc.status == 404 || tc.status == 503 {
+							assert.Contains(t, w.Body.String(), `"code":"model_not_found"`)
+							assert.Contains(t, w.Body.String(), "route-test")
+							assert.NotContains(t, w.Body.String(), "路由数据库内部详情")
+							assert.NotContains(t, w.Body.String(), "private")
+							assert.Equal(t, tc.status == 404, strings.Contains(w.Body.String(), "当前请求可用的分组中未配置模型 "+tc.modelName))
+						}
+					})
+				}
+			}
+		})
 	}
 }
 

@@ -1241,6 +1241,10 @@ func RespondTaskPluginError(c *gin.Context, taskErr *dto.TaskError) bool {
 		return false
 	}
 	sanitized := sanitizedTaskPluginError(taskErr.StatusCode, taskErr.Message)
+	// 提交时模型未配置与查询时任务不存在都返回 404，插件需要区分这两种情况。
+	if taskErr.StatusCode == http.StatusNotFound && taskErr.Code == string(types.ErrorCodeModelNotFound) {
+		sanitized.Code = taskErr.Code
+	}
 	requestID := c.GetString(common.RequestIdKey)
 	hasRenderer, err := pinned.Plugin.Engine.HasCallablePath(c.Request.Context(), "native", "error")
 	requestValue, exists := c.Get(pluginruntime.ContextKeyRouteRequest)
