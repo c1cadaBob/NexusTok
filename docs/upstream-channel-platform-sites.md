@@ -1352,20 +1352,20 @@ Capture Session 加密凭据、一次性 claim、最近成功快照或浏览器 
 
 **变更后**：每条平台站点请求在成功结算或失败记日志时只处理一次成本。成功响应阶段
 如果明确识别并确认了平台成本，直接使用 Sub2API 的 `actual_cost` 或 NewAPI 的
-`quota`；否则复用平台站点认证、HTTP 客户端、渠道代理和 Cleanup 流程，只访问一次
+`quota`；否则复用平台站点认证、HTTP 客户端、渠道代理和 Cleanup 流程，在同一查询预算内访问
 对应的使用日志接口：
 
 - Sub2API：优先 `GET /api/v1/usage`，只有路由返回 `404/405` 时回退
   `GET /api/v1/admin/usage`；普通用户接口不支持 `request_id` 过滤，请求级查询按模型和日期
   排序分页，精确命中即停止，未命中则扫描到越过三秒时间窗、分页结束或达到上限；
 - NewAPI：普通账号优先 `GET /api/log/self`，只有 HTTP `404/405` 路由缺失时回退
-  `GET /api/log/`，只读取当前请求附近的第一页。
+  `GET /api/log/`，使用请求 ID 查询第一页，无 ID 时限定结算时刻和模型。
 
-请求 ID按 `upstream_request_id`、`upstreamRequestId`、`request_id`、`requestId` 顺序
-解析。有可靠请求 ID时优先精确匹配；没有 ID时按同一渠道、模型和最近时间做唯一匹配，
+请求 ID按 `request_id`、`requestId`、`upstream_request_id`、`upstreamRequestId` 顺序
+解析。有可靠请求 ID时优先精确匹配；没有 ID时按同一渠道、模型和结算时间做唯一匹配，
 时间容差最多三秒。Sub2API 的美元成本乘以 `common.QuotaPerUnit`，NewAPI 的 quota
 沿用本项目额度单位。查询失败、认证或权限失败、空结果、日志尚未生成、非法成本或
-歧义匹配均立即执行本地兜底，不再进行窗口重试。有密钥倍率快照时用“本地费用 ×
+歧义匹配最终执行本地兜底，不再进行窗口重试。有密钥倍率快照时用“本地费用 ×
 倍率”，渠道减免生效时改用减免前的费用，缺少可靠快照时仍写入 `0 estimated`。
 
 未结算的请求错误不访问上游费用接口，直接写入 `upstream_cost=0`；如果同一请求后续通过重试
@@ -1449,3 +1449,11 @@ usage 记录优先按精确请求 ID匹配。失败日志只记录脱敏阶段�
 **变更前** 平台站点同步结束和子密钥状态修改后，写入节点先更新缓存，其他节点等待各自刷新。
 
 **变更后** 本站在平台站点渠道、子密钥和同步结果写入后发送渠道版本通知。其他节点从本站主库重载，重载过程不重复登录平台或发起资源同步。平台认证、资源接口、分页、权限失败语义与最近成功快照的保留规则不变。历史系统任务清理不删除资源快照或使用日志。
+
+## 2026-12-27 长请求的上游成本关联
+
+**变更前** 普通转发用请求开始时间查询结算日志。请求超过 3 秒即可错过 New API 的落账时间。日志同时包含平台与下一跳 ID 时还可能选错 ID。模型测试没有同样的开始时间，通常在完成时查账。
+
+**变更后** `service/platform_site_usage_cost.go` 以结算时刻为准。New API 的 `GET /api/log/self` 传 `type=2&p=1&page_size=100`，有响应 ID 时只附加 `request_id`，避免别名和时间过滤排除精确结果。无 ID 时才附加 `start_timestamp`、`end_timestamp` 和可用的 `model_name`。Sub2API 继续按 UTC 日期、模型分页，读取响应 `X-Client-Request-ID` 对应的 `client:<id>`。两者优先取日志的 `request_id`，缺失时兼容 `upstream_request_id`。模型筛选优先用已记录的映射后模型。
+
+首次查询成功但精确 ID 未命中，等待 250 毫秒补查一次，沿用 8 秒查询预算。无 ID 时仅接受结算前后 3 秒内的唯一同模型候选。权限拒绝、限流、重复匹配和无效响应不触发延迟补查。普通接口仅在 404 或 405 时向管理员路径回退。没有修改认证、资源同步或历史数据。参考入口为 New API 的 `middleware/request-id.go`、`model/log.go`、Sub2API 的 `service/gateway_usage_billing.go` 及 all-api-hub 的 `services/history/usageHistory/sync.ts`。

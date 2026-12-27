@@ -35,6 +35,10 @@ func PreparePlatformSiteRelayRequest(c *gin.Context, platform string) {
 	if platform != model.PlatformSub2API && platform != model.PlatformNewAPI {
 		platform = ""
 	}
+	// 重选渠道时丢弃前一次尝试的关联信息，保留网关自己的请求 ID。
+	c.Set(common.UpstreamRequestIdKey, "")
+	c.Set(upstreamRequestIDSourceContextKey, "")
+	common.SetContextKey(c, constant.ContextKeyPlatformSiteUsageCost, nil)
 	common.SetContextKey(c, constant.ContextKeyPlatformSitePlatform, platform)
 	common.SetContextKey(c, constant.ContextKeyPlatformSiteClientRequestID, "")
 }

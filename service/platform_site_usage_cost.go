@@ -29,6 +29,7 @@ const (
 	platformSiteUsageCostMaxPages               = 1000
 	platformSiteUsageCostBatchWindows           = 24
 	platformSiteUsageCostLookupTimeout          = 8 * time.Second
+	platformSiteUsageCostWriteDelay             = 250 * time.Millisecond
 	platformSiteUsageCostMatchWindowSeconds     = int64(3)
 	platformSiteUsageCostMatchWindow            = 3 * time.Second
 	platformSiteUsageCostSessionTTL             = 10 * time.Minute
@@ -141,10 +142,8 @@ func ResolvePlatformSiteUsageCost(ctx *gin.Context, request PlatformSiteUsageCos
 		)
 	}
 	if request.CreatedAt.IsZero() {
-		request.CreatedAt = common.GetContextKeyTime(ctx, constant.ContextKeyRequestStartTime)
-		if request.CreatedAt.IsZero() {
-			request.CreatedAt = time.Now().UTC()
-		}
+		// 上游消费日志在结算时写入。长流的开始时间可能早于日志数分钟。
+		request.CreatedAt = time.Now().UTC()
 	}
 
 	account, err := model.GetPlatformSiteUsageCostAccount(request.ChannelID)
@@ -220,46 +219,11 @@ func ResolvePlatformSiteUsageCost(ctx *gin.Context, request PlatformSiteUsageCos
 	var record *platformSiteUsageCostRecord
 	if !state.queryAttempted {
 		state.queryAttempted = true
-		lookupCtx, cancel := context.WithTimeout(ctx, platformSiteUsageCostLookupTimeout)
-		records, lookupErr := fetchPlatformSiteUsageCostRecordsOnce(
-			lookupCtx,
-			account,
-			request.CreatedAt,
-			request.PlatformSiteRequestID,
-			request.UpstreamRequestID,
-			request.ModelName,
-		)
-		cancel()
-		if lookupErr == nil {
-			var diagnostic platformSiteUsageCostDiagnostic
-			matchRequest := platformSiteUsageCostMatchRequestForPlatform(request, account.Platform)
-			record, diagnostic = matchPlatformSiteUsageCostRequestWithDiagnostic(matchRequest, records)
-			if len(records) == 0 {
-				diagnostic = platformSiteUsageCostDiagnostic{reason: model.PlatformSiteUsageCostFallbackEmptyResult}
-				if account.Platform == model.PlatformSub2API && request.PlatformSiteRequestID == "" {
-					diagnostic.reason = model.PlatformSiteUsageCostFallbackRequestIDUnavailable
-				}
-			} else if record == nil {
-				if diagnostic.reason == "" {
-					diagnostic.reason = model.PlatformSiteUsageCostFallbackModelTimeNoMatch
-				}
-				if account.Platform == model.PlatformSub2API &&
-					request.PlatformSiteRequestID == "" &&
-					diagnostic.reason == model.PlatformSiteUsageCostFallbackModelTimeNoMatch {
-					diagnostic.reason = model.PlatformSiteUsageCostFallbackRequestIDUnavailable
-				}
-			}
-			if record == nil {
-				setPlatformSiteUsageCostFallbackDiagnostic(request.Other, diagnostic)
-			}
-			if record != nil {
-				clearPlatformSiteUsageCostFallbackDiagnostic(request.Other)
-			}
-			if diagnostic.reason != "" {
-				logPlatformSiteUsageCostDiagnostic(request.ChannelID, account.Platform, diagnostic.reason, nil)
-			}
-		} else {
-			diagnostic := platformSiteUsageCostDiagnosticFromError(lookupErr)
+		matchRequest := platformSiteUsageCostMatchRequestForPlatform(request, account.Platform)
+		var diagnostic platformSiteUsageCostDiagnostic
+		var lookupErr error
+		record, diagnostic, lookupErr = lookupPlatformSiteUsageCost(ctx, account, matchRequest)
+		if record == nil {
 			setPlatformSiteUsageCostFallbackDiagnostic(request.Other, diagnostic)
 			logPlatformSiteUsageCostDiagnostic(request.ChannelID, account.Platform, diagnostic.reason, lookupErr)
 		}
@@ -296,10 +260,48 @@ func ResolvePlatformSiteUsageCost(ctx *gin.Context, request PlatformSiteUsageCos
 	})
 }
 
+// lookupPlatformSiteUsageCost 只在平台成功响应且精确 ID 尚不可见时补查一次。
+// 两次读取共用超时预算。等待前已归还会话，其他请求仍可使用该渠道。
+func lookupPlatformSiteUsageCost(ctx context.Context, account *model.PlatformSiteAccount, request PlatformSiteUsageCostRequest) (*platformSiteUsageCostRecord, platformSiteUsageCostDiagnostic, error) {
+	ctx, cancel := context.WithTimeout(ctx, platformSiteUsageCostLookupTimeout)
+	defer cancel()
+	hasID := request.PlatformSiteRequestID != "" || request.UpstreamRequestID != ""
+	for attempt := 0; ; attempt++ {
+		records, err := fetchPlatformSiteUsageCostRecordsOnce(
+			ctx, account, request.CreatedAt, request.PlatformSiteRequestID, request.UpstreamRequestID, request.ModelName,
+		)
+		if err != nil {
+			return nil, platformSiteUsageCostDiagnosticFromError(err), err
+		}
+		record, diagnostic := matchPlatformSiteUsageCostRequestWithDiagnostic(request, records)
+		if record != nil {
+			return record, diagnostic, nil
+		}
+		if len(records) == 0 {
+			diagnostic.reason = model.PlatformSiteUsageCostFallbackEmptyResult
+		}
+		if !hasID && account.Platform == model.PlatformSub2API && diagnostic.reason != model.PlatformSiteUsageCostFallbackAmbiguousMatch {
+			diagnostic.reason = model.PlatformSiteUsageCostFallbackRequestIDUnavailable
+		}
+		if !hasID || attempt > 0 || (diagnostic.reason != model.PlatformSiteUsageCostFallbackRequestIDNoMatch &&
+			diagnostic.reason != model.PlatformSiteUsageCostFallbackEmptyResult) {
+			return nil, diagnostic, nil
+		}
+		select {
+		case <-ctx.Done():
+			return nil, platformSiteUsageCostDiagnosticFromError(ctx.Err()), ctx.Err()
+		case <-time.After(platformSiteUsageCostWriteDelay):
+		}
+	}
+}
+
 func platformSiteUsageCostMatchRequestForPlatform(
 	request PlatformSiteUsageCostRequest,
 	platform string,
 ) PlatformSiteUsageCostRequest {
+	if mapped, ok := request.Other.Snapshot()["upstream_model_name"].(string); ok && strings.TrimSpace(mapped) != "" {
+		request.ModelName = strings.TrimSpace(mapped)
+	}
 	switch platform {
 	case model.PlatformSub2API:
 		request.UpstreamRequestID = ""
@@ -899,6 +901,7 @@ func fetchSub2APIUsageCostsOnce(
 			return nil, err
 		}
 		itemsSeen = itemsSeen || len(items) > 0
+		var exact []platformSiteUsageCostRecord
 		oldestAt := time.Time{}
 		for _, item := range items {
 			if object, ok := item.(map[string]any); ok {
@@ -913,11 +916,15 @@ func fetchSub2APIUsageCostsOnce(
 			}
 			validRecords++
 			if platformSiteRequestID != "" && record.requestID == platformSiteRequestID {
-				return []platformSiteUsageCostRecord{record}, nil
+				exact = append(exact, record)
+				continue
 			}
 			if !record.createdAt.Before(windowStart) && !record.createdAt.After(windowEnd) {
 				result = append(result, record)
 			}
+		}
+		if len(exact) > 0 {
+			return exact, nil
 		}
 		if len(items) == 0 ||
 			(pages > 0 && page >= pages) ||
@@ -1004,20 +1011,20 @@ func fetchNewAPIUsageCostsOnce(
 	if session == nil {
 		return nil, ErrPlatformSiteSessionLimit
 	}
-	start := createdAt.Add(-platformSiteUsageCostMatchWindow).Unix()
-	end := createdAt.Add(platformSiteUsageCostMatchWindow).Unix()
 	query := url.Values{
-		"type":            {strconv.Itoa(model.LogTypeConsume)},
-		"start_timestamp": {strconv.FormatInt(start, 10)},
-		"end_timestamp":   {strconv.FormatInt(end, 10)},
-		"p":               {"1"},
-		"page_size":       {strconv.Itoa(platformSiteUsageCostPageSize)},
+		"type":      {strconv.Itoa(model.LogTypeConsume)},
+		"p":         {"1"},
+		"page_size": {strconv.Itoa(platformSiteUsageCostPageSize)},
 	}
 	if upstreamRequestID != "" {
+		// New API 的 request_id 唯一定位这一跳，不能再用本地别名或时钟排除它。
 		query.Set("request_id", upstreamRequestID)
-	}
-	if modelName != "" {
-		query.Set("model_name", modelName)
+	} else {
+		query.Set("start_timestamp", strconv.FormatInt(createdAt.Add(-platformSiteUsageCostMatchWindow).Unix(), 10))
+		query.Set("end_timestamp", strconv.FormatInt(createdAt.Add(platformSiteUsageCostMatchWindow).Unix(), 10))
+		if modelName != "" {
+			query.Set("model_name", modelName)
+		}
 	}
 	usagePath := "/api/log/self"
 	payload, err := platformSiteRequest(ctx, session, http.MethodGet, usagePath, query, nil)
@@ -1187,11 +1194,8 @@ func parsePlatformSiteUsageCostRecord(value any, platform string) (platformSiteU
 	if err != nil {
 		return platformSiteUsageCostRecord{}, false
 	}
-	requestIDKeys := []string{"upstream_request_id", "upstreamRequestId", "request_id", "requestId"}
-	if platform == model.PlatformSub2API {
-		requestIDKeys = []string{"request_id", "requestId", "upstream_request_id", "upstreamRequestId"}
-	}
-	requestID := firstMapString(object, requestIDKeys...)
+	// 平台响应头对应这一跳的 request_id。upstream_request_id 可能属于下一跳。
+	requestID := firstMapString(object, "request_id", "requestId", "upstream_request_id", "upstreamRequestId")
 	if cost < 0 || (requestID == "" && (modelName == "" || createdAt.IsZero())) {
 		return platformSiteUsageCostRecord{}, false
 	}
@@ -1540,39 +1544,22 @@ func matchPlatformSiteUsageCostRequestWithDiagnostic(
 		}
 	}
 	var matched *platformSiteUsageCostRecord
-	minDistance := time.Duration(math.MaxInt64)
-	ambiguous := false
 	for i := range records {
-		record := records[i]
-		if record.createdAt.IsZero() || !platformSiteUsageCostModelsMatch(logModels, record) {
+		record := &records[i]
+		if record.createdAt.IsZero() || !platformSiteUsageCostModelsMatch(logModels, *record) {
 			continue
 		}
 		distance := record.createdAt.Sub(request.CreatedAt)
 		if distance < -platformSiteUsageCostMatchWindow || distance > platformSiteUsageCostMatchWindow {
 			continue
 		}
-		if distance < 0 {
-			distance = -distance
+		if matched != nil {
+			return nil, platformSiteUsageCostDiagnostic{reason: model.PlatformSiteUsageCostFallbackAmbiguousMatch}
 		}
-		if distance < minDistance {
-			minDistance = distance
-			matched = &records[i]
-			ambiguous = false
-			continue
-		}
-		if distance == minDistance {
-			ambiguous = true
-		}
+		matched = record
 	}
 	if matched == nil {
-		return nil, platformSiteUsageCostDiagnostic{
-			reason: model.PlatformSiteUsageCostFallbackModelTimeNoMatch,
-		}
-	}
-	if ambiguous {
-		return nil, platformSiteUsageCostDiagnostic{
-			reason: model.PlatformSiteUsageCostFallbackAmbiguousMatch,
-		}
+		return nil, platformSiteUsageCostDiagnostic{reason: model.PlatformSiteUsageCostFallbackModelTimeNoMatch}
 	}
 	return matched, platformSiteUsageCostDiagnostic{}
 }

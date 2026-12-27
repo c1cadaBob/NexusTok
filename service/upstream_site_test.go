@@ -19,7 +19,9 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -249,6 +251,16 @@ func TestPlatformSiteUsageCostMatchesSub2APIClientRequestIDBeforeGenericID(t *te
 	require.NotNil(t, matched)
 	assert.Equal(t, int64(4), matched.cost)
 	assert.Empty(t, diagnostic.reason)
+
+	matched, diagnostic = matchPlatformSiteUsageCostRequestWithDiagnostic(
+		PlatformSiteUsageCostRequest{RequestID: "local", ModelName: "gpt-test", CreatedAt: time.Unix(100, 0)},
+		[]platformSiteUsageCostRecord{
+			{model: "gpt-test", createdAt: time.Unix(100, 0), cost: 1},
+			{model: "gpt-test", createdAt: time.Unix(102, 0), cost: 2},
+		},
+	)
+	assert.Nil(t, matched)
+	assert.Equal(t, model.PlatformSiteUsageCostFallbackAmbiguousMatch, diagnostic.reason)
 
 	newAPIRequest := platformSiteUsageCostMatchRequestForPlatform(PlatformSiteUsageCostRequest{
 		RequestID:             "local-newapi-request",
@@ -8340,7 +8352,7 @@ func TestSyncPlatformSiteLoginAgreementFailurePreservesLastSuccessfulSnapshot(t 
 	assert.Equal(t, oldKeyModels, savedKey.Models)
 }
 
-func TestSyncPlatformSiteLoginAgreementStatusDatabaseMatrix(t *testing.T) {
+func runPlatformSiteDatabaseMatrix(t *testing.T, run func(*testing.T, *gorm.DB)) {
 	tests := []struct {
 		name      string
 		env       string
@@ -8431,78 +8443,186 @@ func TestSyncPlatformSiteLoginAgreementStatusDatabaseMatrix(t *testing.T) {
 				common.CryptoSecret = previousSecret
 			})
 
-			server := httptest.NewServer(http.HandlerFunc(func(
-				writer http.ResponseWriter,
-				request *http.Request,
-			) {
-				writer.Header().Set("Content-Type", "application/json")
-				if request.Method == http.MethodGet &&
-					request.URL.Path == "/api/v1/settings/public" {
-					_, _ = writer.Write([]byte(
-						`{"code":0,"data":{"login_agreement_enabled":true,"login_agreement_revision":"terms-rev"}}`,
-					))
-					return
-				}
-				if request.Method == http.MethodPost &&
-					request.URL.Path == "/api/v1/auth/login" {
-					writer.WriteHeader(http.StatusBadRequest)
-					_, _ = writer.Write([]byte(
-						`{"code":400,"message":"agreement required"}`,
-					))
-					return
-				}
-				http.NotFound(writer, request)
-			}))
-			t.Cleanup(server.Close)
-
-			priority := int64(1)
-			channel := &model.Channel{
-				Name:         "login-agreement-matrix",
-				Status:       common.ChannelStatusEnabled,
-				UpstreamKind: model.UpstreamKindPlatformSite,
-				Group:        "default",
-				Priority:     &priority,
-			}
-			require.NoError(t, db.Create(channel).Error)
-			credentialCiphertext, err := model.EncryptPlatformSiteCredential(
-				model.PlatformSiteCredential{
-					AuthType: model.UpstreamAuthPassword,
-					Username: "operator@example.com",
-					Password: "synthetic-password",
-				},
-			)
-			require.NoError(t, err)
-			account := &model.PlatformSiteAccount{
-				ChannelID:            channel.Id,
-				Platform:             model.PlatformSub2API,
-				BaseURL:              server.URL,
-				AuthType:             model.UpstreamAuthPassword,
-				CredentialCiphertext: credentialCiphertext,
-				CredentialKeyVersion: "v1",
-				Balance:              8.5,
-				UsedQuota:            21,
-				LastSyncAt:           1_700_000_000,
-				SyncStatus:           model.UpstreamSiteSyncSuccess,
-				ConsecutiveFailures:  3,
-			}
-			require.NoError(t, db.Create(account).Error)
-
-			err = SyncUpstreamSite(context.Background(), channel.Id)
-			require.Error(t, err)
-			assert.ErrorIs(t, err, ErrSub2APILoginAgreement)
-
-			var saved model.PlatformSiteAccount
-			require.NoError(t, db.First(&saved, account.ID).Error)
-			assert.Equal(t, model.UpstreamSiteSyncFailed, saved.SyncStatus)
-			assert.Equal(t, model.PlatformSiteAuthStatusLoginAgreementRequired, saved.AuthStatus)
-			assert.Contains(t, saved.AuthStatusReason, "已尝试提交当前服务条款版本")
-			assert.NotContains(t, saved.AuthStatusReason, "synthetic-password")
-			assert.Equal(t, 4, saved.ConsecutiveFailures)
-			assert.Equal(t, int64(1_700_000_000), saved.LastSyncAt)
-			assert.Equal(t, 8.5, saved.Balance)
-			assert.Equal(t, int64(21), saved.UsedQuota)
+			run(t, db)
 		})
 	}
+}
+
+func TestSyncPlatformSiteLoginAgreementStatusDatabaseMatrix(t *testing.T) {
+	runPlatformSiteDatabaseMatrix(t, func(t *testing.T, db *gorm.DB) {
+		server := httptest.NewServer(http.HandlerFunc(func(
+			writer http.ResponseWriter,
+			request *http.Request,
+		) {
+			writer.Header().Set("Content-Type", "application/json")
+			if request.Method == http.MethodGet &&
+				request.URL.Path == "/api/v1/settings/public" {
+				_, _ = writer.Write([]byte(
+					`{"code":0,"data":{"login_agreement_enabled":true,"login_agreement_revision":"terms-rev"}}`,
+				))
+				return
+			}
+			if request.Method == http.MethodPost &&
+				request.URL.Path == "/api/v1/auth/login" {
+				writer.WriteHeader(http.StatusBadRequest)
+				_, _ = writer.Write([]byte(
+					`{"code":400,"message":"agreement required"}`,
+				))
+				return
+			}
+			http.NotFound(writer, request)
+		}))
+		t.Cleanup(server.Close)
+
+		priority := int64(1)
+		channel := &model.Channel{
+			Name:         "login-agreement-matrix",
+			Status:       common.ChannelStatusEnabled,
+			UpstreamKind: model.UpstreamKindPlatformSite,
+			Group:        "default",
+			Priority:     &priority,
+		}
+		require.NoError(t, db.Create(channel).Error)
+		credentialCiphertext, err := model.EncryptPlatformSiteCredential(
+			model.PlatformSiteCredential{
+				AuthType: model.UpstreamAuthPassword,
+				Username: "operator@example.com",
+				Password: "synthetic-password",
+			},
+		)
+		require.NoError(t, err)
+		account := &model.PlatformSiteAccount{
+			ChannelID:            channel.Id,
+			Platform:             model.PlatformSub2API,
+			BaseURL:              server.URL,
+			AuthType:             model.UpstreamAuthPassword,
+			CredentialCiphertext: credentialCiphertext,
+			CredentialKeyVersion: "v1",
+			Balance:              8.5,
+			UsedQuota:            21,
+			LastSyncAt:           1_700_000_000,
+			SyncStatus:           model.UpstreamSiteSyncSuccess,
+			ConsecutiveFailures:  3,
+		}
+		require.NoError(t, db.Create(account).Error)
+
+		err = SyncUpstreamSite(context.Background(), channel.Id)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, ErrSub2APILoginAgreement)
+
+		var saved model.PlatformSiteAccount
+		require.NoError(t, db.First(&saved, account.ID).Error)
+		assert.Equal(t, model.UpstreamSiteSyncFailed, saved.SyncStatus)
+		assert.Equal(t, model.PlatformSiteAuthStatusLoginAgreementRequired, saved.AuthStatus)
+		assert.Contains(t, saved.AuthStatusReason, "已尝试提交当前服务条款版本")
+		assert.NotContains(t, saved.AuthStatusReason, "synthetic-password")
+		assert.Equal(t, 4, saved.ConsecutiveFailures)
+		assert.Equal(t, int64(1_700_000_000), saved.LastSyncAt)
+		assert.Equal(t, 8.5, saved.Balance)
+		assert.Equal(t, int64(21), saved.UsedQuota)
+	})
+}
+
+func TestPlatformSiteUsageCostSettlementDatabaseMatrix(t *testing.T) {
+	runPlatformSiteDatabaseMatrix(t, func(t *testing.T, db *gorm.DB) {
+		require.NoError(t, db.AutoMigrate(&model.PlatformSiteUsageCost{}))
+		t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(&model.PlatformSiteUsageCost{})) })
+		channel := &model.Channel{Name: "cost-test", Status: common.ChannelStatusEnabled, UpstreamKind: model.UpstreamKindPlatformSite}
+		require.NoError(t, db.Create(channel).Error)
+		var lookups atomic.Int32
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/api/user/self":
+				_, _ = io.WriteString(w, `{"success":true,"data":{"id":17,"username":"test"}}`)
+			case "/api/log/self":
+				n := lookups.Add(1)
+				q := r.URL.Query()
+				now := time.Now().Unix()
+				end, _ := strconv.ParseInt(q.Get("end_timestamp"), 10, 64)
+				// 模拟按落账时间过滤，并在下一次查询才可见的流式日志。
+				if end > 0 && end < now || q.Get("request_id") == "delayed" && n == 1 || q.Get("model_name") == "alias" {
+					_, _ = io.WriteString(w, `{"success":true,"data":{"items":[]}}`)
+					return
+				}
+				switch q.Get("request_id") {
+				case "duplicate":
+					_, _ = io.WriteString(w, `{"success":true,"data":{"items":[{"request_id":"duplicate","quota":1},{"request_id":"duplicate","quota":2}]}}`)
+					return
+				case "denied":
+					http.Error(w, `{"message":"denied"}`, http.StatusForbidden)
+					return
+				case "missing":
+					_, _ = io.WriteString(w, `{"success":true,"data":{"items":[{"request_id":"different","upstream_request_id":"missing","quota":111}]}}`)
+					return
+				case "":
+					assert.Equal(t, "mapped", q.Get("model_name"))
+				}
+				_, _ = fmt.Fprintf(w, `{"success":true,"data":{"items":[{"request_id":%q,"upstream_request_id":"provider","model_name":"mapped","created_at":%d,"quota":321}]}}`, q.Get("request_id"), now)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(server.Close)
+		t.Cleanup(func() { clearPlatformSiteUsageCostSessionCache(channel.Id) })
+		ciphertext, err := model.EncryptPlatformSiteCredential(model.PlatformSiteCredential{
+			AuthType: model.UpstreamAuthAccessToken, AccessToken: "synthetic-access-token", UserID: "17",
+		})
+		require.NoError(t, err)
+		require.NoError(t, db.Create(&model.PlatformSiteAccount{
+			ChannelID: channel.Id, Platform: model.PlatformNewAPI, BaseURL: server.URL,
+			AuthType: model.UpstreamAuthAccessToken, CredentialCiphertext: ciphertext,
+		}).Error)
+		for _, tc := range []struct {
+			id         string
+			wantCalls  int32
+			wantReason string
+		}{
+			{"immediate", 1, ""},
+			{"delayed", 2, ""},
+			{"", 1, ""},
+			{"missing", 2, model.PlatformSiteUsageCostFallbackRequestIDNoMatch},
+			{"denied", 1, model.PlatformSiteUsageCostFallbackPermissionDenied},
+			{"duplicate", 1, model.PlatformSiteUsageCostFallbackAmbiguousMatch},
+		} {
+			name := tc.id
+			if name == "" {
+				name = "无请求ID"
+			}
+			t.Run(name, func(t *testing.T) {
+				lookups.Store(0)
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				ctx.Set(common.RequestIdKey, "local-"+tc.id)
+				common.SetContextKey(ctx, constant.ContextKeyRequestStartTime, time.Now().Add(-12*time.Second))
+				PreparePlatformSiteRelayRequest(ctx, model.PlatformNewAPI)
+				CaptureUpstreamRequestID(ctx, http.Header{common.RequestIdKey: {"previous"}})
+				PreparePlatformSiteRelayRequest(ctx, model.PlatformNewAPI)
+				CaptureUpstreamRequestID(ctx, http.Header{"X-Request-ID": {tc.id}})
+				other := model.NewLogOther()
+				other.SetPublic("upstream_model_name", "mapped")
+				other.SetAdmin("upstream_key_ratio", 0.04)
+				ResolvePlatformSiteUsageCostForLog(ctx, channel.Id, "alias", 100, other, false)
+				cost, err := model.FindPlatformSiteUsageCost("local-" + tc.id)
+				require.NoError(t, err)
+				require.NotNil(t, cost)
+				assert.Equal(t, tc.wantCalls, lookups.Load())
+				admin, ok := other.Snapshot()["admin_info"].(map[string]any)
+				require.True(t, ok)
+				if tc.wantReason != "" {
+					assert.Equal(t, model.PlatformSiteUsageCostSourceEstimated, cost.Source)
+					assert.Equal(t, int64(4), cost.Cost)
+					assert.Equal(t, tc.wantReason, admin[model.PlatformSiteUsageCostFallbackReasonKey])
+					return
+				}
+				assert.NotContains(t, admin, model.PlatformSiteUsageCostFallbackReasonKey)
+				assert.Equal(t, model.PlatformSiteUsageCostSourceUpstream, cost.Source)
+				assert.Equal(t, int64(321), cost.Cost)
+				if tc.id != "" {
+					assert.Equal(t, tc.id, cost.UpstreamRequestID)
+				}
+			})
+		}
+	})
 }
 
 func TestPersistPlatformSiteSnapshotRebuildsAbilitiesAndAutoDisablesUnavailableKeys(t *testing.T) {

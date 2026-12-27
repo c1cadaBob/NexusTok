@@ -95,22 +95,21 @@ Redis 也不参与该聚合；普通用户、普通 API Token 和非管理员上
 无法匹配的估算值最多延迟三个周期重试；错误日志没有稳定的成本映射。
 
 **变更后**：平台站点请求在统一结算日志路径中即时处理一次成本。成功响应若已由平台
-类型解析阶段确认 `actual_cost` 或 `quota`，直接保存上游成本；否则只调用一次对应的
+类型解析阶段确认 `actual_cost` 或 `quota`，直接保存上游成本；否则查询平台使用日志。
 Sub2API 优先访问当前登录用户的普通使用日志接口 `/api/v1/usage`，仅在路由返回
 `404/405` 时回退 `/api/v1/admin/usage`；NewAPI 普通账号访问 `/api/log/self`，仅
 `404/405` 时回退 `/api/log/`，并按
-`upstream_request_id`、`upstreamRequestId`、`request_id`、`requestId` 的兼容优先级进行匹配。
+`request_id`、`requestId`、`upstream_request_id`、`upstreamRequestId` 的兼容优先级进行匹配。
 Sub2API 平台站点不发送会被上游忽略的客户端 ID，而采用响应头返回的
 `X-Client-Request-ID` 并规范化为 `client:<id>` 精确匹配使用日志；NewAPI 使用标准上游
 请求 ID。Sub2API 普通使用日志接口不支持按请求 ID过滤，故按模型/日期分页直到精确命中、
-越过三秒时间窗或达到查询上限。只有缺少权威关联 ID时，才按同渠道、模型和三秒内唯一的
-最近时间匹配。Sub2API 的美元
+越过三秒时间窗或达到查询上限。只有缺少权威关联 ID时，才按同渠道、模型和结算前后三秒内的唯一候选匹配。Sub2API 的美元
 `actual_cost` 使用 `common.QuotaPerUnit` 转换，
 NewAPI 的 `quota` 使用本项目额度单位。
 
 认证/权限/网络失败、空结果、日志尚未生成、非法成本或歧义匹配不影响本地计费，直接
 进入一次性兜底：本地费用乘以上游密钥倍率快照；缺少可靠快照时写入 `0 estimated`。
-错误请求不访问上游费用接口，固定写入 `0 estimated`。同一请求上下文不会重复查询，
+错误请求不访问上游费用接口，固定写入 `0 estimated`。每个请求上下文仅发起一轮成本解析，
 上游成本可以覆盖先前的估算值，估算值不能覆盖上游值。
 
 成本映射继续只保存在主数据库，独立日志数据库和 ClickHouse 日志表不变，Redis 不参与
@@ -499,3 +498,9 @@ AUTH_SESSION_ISSUANCE_LIMIT` 不触发管理员路由回退或绕过认证，需
 
 - `nativeUsage` 按目标协议辨认 Chat 的 `choices` 与 `usage`、Messages 的 `usage` 或 `message.usage`、Responses 的 `usage` 或 `response.usage`、Gemini 的 `usageMetadata` 及嵌入和重排的 `usage`。可识别的输入、输出、总量和部分缓存等主要数值必须由同批转换结果保留。非流式聚合逐字段取最后报告值核对。拒绝在协议用量中写入 `billing_usage`、`usage_source` 或 `usage_semantic`。私有格式、跨协议映射、未识别的嵌套明细仍依赖可信脚本，发布前应核对样例。
 - 普通 Relay 遇 `response_plugin_failed` 时停止重试并跳过上游处罚与违规收费。已有 `PartialStreamUsage` 时，`controller.Relay` 调用 `settleInterruptedStream` 按部分用量结算，随后跳过退款。没有部分用量且未结算时按原逻辑退预扣。脚本显式报告上游错误、上游读失败仍走上游失败或流中断规则。
+
+## 2026-12-27 长请求的上游成本关联
+
+**变更前** 上游在响应结束时记账，本地却用请求起始时间查账，已有实值也可能被估算替代。
+
+**变更后** 成功结算按[当前平台请求 ID 和结算时间](../upstream-channel-platform-sites.md#2026-12-27-长请求的上游成本关联)查账。实值优先，延迟补查也只写一个结果。用户扣费、减免、部分结算和管理员汇总口径不变，未回算历史估值。
