@@ -557,3 +557,9 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 **变更后** `router/api-router.go` 保留 GET 和 POST 的 `/api/user/epay/notify`、`/api/subscription/epay/notify` 和 `/api/subscription/epay/return`，POST 沿用匿名请求体限制。服务端按当前配置固定算法，拒绝重复参数、无效签名、RSA 签名超时或商户不符。失败返回 fail 或跳转失败页。管理员设置继续使用 RootAuth，管理审计只记配置项名称，私钥不回显。
 
 参照 OWASP [认证](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话管理](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[第三方支付](https://cheatsheetseries.owasp.org/cheatsheets/Third_Party_Payment_Gateway_Integration_Cheat_Sheet.html) 和 ASVS 5.0.0 的 V2.3.3、V11.6.1、V15.4.1、V16.2.5。现有 MD5 仅用于兼容，仍允许通过已验签的订阅同步返回履约，未新增网关主动查单或独立二次认证，不代表全项合规。
+
+## 2026-12-27 并发注销回归测试环境
+
+**变更前** 控制器隔离测试库使用裸 SQLite 路径，同一验证凭据的两次并发注销可能同时失败，重跑十次中两次出现 SQLITE_BUSY。
+
+**变更后** 测试库沿用 common.SQLitePath 的 30 秒 busy_timeout、WAL、立即写事务。SQLite 连续十次、MySQL 和 PostgreSQL 各一次均只有一次注销成功，并验证删除标记和会话版本。生产连接配置、身份验证和注销逻辑未修改。
