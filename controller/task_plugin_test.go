@@ -1233,3 +1233,86 @@ func TestUploadTaskPluginStoresSidecarIconAndServesIt(t *testing.T) {
 	GetTaskPluginIcon(context)
 	assert.Equal(t, http.StatusNotFound, missing.Code)
 }
+
+func TestTaskPluginMarketplaceAdmission(t *testing.T) {
+	setupTaskPluginMarketplaceSourcesTest(t)
+	const key = "alice_demo"
+	cleanupTaskPluginControllerRuntime(t, key)
+	const index = "https://example.org/index.json"
+	common.OptionMap[setting.TaskPluginMarketplaceSourcesKey] = `[{"name":"社区","index_url":"https://example.org/index.json"}]`
+	source := taskPluginControllerTestSource(key, "1.0.0")
+	request := taskPluginUploadRequest{Source: source, MarketplaceIndexURL: index, MarketplaceKey: key, MarketplaceVersion: "1.0.0", SourceSha256: fmt.Sprintf("%x", sha256.Sum256([]byte(source)))}
+	upload := func(r taskPluginUploadRequest, success bool, message string) {
+		t.Helper()
+		data, err := common.Marshal(r)
+		require.NoError(t, err)
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/plugin/task", bytes.NewReader(data))
+		UploadTaskPlugin(c)
+		var response struct {
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		require.Equal(t, success, response.Success, response.Message)
+		if message != "" {
+			assert.Contains(t, response.Message, message)
+		}
+	}
+	invalid := request
+	invalid.MarketplaceIndexURL = "https://unlisted.example.org/"
+	upload(invalid, false, "来源未配置")
+	invalid = request
+	invalid.MarketplaceVersion = "2.0.0"
+	upload(invalid, false, "版本")
+	invalid = request
+	invalid.Force = true
+	upload(invalid, false, "启用方式")
+	invalid = request
+	invalid.Source += " "
+	upload(invalid, false, "sha256")
+	for _, tc := range []struct{ key, reason string }{{"demo", "作者_名称"}, {"kling", "内置插件"}} {
+		invalid = request
+		invalid.MarketplaceKey = tc.key
+		invalid.Source = taskPluginControllerTestSource(tc.key, "1.0.0")
+		invalid.SourceSha256 = ""
+		upload(invalid, false, tc.reason)
+	}
+	upload(request, true, "")
+	upload(request, false, "状态已变化")
+	request.MarketplaceCurrent = &model.TaskPluginSelection{Source: "override", Version: "1.0.0", SourceHash: request.SourceSha256, Enabled: true}
+	request.Source = taskPluginControllerTestSource(key, "2.0.0")
+	request.SourceSha256 = fmt.Sprintf("%x", sha256.Sum256([]byte(request.Source)))
+	request.MarketplaceVersion = "2.0.0"
+	upload(request, true, "")
+	upload(request, false, "状态已变化")
+	registered, ok := jsplugin.DefaultRegistry.Get(key)
+	require.True(t, ok)
+	assert.Equal(t, "2.0.0", registered.Meta.Version)
+}
+
+func TestActivateTaskPluginChecksRoutingBeforeSwitch(t *testing.T) {
+	setupTaskPluginControllerTest(t)
+	const key = "version-check"
+	cleanupTaskPluginControllerRuntime(t, key)
+	owner, err := jsplugin.DefaultRegistry.Register(taskPluginControllerChannelSource("owner-check", "1.0.0", 9876), jsplugin.Options{})
+	require.NoError(t, err)
+	cleanupTaskPluginControllerRuntime(t, owner.Meta.Key)
+	for _, v := range []string{"1.0.0", "2.0.0"} {
+		source := taskPluginControllerTestSource(key, v)
+		if v == "2.0.0" {
+			source = taskPluginControllerChannelSource(key, v, 9876)
+		}
+		require.NoError(t, model.SaveTaskPlugin(&model.TaskPlugin{Key: key, Version: v, Source: source, SourceHash: v, Enabled: true}))
+	}
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Params = gin.Params{{Key: "key", Value: key}}
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/plugin/task/"+key+"/activate", strings.NewReader(`{"version":"2.0.0"}`))
+	ActivateTaskPlugin(c)
+	assert.Contains(t, w.Body.String(), `"success":false`)
+	active, err := model.GetTaskPluginVersion(key, "")
+	require.NoError(t, err)
+	assert.Equal(t, "1.0.0", active.Version)
+}

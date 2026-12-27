@@ -33,9 +33,11 @@ import { resolveLocalizedText } from '@/lib/localized-text'
 import {
   findMarketplaceVersion,
   marketplaceBuiltInVersion,
+  marketplaceKinds,
   resolvePluginSourceUrl,
   type InstallState,
 } from '../lib/marketplace'
+import { marketplaceFetch } from '../lib/marketplace-install'
 import { fetchPluginIconDataUri } from '../lib/plugin-icon-file'
 import type { MarketplacePlugin, TaskPluginListItem } from '../types'
 import { PluginIcon } from './plugin-icon'
@@ -54,7 +56,10 @@ export function MarketplacePluginCard(props: MarketplacePluginCardProps) {
   const { t, i18n } = useTranslation()
   const plugin = props.plugin
   const description = resolveLocalizedText(plugin.description, i18n.language)
+  const kinds = marketplaceKinds(plugin)
   const channelTypes = plugin.channelTypes ?? []
+  const fallback =
+    kinds.length === 1 && kinds.includes('task') ? t('Task Plugin') : '—'
   const latestEntry = findMarketplaceVersion(plugin, plugin.latest)
   const labelClass = 'text-muted-foreground text-[11px] font-medium select-none'
   const builtInVersion = marketplaceBuiltInVersion(props.installed)
@@ -90,7 +95,29 @@ export function MarketplacePluginCard(props: MarketplacePluginCardProps) {
         <InstallStateBadge state={props.installState} />
       </div>
 
-      <PluginWebsiteLink website={plugin.website} />
+      <div className='text-muted-foreground flex flex-wrap items-center gap-1.5 text-xs'>
+        {(kinds.length > 1 || channelTypes.length > 0) &&
+          kinds.includes('task') && (
+            <Badge variant='outline'>{t('Task Plugin')}</Badge>
+          )}
+        {kinds.includes('provider') && (
+          <Badge variant='outline'>{t('Provider plugin')}</Badge>
+        )}
+        {kinds.includes('request') && (
+          <Badge variant='outline'>{t('Request plugins')}</Badge>
+        )}
+        {plugin.recommended && <Badge>{t('Recommended')}</Badge>}
+        {plugin.author && (
+          <span className='truncate'>@{plugin.author.login}</span>
+        )}
+        {plugin.code && <code className='truncate'>{plugin.code}</code>}
+        {plugin.installs30d != null && (
+          <span>
+            {t('30-day installs')} · {plugin.installs30d}
+          </span>
+        )}
+        <PluginWebsiteLink website={plugin.website ?? plugin.repo} />
+      </div>
 
       {description ? (
         <p className='text-muted-foreground line-clamp-2 text-xs'>
@@ -108,7 +135,7 @@ export function MarketplacePluginCard(props: MarketplacePluginCardProps) {
           <div className='truncate text-xs'>
             {channelTypes.length > 0
               ? t(getChannelTypeLabel(channelTypes[0]))
-              : t('Task Plugin')}
+              : fallback}
           </div>
         </div>
         <div className='min-w-0'>
@@ -166,6 +193,15 @@ function InstallStateBadge({ state }: { state: InstallState }) {
       </Badge>
     )
   }
+  if (state.status === 'modified' || state.status === 'newer') {
+    return (
+      <Badge variant='outline'>
+        {state.status === 'modified'
+          ? t('Locally modified')
+          : t('No newer release')}
+      </Badge>
+    )
+  }
   if (state.status === 'upgradable') {
     return (
       <Badge
@@ -211,7 +247,10 @@ function MarketplacePluginLogo(props: MarketplacePluginLogoProps) {
       props.sha256 ?? '',
     ],
     queryFn: () =>
-      fetchPluginIconDataUri(props.iconUrl, { sha256: props.sha256 }),
+      fetchPluginIconDataUri(props.iconUrl, {
+        sha256: props.sha256,
+        fetchImpl: marketplaceFetch,
+      }),
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
     meta: { errorToast: false },

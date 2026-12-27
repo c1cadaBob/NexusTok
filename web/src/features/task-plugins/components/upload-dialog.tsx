@@ -37,6 +37,7 @@ import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 
 import { uploadTaskPlugin } from '../api'
+import { invalidatePluginVersions } from '../lib/marketplace-install'
 import {
   encodePluginIconFile,
   PluginIconFileError,
@@ -72,15 +73,7 @@ export function UploadDialog(props: UploadDialogProps) {
     mutationFn: () => uploadTaskPlugin(source, remark, icon),
     onSuccess: (data) => {
       setResult(data)
-      queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
-      if (props.initialKey) {
-        queryClient.invalidateQueries({
-          queryKey: ['task-plugin', props.initialKey],
-        })
-        queryClient.invalidateQueries({
-          queryKey: ['task-plugin-versions', props.initialKey],
-        })
-      }
+      invalidatePluginVersions(queryClient, [data.meta.key])
       toast.success(t('Plugin uploaded successfully'))
     },
   })

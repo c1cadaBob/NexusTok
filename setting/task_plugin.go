@@ -21,6 +21,10 @@ type TaskPluginMarketplaceSource struct {
 	IndexURL string `json:"index_url"`
 }
 
+func IsOfficialTaskPluginMarketplaceSource(indexURL string) bool {
+	return indexURL == officialTaskPluginMarketplaceIndexURL || indexURL == githubTaskPluginMarketplaceIndexURL
+}
+
 func defaultTaskPluginMarketplaceSources() []TaskPluginMarketplaceSource {
 	return []TaskPluginMarketplaceSource{
 		{Name: "Official", IndexURL: officialTaskPluginMarketplaceIndexURL},

@@ -157,6 +157,8 @@ export type MarketplaceSource = {
  * refusing to render.
  */
 export type MarketplaceIndexVersion = {
+  readme?: MarketplaceDocument
+  changelog?: MarketplaceDocument
   version: string
   path: string
   sha256?: string
@@ -173,7 +175,30 @@ export type MarketplacePluginIcon = {
   sha256?: string
 }
 
+export type MarketplaceDocumentFile = {
+  path: string
+  sha256?: string
+  sourceUrl?: string
+}
+export type MarketplaceDocument = MarketplaceDocumentFile & {
+  translations?: Record<string, MarketplaceDocumentFile>
+}
+export type MarketplaceRevokedEntry = {
+  key?: string
+  sha256: string
+  reason?: string | Record<string, string>
+}
+export type MarketplacePluginAuthor = { login: string; url?: string }
 export type MarketplacePlugin = {
+  task?: boolean
+  provider?: boolean
+  transform?: boolean
+  author?: MarketplacePluginAuthor
+  repo?: string
+  code?: string
+  installs30d?: number
+  recommended?: boolean
+  latestUnconfirmed?: boolean
   protocols?: TaskPluginProtocolClaim[]
   sortPriority?: number
   website?: string
@@ -190,6 +215,7 @@ export type MarketplacePlugin = {
 }
 
 export type MarketplaceIndex = {
+  revoked?: MarketplaceRevokedEntry[]
   indexVersion: number
   name: string
   plugins: MarketplacePlugin[]

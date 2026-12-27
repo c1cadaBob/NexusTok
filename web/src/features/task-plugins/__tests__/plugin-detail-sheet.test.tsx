@@ -548,3 +548,67 @@ test('comparison selection shows loading, retries failure, and resets after reop
   ).toHaveValue('')
   expect(screen.queryByText(/previous source/)).toBeNull()
 })
+
+test.each(['activate', 'delete'])(
+  '历史版本 %s 需要确认并绑定源码摘要',
+  async (action) => {
+    const user = userEvent.setup()
+    const fixture = renderSheet({})
+    await act(async () => {
+      fixture.queryClient.setQueryData(
+        ['task-plugin-versions', 'kling'],
+        [
+          { id: 1, version: '1.2.3', active: true, enabled: true },
+          {
+            id: 2,
+            version: '1.0.0',
+            source_hash: 'a'.repeat(64),
+            active: false,
+          },
+        ]
+      )
+    })
+    const activate = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    const remove = vi
+      .spyOn(api, 'delete')
+      .mockResolvedValue({ data: { success: true } })
+    const invalidate = vi
+      .spyOn(fixture.queryClient, 'invalidateQueries')
+      .mockResolvedValue()
+    try {
+      await user.click(screen.getByRole('tab', { name: 'Version history' }))
+      expect(screen.getAllByRole('button', { name: 'Delete' })).toHaveLength(1)
+      const button = action === 'delete' ? 'Delete' : 'Activate / Roll back'
+      await user.click(screen.getByRole('button', { name: button }))
+      const dialog = within(await screen.findByRole('alertdialog'))
+      expect(activate).not.toHaveBeenCalled()
+      expect(remove).not.toHaveBeenCalled()
+      await user.click(dialog.getByRole('button', { name: button }))
+      await waitFor(() =>
+        expect(invalidate).toHaveBeenCalledWith({
+          queryKey: ['task-plugin-versions', 'kling'],
+        })
+      )
+      if (action === 'activate') {
+        expect(activate).toHaveBeenCalledWith(
+          '/api/plugin/task/kling/activate',
+          { version: '1.0.0', sourceSha256: 'a'.repeat(64) },
+          expect.anything()
+        )
+      } else {
+        expect(remove).toHaveBeenCalledWith(
+          '/api/plugin/task/kling/versions/1.0.0',
+          expect.objectContaining({
+            params: { inactiveOnly: true, sourceSha256: 'a'.repeat(64) },
+          })
+        )
+      }
+    } finally {
+      activate.mockRestore()
+      remove.mockRestore()
+      invalidate.mockRestore()
+    }
+  }
+)

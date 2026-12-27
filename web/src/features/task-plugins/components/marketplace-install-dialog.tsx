@@ -29,25 +29,29 @@ import { Combobox } from '@/components/ui/combobox'
 import { Spinner } from '@/components/ui/spinner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
-import {
-  activateTaskPlugin,
-  getTaskPlugin,
-  installMarketplacePlugin,
-} from '../api'
+import { getTaskPlugin } from '../api'
 import {
   findMarketplaceVersion,
-  resolvePluginSourceUrl,
+  findRevokedEntry,
+  isCompatibleVersion,
+  isRestrictedMarketplaceKey,
   type InstallState,
 } from '../lib/marketplace'
-import { fetchPluginIconDataUri } from '../lib/plugin-icon-file'
 import {
-  computeSourceSha256,
-  fetchPluginSourceText,
-  PluginSourceFetchError,
-} from '../lib/plugin-url'
-import type { MarketplacePlugin, MarketplaceSource } from '../types'
+  submitMarketplaceVersion,
+  downloadMarketplaceVersion,
+  invalidatePluginVersions,
+} from '../lib/marketplace-install'
+import { PluginSourceFetchError } from '../lib/plugin-url'
+import type {
+  MarketplacePlugin,
+  MarketplaceSource,
+  MarketplaceIndex,
+  TaskPluginListItem,
+} from '../types'
 import { JavaScriptViewer } from './javascript-viewer'
 import { MarketplaceCapabilities } from './marketplace-capabilities'
+import { MarketplaceDocument } from './marketplace-document'
 import { PluginIcon } from './plugin-icon'
 import { PluginIntegrityCheck } from './plugin-integrity-check'
 import { SourceDiff } from './source-diff'
@@ -57,6 +61,9 @@ export type MarketplaceInstallTarget = {
   plugin: MarketplacePlugin
   version: string
   installState: InstallState
+  installed?: TaskPluginListItem
+  index?: MarketplaceIndex
+  reviewOnly?: boolean
 }
 
 type MarketplaceInstallDialogProps = {
@@ -101,31 +108,11 @@ function MarketplaceInstallContent(
     meta: { errorToast: false },
     queryFn: async () => {
       if (!entry) throw new Error('missing marketplace entry')
-      const url = resolvePluginSourceUrl(target.source.index_url, entry.path)
-      if (!url) {
-        throw new Error(
-          t('This plugin path does not resolve within the source repository.')
-        )
-      }
-      const text = await fetchPluginSourceText(url)
-      // Computed for display only. The upload request carries the index hash and
-      // the server re-hashes what it received, so a tampered browser cannot pass
-      // a mismatched source off as verified.
-      const digest = await computeSourceSha256(text)
-      // The logo is cosmetic: a missing or malformed icon file must never block
-      // the install, so a failed fetch simply yields no icon.
-      const iconUrl = target.plugin.iconFile
-        ? resolvePluginSourceUrl(
-            target.source.index_url,
-            target.plugin.iconFile.path
-          )
-        : null
-      const icon = iconUrl
-        ? await fetchPluginIconDataUri(iconUrl, {
-            sha256: target.plugin.iconFile?.sha256,
-          })
-        : null
-      return { url, text, digest, icon }
+      return downloadMarketplaceVersion(
+        target.source.index_url,
+        target.plugin,
+        entry
+      )
     },
   })
 
@@ -147,24 +134,18 @@ function MarketplaceInstallContent(
       ) {
         throw new Error('source not fetched')
       }
-      const detail = await installMarketplacePlugin({
-        source: sourceQuery.data.text,
-        sourceSha256: entry.sha256,
-        remark: `${target.source.name} v${selectedVersion}`,
-        icon: sourceQuery.data.icon ?? undefined,
-      })
-      if (detail.plugin && !detail.plugin.active) {
-        await activateTaskPlugin(detail.meta.key, detail.meta.version)
+      if (target.reviewOnly || blocked) {
+        throw new Error(blocked || t('Restricted third-party plugin key'))
       }
-      return detail
+      return submitMarketplaceVersion(
+        target.source,
+        target.plugin,
+        entry,
+        sourceQuery.data,
+        target.installed
+      )
     },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
-      queryClient.invalidateQueries({ queryKey: ['task-plugin', pluginKey] })
-      queryClient.invalidateQueries({
-        queryKey: ['task-plugin-versions', pluginKey],
-      })
-    },
+    onSettled: () => invalidatePluginVersions(queryClient, [pluginKey]),
     onSuccess: (detail) => {
       toast.success(
         t('Installed {{name}} v{{version}}', {
@@ -195,6 +176,24 @@ function MarketplaceInstallContent(
     sourceQuery.data.digest.toLowerCase() !== entry.sha256.toLowerCase()
   )
 
+  const revoked = findRevokedEntry(
+    target.index,
+    entry?.sha256 || sourceQuery.data?.digest || undefined
+  )
+  let blocked = ''
+  if (
+    isRestrictedMarketplaceKey(
+      target.source.index_url,
+      pluginKey,
+      target.installed
+    )
+  ) {
+    blocked = t('Restricted third-party plugin key')
+  }
+  if (entry && !isCompatibleVersion(entry)) {
+    blocked = t('Incompatible API version')
+  }
+  if (revoked) blocked = t('Revoked or unverifiable release')
   let confirmLabel = t('Install and enable')
   if (installMutation.isPending) confirmLabel = t('Installing...')
 
@@ -225,7 +224,9 @@ function MarketplaceInstallContent(
     <Dialog
       open
       initialFocus={false}
-      onOpenChange={props.onOpenChange}
+      onOpenChange={(open) => {
+        if (!installMutation.isPending) props.onOpenChange(open)
+      }}
       contentClassName='sm:max-w-3xl'
       headerClassName='gap-1.5 pr-6'
       bodyClassName='space-y-3'
@@ -240,7 +241,9 @@ function MarketplaceInstallContent(
             size={36}
           />
           <span className='min-w-0 text-lg font-semibold break-words'>
-            {t('Install {{name}}', { name: target.plugin.name })}
+            {target.reviewOnly
+              ? target.plugin.name
+              : t('Install {{name}}', { name: target.plugin.name })}
           </span>
         </span>
       }
@@ -250,23 +253,30 @@ function MarketplaceInstallContent(
       })}
       footer={
         <>
-          <Button variant='outline' onClick={() => props.onOpenChange(false)}>
-            {t('Cancel')}
-          </Button>
           <Button
-            disabled={
-              !entry ||
-              !sourceQuery.data ||
-              sourceQuery.isFetching ||
-              sourceQuery.isError ||
-              digestMismatch ||
-              installMutation.isPending
-            }
-            onClick={() => installMutation.mutate()}
+            variant='outline'
+            disabled={installMutation.isPending}
+            onClick={() => props.onOpenChange(false)}
           >
-            <Download />
-            {confirmLabel}
+            {target.reviewOnly ? t('Close') : t('Cancel')}
           </Button>
+          {!target.reviewOnly && (
+            <Button
+              disabled={
+                Boolean(blocked) ||
+                !entry ||
+                !sourceQuery.data ||
+                sourceQuery.isFetching ||
+                sourceQuery.isError ||
+                digestMismatch ||
+                installMutation.isPending
+              }
+              onClick={() => installMutation.mutate()}
+            >
+              <Download />
+              {confirmLabel}
+            </Button>
+          )}
         </>
       }
     >
@@ -275,7 +285,9 @@ function MarketplaceInstallContent(
           aria-label={t('Select version')}
           value={selectedVersion}
           disabled={
-            target.plugin.versions.length <= 1 || installMutation.isPending
+            target.reviewOnly ||
+            target.plugin.versions.length <= 1 ||
+            installMutation.isPending
           }
           options={target.plugin.versions.map((version) => {
             const labels = [version.version]
@@ -300,6 +312,7 @@ function MarketplaceInstallContent(
             }
             installMutation.reset()
             setSelectedVersion(version)
+            setReviewTab('details')
             if (target.installState.status !== 'not_installed') {
               setReviewTab(
                 version === target.installState.installedVersion
@@ -318,18 +331,46 @@ function MarketplaceInstallContent(
           </p>
         )}
       </div>
+      {blocked && (
+        <Alert variant='destructive'>
+          <AlertTriangle />
+          <AlertTitle>{blocked}</AlertTitle>
+        </Alert>
+      )}
       <Tabs
         value={reviewTab}
         onValueChange={setReviewTab}
         className='min-w-0 gap-3'
       >
-        <TabsList className='w-full'>
+        <TabsList className='h-auto w-full flex-wrap'>
           <TabsTrigger value='details'>{t('Plugin details')}</TabsTrigger>
           {hasInstalledPlugin && (
             <TabsTrigger value='diff'>{t('Version differences')}</TabsTrigger>
           )}
           <TabsTrigger value='source'>{t('Full source')}</TabsTrigger>
+          {entry?.readme && (
+            <TabsTrigger value='readme'>{t('Documentation')}</TabsTrigger>
+          )}
+          {entry?.changelog && (
+            <TabsTrigger value='changelog'>{t('Changelog')}</TabsTrigger>
+          )}
         </TabsList>
+        {entry?.readme && (
+          <TabsContent value='readme'>
+            <MarketplaceDocument
+              indexUrl={target.source.index_url}
+              entry={entry.readme}
+            />
+          </TabsContent>
+        )}
+        {entry?.changelog && (
+          <TabsContent value='changelog'>
+            <MarketplaceDocument
+              indexUrl={target.source.index_url}
+              entry={entry.changelog}
+            />
+          </TabsContent>
+        )}
         {hasInstalledPlugin && (
           <TabsContent value='diff' className='min-w-0 space-y-2'>
             {sourceStatus}

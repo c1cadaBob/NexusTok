@@ -1,3 +1,4 @@
+import gt from 'semver/functions/gt'
 /*
 Copyright (C) 2023-2026 c1cadaBob
 
@@ -16,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@c1cadabob.dev
 */
+import valid from 'semver/functions/valid'
+
 import type {
+  MarketplaceRevokedEntry,
+  MarketplacePluginAuthor,
+  MarketplaceDocumentFile,
+  MarketplaceDocument,
   MarketplaceIndex,
   MarketplaceIndexVersion,
   MarketplacePlugin,
@@ -28,8 +35,8 @@ import { getPluginWebsite } from './plugin-website'
 
 export const SUPPORTED_INDEX_VERSION = 1
 
-/** The gateway only runs task plugins today; other kinds are filtered out. */
-export const SUPPORTED_PLUGIN_KIND = 'task'
+const supportedKinds = new Set(['task', 'provider', 'transform', 'request'])
+const hashPattern = /^[0-9a-f]{64}$/i
 
 /**
  * Resolves a version's `path` against the index URL it was declared in, so the
@@ -60,7 +67,15 @@ export function resolvePluginSourceUrl(
   // A relative path in an index must stay on the host that served the index;
   // an index that redirects source downloads elsewhere is not a source we can
   // reason about for integrity.
-  if (resolved.origin !== base.origin) return null
+  if (
+    resolved.username ||
+    resolved.password ||
+    base.username ||
+    base.password ||
+    resolved.origin !== base.origin
+  ) {
+    return null
+  }
   return resolved.toString()
 }
 
@@ -79,26 +94,68 @@ export function parseMarketplaceIndex(payload: unknown): MarketplaceIndex {
   if (!Number.isFinite(indexVersion)) {
     throw new Error('index is missing indexVersion')
   }
-  if (indexVersion > SUPPORTED_INDEX_VERSION) {
+  if (indexVersion !== SUPPORTED_INDEX_VERSION) {
     throw new Error(`unsupported indexVersion ${indexVersion}`)
   }
   const plugins: MarketplacePlugin[] = []
+  const seen = new Set<string>()
+  const duplicate = new Set<string>()
   if (Array.isArray(raw.plugins)) {
     for (const entry of raw.plugins) {
       const plugin = parseMarketplacePlugin(entry)
-      if (plugin) plugins.push(plugin)
+      if (!plugin) continue
+      if (seen.has(plugin.key)) duplicate.add(plugin.key)
+      seen.add(plugin.key)
+      plugins.push(plugin)
     }
   }
   return {
     indexVersion,
     name: typeof raw.name === 'string' ? raw.name : '',
-    plugins: plugins.sort((left, right) => {
-      const difference = (right.sortPriority ?? 0) - (left.sortPriority ?? 0)
-      if (difference !== 0) return difference
-      if (left.key === right.key) return 0
-      return left.key < right.key ? -1 : 1
-    }),
+    revoked: parseRevokedEntries(raw.revoked),
+    plugins: plugins
+      .filter((plugin) => !duplicate.has(plugin.key))
+      .sort((left, right) => {
+        if (Boolean(left.recommended) !== Boolean(right.recommended)) {
+          return left.recommended ? -1 : 1
+        }
+        const installs = (right.installs30d ?? 0) - (left.installs30d ?? 0)
+        if (installs !== 0) return installs
+        const difference = (right.sortPriority ?? 0) - (left.sortPriority ?? 0)
+        if (difference !== 0) return difference
+        if (left.key === right.key) return 0
+        return left.key < right.key ? -1 : 1
+      }),
   }
+}
+
+// 沿用 New API 市场索引 v1 的撤回记录和作者字段。
+function parseRevokedEntries(value: unknown): MarketplaceRevokedEntry[] {
+  if (!Array.isArray(value)) return []
+  const entries: MarketplaceRevokedEntry[] = []
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') continue
+    const raw = entry as Record<string, unknown>
+    const sha256 =
+      typeof raw.sha256 === 'string' ? raw.sha256.trim().toLowerCase() : ''
+    if (!/^[0-9a-f]{64}$/.test(sha256)) continue
+    entries.push({
+      sha256,
+      key: typeof raw.key === 'string' ? raw.key : undefined,
+      reason: parseMarketplaceDescription(raw.reason),
+    })
+  }
+  return entries
+}
+
+function parseMarketplaceAuthor(
+  value: unknown
+): MarketplacePluginAuthor | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const raw = value as Record<string, unknown>
+  const login = typeof raw.login === 'string' ? raw.login.trim() : ''
+  if (!login || login.length > 64) return undefined
+  return { login, url: getPluginWebsite(raw.url) }
 }
 
 function parseMarketplacePlugin(entry: unknown): MarketplacePlugin | null {
@@ -108,6 +165,7 @@ function parseMarketplacePlugin(entry: unknown): MarketplacePlugin | null {
   if (!key) return null
 
   const versions: MarketplaceIndexVersion[] = []
+  const seen = new Set<string>()
   if (Array.isArray(raw.versions)) {
     for (const candidate of raw.versions) {
       if (!candidate || typeof candidate !== 'object') continue
@@ -119,17 +177,22 @@ function parseMarketplacePlugin(entry: unknown): MarketplacePlugin | null {
       if (!version || !path) continue
       const kind =
         typeof rawVersion.kind === 'string' ? rawVersion.kind.trim() : ''
-      if (kind && kind !== SUPPORTED_PLUGIN_KIND) continue
+      if (kind && !supportedKinds.has(kind)) continue
+      if (seen.has(version)) return null
+      seen.add(version)
       versions.push({
         version,
         path,
+        readme: parseMarketplaceDocument(rawVersion.readme),
+        changelog: parseMarketplaceDocument(rawVersion.changelog),
         sha256:
           typeof rawVersion.sha256 === 'string'
             ? rawVersion.sha256.trim()
             : undefined,
-        minApiVersion: Number.isFinite(Number(rawVersion.minApiVersion))
-          ? Number(rawVersion.minApiVersion)
-          : undefined,
+        minApiVersion:
+          rawVersion.minApiVersion == null
+            ? undefined
+            : Number(rawVersion.minApiVersion),
         kind: kind || undefined,
         allowedHosts: stringArray(rawVersion.allowedHosts),
         baseUrl:
@@ -181,6 +244,23 @@ function parseMarketplacePlugin(entry: unknown): MarketplacePlugin | null {
 
   return {
     key,
+    latestUnconfirmed: latest !== declaredLatest,
+    task: typeof raw.task === 'boolean' ? raw.task : undefined,
+    provider: typeof raw.provider === 'boolean' ? raw.provider : undefined,
+    transform: typeof raw.transform === 'boolean' ? raw.transform : undefined,
+    author: parseMarketplaceAuthor(raw.author),
+    repo: getPluginWebsite(raw.repo),
+    code:
+      typeof raw.code === 'string' && raw.code.trim()
+        ? raw.code.trim()
+        : undefined,
+    installs30d:
+      typeof raw.installs30d === 'number' &&
+      Number.isSafeInteger(raw.installs30d) &&
+      raw.installs30d >= 0
+        ? raw.installs30d
+        : undefined,
+    recommended: raw.recommended === true,
     sortPriority:
       typeof raw.sortPriority === 'number' &&
       Number.isInteger(raw.sortPriority) &&
@@ -217,6 +297,67 @@ function parseMarketplaceDescription(
   return Object.keys(mapped).length > 0 ? mapped : undefined
 }
 
+function isCanonicalLanguageTag(tag: string): boolean {
+  try {
+    return Intl.getCanonicalLocales(tag)[0] === tag
+  } catch {
+    return false
+  }
+}
+
+function parseMarketplaceDocumentFile(
+  value: unknown
+): MarketplaceDocumentFile | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return undefined
+  }
+  const raw = value as Record<string, unknown>
+  const path = typeof raw.path === 'string' ? raw.path.trim() : ''
+  if (!path) return undefined
+  let sha256: string | undefined
+  if (raw.sha256 != null) {
+    if (typeof raw.sha256 !== 'string' || !/^[0-9a-f]{64}$/i.test(raw.sha256)) {
+      return undefined
+    }
+    sha256 = raw.sha256.toLowerCase()
+  }
+
+  let sourceUrl: string | undefined
+  if (typeof raw.sourceUrl === 'string') {
+    const page = raw.sourceUrl.trim()
+    const http = /^http:\/\//i.test(page)
+    if (getPluginWebsite(http ? `https://${page.slice(7)}` : page)) {
+      sourceUrl = page
+    }
+  }
+  return { path, sha256, sourceUrl }
+}
+
+function parseMarketplaceDocument(
+  value: unknown
+): MarketplaceDocument | undefined {
+  const file = parseMarketplaceDocumentFile(value)
+  if (!file) return undefined
+  const rawTranslations = (value as Record<string, unknown>).translations
+  if (
+    !rawTranslations ||
+    typeof rawTranslations !== 'object' ||
+    Array.isArray(rawTranslations)
+  ) {
+    return file
+  }
+  const translations: Record<string, MarketplaceDocumentFile> = {}
+  let count = 0
+  for (const [tag, entry] of Object.entries(rawTranslations)) {
+    if (count === 10) break
+    const translation = parseMarketplaceDocumentFile(entry)
+    if (tag === 'en' || !isCanonicalLanguageTag(tag) || !translation) continue
+    translations[tag] = translation
+    count++
+  }
+  return count ? { ...file, translations } : file
+}
+
 function stringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined
   if (!value.every((item) => typeof item === 'string' && item.length > 0)) {
@@ -244,6 +385,7 @@ export type InstallState =
   | { status: 'not_installed' }
   | { status: 'up_to_date'; installedVersion: string }
   | { status: 'upgradable'; installedVersion: string; latestVersion: string }
+  | { status: 'modified' | 'newer'; installedVersion: string }
   | { status: 'diverged'; installedVersion: string; latestVersion: string }
 
 /**
@@ -262,18 +404,26 @@ export function deriveInstallState(
   if (!match) return { status: 'not_installed' }
 
   const installedVersion = match.meta.version
+  const current = findMarketplaceVersion(plugin, installedVersion)
+  if (
+    current?.sha256 &&
+    hashPattern.test(current.sha256) &&
+    current.sha256.toLowerCase() !== match.source_hash?.toLowerCase()
+  ) {
+    return { status: 'modified', installedVersion }
+  }
   if (installedVersion === plugin.latest) {
     return { status: 'up_to_date', installedVersion }
   }
-  const known = plugin.versions.some(
-    (entry) => entry.version === installedVersion
-  )
-  if (!known) {
+  if (!current) {
     return {
       status: 'diverged',
       installedVersion,
       latestVersion: plugin.latest,
     }
+  }
+  if (!isNewerRelease(plugin, installedVersion)) {
+    return { status: 'newer', installedVersion }
   }
   return {
     status: 'upgradable',
@@ -311,7 +461,7 @@ export function indexHasIntegrityHashes(index: MarketplaceIndex): boolean {
   return (
     index.plugins.length > 0 &&
     index.plugins.every((plugin) =>
-      plugin.versions.every((version) => Boolean(version.sha256))
+      plugin.versions.every((version) => hashPattern.test(version.sha256 ?? ''))
     )
   )
 }
@@ -332,4 +482,115 @@ export function isDefaultMarketplaceSource(indexUrl: string): boolean {
     normalized === DEFAULT_MARKETPLACE_INDEX_URL ||
     normalized === GITHUB_MARKETPLACE_INDEX_URL
   )
+}
+
+export function findRevokedEntry(
+  index: MarketplaceIndex | undefined,
+  sourceHash: string | undefined
+): MarketplaceRevokedEntry | undefined {
+  const hash = sourceHash?.trim().toLowerCase()
+  if (!hash) return undefined
+  return index?.revoked?.find((entry) => entry.sha256 === hash)
+}
+
+export type MarketplaceUpdate = {
+  plugin: MarketplacePlugin
+  installed: TaskPluginListItem
+  target: MarketplaceIndexVersion
+  skip?:
+    | 'disabled'
+    | 'revoked'
+    | 'unverified'
+    | 'modified'
+    | 'version'
+    | 'incompatible'
+    | 'unavailable'
+    | 'restricted'
+}
+
+// 只将来源明确指定且版本严格递增的发布版纳入批量操作。
+function isNewerRelease(plugin: MarketplacePlugin, current: string) {
+  return (
+    !plugin.latestUnconfirmed &&
+    valid(plugin.latest) &&
+    valid(current) &&
+    gt(plugin.latest, current)
+  )
+}
+
+export function isCompatibleVersion(entry: MarketplaceIndexVersion) {
+  return entry.minApiVersion == null || entry.minApiVersion === 1
+}
+
+export function marketplaceKinds(plugin: MarketplacePlugin) {
+  const kind = findMarketplaceVersion(plugin, plugin.latest)?.kind
+  const kinds: string[] = []
+  if (plugin.provider || kind === 'provider') kinds.push('provider')
+  if (plugin.transform || kind === 'request' || kind === 'transform') {
+    kinds.push('request')
+  }
+  if (plugin.task || !kinds.length) kinds.push('task')
+  return kinds
+}
+
+export function isRestrictedMarketplaceKey(
+  indexUrl: string,
+  key: string,
+  installed?: TaskPluginListItem
+) {
+  return (
+    !isDefaultMarketplaceSource(indexUrl) &&
+    (Boolean(installed && installed.source !== 'override') ||
+      !/^[^_]+_.+/.test(key))
+  )
+}
+
+export function getMarketplaceUpdates(
+  index: MarketplaceIndex,
+  installed: TaskPluginListItem[],
+  indexUrl?: string
+): MarketplaceUpdate[] {
+  const updates: MarketplaceUpdate[] = []
+  const byKey = new Map(installed.map((item) => [item.meta.key, item]))
+  for (const plugin of index.plugins) {
+    const local = byKey.get(plugin.key)
+    if (!local || local.meta.version === plugin.latest) continue
+    byKey.delete(plugin.key)
+    const current = findMarketplaceVersion(plugin, local.meta.version)
+    const target = findMarketplaceVersion(plugin, plugin.latest)
+    if (!target) continue
+
+    let skip: MarketplaceUpdate['skip']
+    if (
+      findRevokedEntry(index, local.source_hash) ||
+      findRevokedEntry(index, target.sha256)
+    ) {
+      skip = 'revoked'
+    } else if (!local.enabled) {
+      skip = 'disabled'
+    } else if (!local.active || local.runtime_status !== 'registered') {
+      skip = 'unavailable'
+    } else if (
+      indexUrl &&
+      isRestrictedMarketplaceKey(indexUrl, plugin.key, local)
+    ) {
+      skip = 'restricted'
+    } else if (!current || !isNewerRelease(plugin, local.meta.version)) {
+      skip = 'version'
+    } else if (!isCompatibleVersion(target)) {
+      skip = 'incompatible'
+    } else if (
+      ![current.sha256, target.sha256, local.source_hash].every(
+        (hash) => hash && hashPattern.test(hash)
+      )
+    ) {
+      skip = 'unverified'
+    } else if (
+      local.source_hash.toLowerCase() !== current.sha256?.toLowerCase()
+    ) {
+      skip = 'modified'
+    }
+    updates.push({ plugin, installed: local, target, skip })
+  }
+  return updates
 }

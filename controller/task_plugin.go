@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -27,14 +28,67 @@ import (
 const maxTaskPluginSourceBytes = 1024 * 1024
 
 type taskPluginUploadRequest struct {
-	Source       string `json:"source" binding:"required"`
-	Enabled      *bool  `json:"enabled"`
-	Remark       string `json:"remark"`
-	Force        bool   `json:"force"`
-	SourceSha256 string `json:"sourceSha256"`
+	MarketplaceIndexURL string                     `json:"marketplaceIndexUrl"`
+	MarketplaceKey      string                     `json:"marketplaceKey"`
+	MarketplaceVersion  string                     `json:"marketplaceVersion"`
+	MarketplaceCurrent  *model.TaskPluginSelection `json:"marketplaceCurrent"`
+	Source              string                     `json:"source" binding:"required"`
+	Enabled             *bool                      `json:"enabled"`
+	Remark              string                     `json:"remark"`
+	Force               bool                       `json:"force"`
+	SourceSha256        string                     `json:"sourceSha256"`
 	// Icon carries the sidecar icon.svg / icon.png as a data URI. It is optional
 	// and stored separately from the source so the JavaScript stays readable.
 	Icon string `json:"icon"`
+}
+
+// 市场仅提供浏览器下载的候选源码。服务端独立校验配置、编译后的身份和内置层，覆盖层在事务中校验。
+func (r taskPluginUploadRequest) validateMarketplace(meta jsplugin.Meta) error {
+	if !slices.ContainsFunc(setting.GetTaskPluginMarketplaceSources(), func(source setting.TaskPluginMarketplaceSource) bool {
+		return source.IndexURL == r.MarketplaceIndexURL
+	}) || r.MarketplaceIndexURL == "" {
+		return errors.New("插件市场来源未配置，请刷新来源列表")
+	}
+	if r.Force || (r.Enabled != nil && !*r.Enabled) || meta.Key != r.MarketplaceKey || meta.Version != r.MarketplaceVersion {
+		return errors.New("插件标识、版本或启用方式与市场安装要求不符")
+	}
+	var factoryVersion string
+	for _, builtIn := range jsplugin.DefaultRegistry.Snapshot().Factory {
+		if builtIn.Key == meta.Key {
+			factoryVersion = builtIn.Version
+			break
+		}
+	}
+	if !setting.IsOfficialTaskPluginMarketplaceSource(r.MarketplaceIndexURL) {
+		if factoryVersion != "" {
+			return errors.New("第三方市场插件不能覆盖内置插件")
+		}
+		if _, name, ok := strings.Cut(meta.Key, "_"); !ok || name == "" {
+			return errors.New("第三方市场插件标识须使用 作者_名称 格式")
+		}
+	}
+	current := r.MarketplaceCurrent
+	if current == nil {
+		if factoryVersion != "" {
+			return model.ErrTaskPluginChanged
+		}
+		return nil
+	}
+	switch current.Source {
+	case "factory":
+		source, err := plugins.Source(meta.Key)
+		if err != nil || factoryVersion == "" || factoryVersion != current.Version ||
+			current.Enabled == setting.IsTaskPluginFactoryDisabled(meta.Key) || current.SourceHash != fmt.Sprintf("%x", sha256.Sum256([]byte(source))) {
+			return model.ErrTaskPluginChanged
+		}
+	case "override", "override_over_factory":
+		if (current.Source == "override_over_factory") != (factoryVersion != "") {
+			return model.ErrTaskPluginChanged
+		}
+	default:
+		return model.ErrTaskPluginChanged
+	}
+	return nil
 }
 
 func UploadTaskPlugin(c *gin.Context) {
@@ -64,6 +118,13 @@ func UploadTaskPlugin(c *gin.Context) {
 		common.ApiErrorMsg(c, err.Error())
 		return
 	}
+	marketplace := request.MarketplaceIndexURL != "" || request.MarketplaceKey != "" || request.MarketplaceVersion != "" || request.MarketplaceCurrent != nil
+	if marketplace {
+		if err = request.validateMarketplace(loaded.Meta); err != nil {
+			common.ApiErrorMsg(c, err.Error())
+			return
+		}
+	}
 	icon := strings.TrimSpace(request.Icon)
 	if icon != "" {
 		if _, _, err = jsplugin.DecodeIconDataURI(icon); err != nil {
@@ -86,11 +147,21 @@ func UploadTaskPlugin(c *gin.Context) {
 		Source: request.Source, SourceHash: fmt.Sprintf("%x", sha256.Sum256([]byte(request.Source))),
 		Icon: icon, Enabled: enabled, Remark: request.Remark,
 	}
-	if err = model.SaveTaskPlugin(&plugin); err != nil {
+	if marketplace {
+		err = model.InstallMarketplacePlugin(&plugin, request.MarketplaceCurrent)
+	} else {
+		err = model.SaveTaskPlugin(&plugin)
+	}
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if err = syncTaskPluginsOnceContext(c.Request.Context()); err != nil {
+	if marketplace {
+		err = syncSelectedTaskPlugin(c.Request.Context(), &plugin)
+	} else {
+		err = syncTaskPluginsOnceContext(c.Request.Context())
+	}
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -434,7 +505,7 @@ func DeleteTaskPluginVersion(c *gin.Context) {
 			return
 		}
 	}
-	_, err := model.DeleteTaskPluginVersion(key, version)
+	_, err := model.DeleteCheckedTaskPluginVersion(key, version, c.Query("sourceSha256"), c.Query("inactiveOnly") == "true" || !plugin.Active)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			common.ApiErrorMsg(c, "override plugin version not found; factory plugins cannot be deleted")
@@ -450,8 +521,24 @@ func DeleteTaskPluginVersion(c *gin.Context) {
 	common.ApiSuccess(c, nil)
 }
 
+// 版本落库后注册表可能因冲突保留旧版本，不能把这种部分失败当作切换成功。
+func syncSelectedTaskPlugin(ctx context.Context, target *model.TaskPlugin) error {
+	if err := syncTaskPluginsOnceContext(ctx); err != nil {
+		return errors.New("插件版本已保存，但本节点加载失败，请检查运行状态")
+	}
+	taskPluginSyncState.Lock()
+	defer taskPluginSyncState.Unlock()
+	active := jsplugin.DefaultRegistry.ActiveOverridePlugins()[target.Key]
+	if active == nil || active.Meta.Version != target.Version || taskPluginSyncState.hashes[target.Key] != target.SourceHash ||
+		taskPluginSyncState.errors[target.Key] != "" || jsplugin.DefaultRegistry.RoutingErrors()[target.Key] != "" {
+		return errors.New("插件版本已保存，但未在本节点成功注册，请刷新并检查运行状态")
+	}
+	return nil
+}
+
 type taskPluginActivateRequest struct {
-	Version string `json:"version" binding:"required"`
+	SourceSha256 string `json:"sourceSha256"`
+	Version      string `json:"version" binding:"required"`
 }
 
 func ActivateTaskPlugin(c *gin.Context) {
@@ -476,15 +563,23 @@ func ActivateTaskPlugin(c *gin.Context) {
 		common.ApiErrorMsg(c, "plugin version not found")
 		return
 	}
-	if _, err = jsplugin.NewRegistry().Register(target.Source, jsplugin.Options{Key: target.Key, Version: target.Version}); err != nil {
+	if request.SourceSha256 != "" && target.SourceHash != request.SourceSha256 {
+		common.ApiErrorMsg(c, model.ErrTaskPluginChanged.Error())
+		return
+	}
+	candidate, err := jsplugin.NewRegistry().Register(target.Source, jsplugin.Options{Key: target.Key, Version: target.Version})
+	if err == nil {
+		err = jsplugin.PreflightRoutingConflict(jsplugin.DefaultRegistry.Generation(), candidate)
+	}
+	if err != nil {
 		common.ApiErrorMsg(c, err.Error())
 		return
 	}
-	if err = model.ActivateTaskPlugin(target.Key, target.Version); err != nil {
+	if err = model.ActivateTaskPluginVersion(target.Key, target.Version, target.SourceHash); err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if err = syncTaskPluginsOnceContext(c.Request.Context()); err != nil {
+	if err = syncSelectedTaskPlugin(c.Request.Context(), target); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -598,6 +693,7 @@ func UpdateTaskPluginMarketplaceSources(c *gin.Context) {
 	if sources == nil {
 		sources = []setting.TaskPluginMarketplaceSource{}
 	}
+	seen := make(map[string]bool, len(sources))
 	for i := range sources {
 		name := strings.TrimSpace(sources[i].Name)
 		indexURL := strings.TrimSpace(sources[i].IndexURL)
@@ -606,10 +702,15 @@ func UpdateTaskPluginMarketplaceSources(c *gin.Context) {
 			return
 		}
 		parsed, err := url.Parse(indexURL)
-		if err != nil || !parsed.IsAbs() || parsed.Host == "" || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) {
+		if err != nil || !parsed.IsAbs() || parsed.Hostname() == "" || parsed.User != nil || parsed.Fragment != "" || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) {
 			common.ApiErrorMsg(c, "marketplace source index_url must be an absolute http(s) URL")
 			return
 		}
+		if seen[indexURL] {
+			common.ApiErrorMsg(c, "市场来源地址重复")
+			return
+		}
+		seen[indexURL] = true
 		sources[i].Name = name
 		sources[i].IndexURL = indexURL
 	}

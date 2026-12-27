@@ -23,6 +23,7 @@ import { describe, test } from 'vitest'
 import {
   deriveInstallState,
   findMarketplaceVersion,
+  getMarketplaceUpdates,
   GITHUB_MARKETPLACE_INDEX_URL,
   indexHasIntegrityHashes,
   isDefaultMarketplaceSource,
@@ -584,8 +585,8 @@ describe('source integrity and trust labels', () => {
         index([
           marketplacePlugin({
             versions: [
-              { version: '1.2.0', path: 'a.js', sha256: 'aa' },
-              { version: '1.0.0', path: 'b.js', sha256: 'bb' },
+              { version: '1.2.0', path: 'a.js', sha256: 'a'.repeat(64) },
+              { version: '1.0.0', path: 'b.js', sha256: 'b'.repeat(64) },
             ],
           }),
         ])
@@ -600,7 +601,7 @@ describe('source integrity and trust labels', () => {
         index([
           marketplacePlugin({
             versions: [
-              { version: '1.2.0', path: 'a.js', sha256: 'aa' },
+              { version: '1.2.0', path: 'a.js', sha256: 'a'.repeat(64) },
               { version: '1.0.0', path: 'b.js' },
             ],
           }),
@@ -694,5 +695,96 @@ describe('marketplace display metadata', () => {
     })
     assert.equal(index.plugins.length, 1)
     assert.equal(index.plugins[0].website, undefined)
+  })
+})
+
+describe('市场批量更新', () => {
+  const previous = 'ab'.repeat(32)
+  const local = installedPlugin('doubao', '1.0.0', { source_hash: previous })
+  const plugin = marketplacePlugin({
+    versions: [
+      { version: '1.2.0', path: 'new.js', sha256: 'c'.repeat(64) },
+      { version: '1.0.0', path: 'old.js', sha256: previous.toUpperCase() },
+    ],
+  })
+  const index = { indexVersion: 1, name: '市场', plugins: [plugin] }
+  test('同名同版本的本地修改不能标为最新', () => {
+    const item = installedPlugin('doubao', '1.2.0', { source_hash: previous })
+    assert.equal(deriveInstallState(plugin, [item]).status, 'modified')
+  })
+  test('识别提供商和多语言说明，忽略重复版本与重复插件', () => {
+    const entry = {
+      ...plugin.versions[0],
+      kind: 'provider',
+      readme: {
+        path: 'en.md',
+        translations: {
+          zh: { path: 'zh.md' },
+          ja: { path: 'ja.md', sha256: 'wrong' },
+        },
+      },
+    }
+    const parsed = parseMarketplaceIndex({
+      ...index,
+      plugins: [{ ...plugin, versions: [entry] }],
+    })
+    assert.deepEqual(
+      Object.keys(parsed.plugins[0].versions[0].readme?.translations ?? {}),
+      ['zh']
+    )
+    assert.equal(
+      parseMarketplaceIndex({ ...index, plugins: [plugin, plugin] }).plugins
+        .length,
+      0
+    )
+    assert.equal(
+      parseMarketplaceIndex({
+        ...index,
+        plugins: [{ ...plugin, versions: [entry, entry] }],
+      }).plugins.length,
+      0
+    )
+  })
+  test('启用且校验匹配才可更新，保留每项跳过原因', () => {
+    assert.equal(getMarketplaceUpdates(index, [local])[0].skip, undefined)
+    for (const [changes, reason] of [
+      [{ enabled: false }, 'disabled'],
+      [{ source_hash: 'a'.repeat(64) }, 'modified'],
+      [{ source_hash: '' }, 'unverified'],
+      [{ runtime_status: 'compile_failed' }, 'unavailable'],
+    ] as const) {
+      assert.equal(
+        getMarketplaceUpdates(index, [{ ...local, ...changes }])[0].skip,
+        reason
+      )
+    }
+    for (const hash of [previous, plugin.versions[0].sha256]) {
+      const parsed = parseMarketplaceIndex({
+        ...index,
+        revoked: [{ sha256: hash }],
+      })
+      assert.equal(getMarketplaceUpdates(parsed, [local])[0].skip, 'revoked')
+    }
+  })
+  test('拒绝降级、构建号变化、未知版本和不兼容的接口', () => {
+    for (const [latest, reason] of [
+      ['0.9.9', 'version'],
+      ['1.0.0-rc.1', 'version'],
+      ['1.0.0+build', 'version'],
+      ['other', 'version'],
+      ['1.10.0', undefined],
+      ['2.0.0', 'incompatible'],
+    ] as const) {
+      const target = {
+        ...plugin.versions[0],
+        version: latest,
+        minApiVersion: latest === '2.0.0' ? 2 : 1,
+      }
+      const next = { ...plugin, latest, versions: [target, plugin.versions[1]] }
+      assert.equal(
+        getMarketplaceUpdates({ ...index, plugins: [next] }, [local])[0].skip,
+        reason
+      )
+    }
   })
 })

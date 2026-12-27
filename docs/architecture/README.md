@@ -38,7 +38,7 @@
 | 模型资料与价格自动同步 | [后台任务](./data-cache-and-background-jobs.md)、[计费与额度](./billing-and-quota.md) | `controller/model_auto_sync.go`、`model/model_auto_sync.go`、`web/src/features/system-settings/models/` |
 | 价格、倍率、表达式、额度 | [`billing-and-quota.md`](./billing-and-quota.md) | `pkg/billingexpr/expr.md`、`service/billing*.go`、`common/quota_math.go` |
 | 视频、音乐、异步任务和任务产物 | [`tasks-and-plugins.md`](./tasks-and-plugins.md) | `service/task_polling.go`、`model/task.go`、`router/task-router.go`、`router/video-router.go` |
-| Sobek 插件、协议和插件版本 | [`tasks-and-plugins.md`](./tasks-and-plugins.md) | [`plugin-api/README.md`](../plugin-api/README.md)、[`plugin-api/v1.md`](../plugin-api/v1.md)、`pkg/jsplugin/` |
+| Sobek 插件、市场、协议和插件版本 | [`tasks-and-plugins.md`](./tasks-and-plugins.md) | [`plugin-api/README.md`](../plugin-api/README.md)、[`plugin-api/v1.md`](../plugin-api/v1.md)、`pkg/jsplugin/` |
 | 数据库、缓存、迁移、后台任务 | [`data-cache-and-background-jobs.md`](./data-cache-and-background-jobs.md) | `model/main.go`、`common/redis.go`、`service/system_task.go` |
 | 平台站点使用日志成本 | [`data-cache-and-background-jobs.md`](./data-cache-and-background-jobs.md)、[`../upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md) | `service/platform_site_usage_cost.go`、`model/platform_site_usage_cost.go`、`controller/log.go` |
 | 跨节点配置刷新、历史系统任务保留 | [缓存与后台任务](./data-cache-and-background-jobs.md#2026-12-27-跨节点配置刷新和历史系统任务清理) | `service/node_sync.go`、`model/system_sync_task.go`、`model/system_task.go`、系统信息和日志维护页面 |
@@ -308,3 +308,9 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 **变更前** 插件文档以任务提交、轮询和产物为主。
 
 **变更后** 普通转发增加提供商与请求处理入口。先查[插件管理及作用范围](./tasks-and-plugins.md#2026-12-27-提供商插件和请求处理插件)，再按需查看[接口与脚本示例](../plugin-api/v1.md#2026-12-27-提供商插件和请求处理插件)、[转发顺序](./relay-routing-and-conversion.md#2026-12-27-提供商插件和请求处理插件)及[第十一阶段验证](../new-api-updates-2026-11-08.md#第十一阶段验证记录)。
+
+## 2026-12-27 插件市场与版本管理
+
+**变更前** 插件文档主要说明脚本能力、渠道绑定和手动激活。
+
+**变更后** 从[市场操作、批量条件和回退](./tasks-and-plugins.md#2026-12-27-插件市场与版本管理)进入，按需查看[索引与接口](../plugin-api/v1.md#2026-12-27-插件市场与版本管理)、[事务与节点刷新](./data-cache-and-background-jobs.md#2026-12-27-插件市场与版本管理)、[上游差异](./implementation-deviations.md#2026-12-27-插件市场与版本管理)和[第十二阶段验证](../new-api-updates-2026-11-08.md#第十二阶段验证记录)。

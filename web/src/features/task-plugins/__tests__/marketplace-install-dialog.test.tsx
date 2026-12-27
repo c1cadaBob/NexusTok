@@ -31,6 +31,7 @@ import {
   MarketplaceInstallDialog,
   type MarketplaceInstallTarget,
 } from '../components/marketplace-install-dialog'
+import { DEFAULT_MARKETPLACE_INDEX_URL } from '../lib/marketplace'
 
 const api = vi.hoisted(() => ({
   getTaskPlugin: vi.fn(),
@@ -45,10 +46,11 @@ function renderDialog(
   upgrade = false,
   sha256?: string,
   multiple = false,
-  installedVersion = '1.0'
+  installedVersion = '1.0',
+  options: Partial<MarketplaceInstallTarget> = {}
 ) {
   const target: MarketplaceInstallTarget = {
-    source: { name: 'Official', index_url: 'https://example.com/index.json' },
+    source: { name: 'Official', index_url: DEFAULT_MARKETPLACE_INDEX_URL },
     plugin: {
       key: 'demo',
       name: 'Demo',
@@ -66,6 +68,7 @@ function renderDialog(
     installState: upgrade
       ? { status: 'upgradable', installedVersion, latestVersion: '1.1' }
       : { status: 'not_installed' },
+    ...options,
   }
   if (multiple) {
     target.plugin.versions.push({
@@ -75,6 +78,18 @@ function renderDialog(
       sha256: createHash('sha256').update('const old = 0').digest('hex'),
     })
   }
+  const originalFetch = globalThis.fetch
+  vi.stubGlobal('fetch', (url: string, init: RequestInit) =>
+    url === target.source.index_url
+      ? Promise.resolve(
+          new Response(
+            JSON.stringify(
+              target.index ?? { indexVersion: 1, plugins: [target.plugin] }
+            )
+          )
+        )
+      : originalFetch(url, init)
+  )
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
@@ -181,6 +196,7 @@ test('first install shows source on demand and disables repeat submission until 
         resolveInstall = resolve
       })
   )
+  vi.stubGlobal('crypto', webcrypto)
   const { onOpenChange } = renderDialog()
   await user.click(screen.getByRole('tab', { name: 'Full source' }))
   await waitFor(() =>
@@ -199,11 +215,17 @@ test('first install shows source on demand and disables repeat submission until 
   ).toBeDisabled()
   expect(api.installMarketplacePlugin).toHaveBeenCalledWith({
     source,
-    sourceSha256: undefined,
+    sourceSha256: createHash('sha256').update(source).digest('hex'),
+    marketplaceIndexUrl: DEFAULT_MARKETPLACE_INDEX_URL,
+    marketplaceKey: 'demo',
+    marketplaceVersion: '1.1',
     remark: 'Official v1.1',
     icon: undefined,
   })
-  resolveInstall({ meta: { name: 'Demo', version: '1.1' } })
+  resolveInstall({
+    meta: { key: 'demo', name: 'Demo', version: '1.1' },
+    plugin: { active: true },
+  })
   await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
 })
 test('installed plugins allow opening differences and switching to full source with the keyboard', async () => {
@@ -407,6 +429,9 @@ test('selecting a historical version installs its source and hash', async () => 
   expect(api.installMarketplacePlugin).toHaveBeenCalledWith({
     source: 'const old = 0',
     sourceSha256: createHash('sha256').update('const old = 0').digest('hex'),
+    marketplaceIndexUrl: DEFAULT_MARKETPLACE_INDEX_URL,
+    marketplaceKey: 'demo',
+    marketplaceVersion: '1.0',
     remark: 'Official v1.0',
     icon: undefined,
   })
@@ -442,15 +467,15 @@ test.each(['0.9', '1.1', '1.0'])(
       meta: { version: installedVersion },
       source: 'const current = 1',
     })
-    api.installMarketplacePlugin.mockResolvedValue({
-      meta: { key: 'demo', name: 'Demo', version: '1.0' },
-      plugin: { active: false },
-    })
     let finishActivation!: () => void
-    api.activateTaskPlugin.mockImplementation(
+    api.installMarketplacePlugin.mockImplementation(
       () =>
-        new Promise<void>((resolve) => {
-          finishActivation = resolve
+        new Promise((resolve) => {
+          finishActivation = () =>
+            resolve({
+              meta: { key: 'demo', name: 'Demo', version: '1.0' },
+              plugin: { active: true },
+            })
         })
     )
     const { onOpenChange } = renderDialog(
@@ -475,7 +500,9 @@ test.each(['0.9', '1.1', '1.0'])(
     ).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Install and enable' }))
     await waitFor(() =>
-      expect(api.activateTaskPlugin).toHaveBeenCalledWith('demo', '1.0')
+      expect(api.installMarketplacePlugin).toHaveBeenCalledWith(
+        expect.objectContaining({ marketplaceVersion: '1.0' })
+      )
     )
     expect(selector).toBeDisabled()
     expect(onOpenChange).not.toHaveBeenCalled()
@@ -499,7 +526,7 @@ test('a late response for the previous version cannot replace the selected sourc
     )
   )
   api.installMarketplacePlugin.mockResolvedValue({
-    meta: { name: 'Demo', version: '1.0' },
+    meta: { key: 'demo', name: 'Demo', version: '1.0' },
     plugin: { active: true },
   })
   const { reopen } = renderDialog(false, undefined, true)
@@ -579,11 +606,7 @@ test('activation failure stays open and changing version clears the installation
     'fetch',
     vi.fn(async () => new Response(source))
   )
-  api.installMarketplacePlugin.mockResolvedValue({
-    meta: { key: 'demo', name: 'Demo', version: '1.1' },
-    plugin: { active: false },
-  })
-  api.activateTaskPlugin.mockRejectedValue(new Error('activation failed'))
+  api.installMarketplacePlugin.mockRejectedValue(new Error('activation failed'))
   const { onOpenChange } = renderDialog(false, undefined, true)
   await waitFor(() =>
     expect(
@@ -661,7 +684,14 @@ test('a factory plugin uses its built-in source as the diff baseline and install
     meta: { key: 'demo', name: 'Demo', version: '1.0' },
     plugin: { active: true },
   })
-  const { client, onOpenChange } = renderDialog(true, undefined, true, '1.1')
+  const { client, onOpenChange } = renderDialog(true, undefined, true, '1.1', {
+    installed: {
+      meta: { version: '1.1' },
+      source: 'factory',
+      enabled: true,
+      source_hash: 'factory-hash',
+    } as MarketplaceInstallTarget['installed'],
+  })
   const installed = [
     { meta: { key: 'demo', version: '1.1' }, source: 'factory' },
   ]
@@ -687,10 +717,98 @@ test('a factory plugin uses its built-in source as the diff baseline and install
   expect(api.installMarketplacePlugin).toHaveBeenCalledWith({
     source: 'const old = 0',
     sourceSha256: createHash('sha256').update('const old = 0').digest('hex'),
+    marketplaceCurrent: {
+      version: '1.1',
+      source: 'factory',
+      enabled: true,
+      source_hash: 'factory-hash',
+    },
+    marketplaceIndexUrl: DEFAULT_MARKETPLACE_INDEX_URL,
+    marketplaceKey: 'demo',
+    marketplaceVersion: '1.0',
     remark: 'Official v1.0',
     icon: undefined,
   })
   await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false))
   await waitFor(() => expect(observer.getCurrentResult().data).toEqual(updated))
   unsubscribe()
+})
+
+test('只读复核展示版本说明并阻止切换及提交', async () => {
+  const user = userEvent.setup()
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async (url: string) =>
+        new Response(
+          url.endsWith('.md')
+            ? '<img src="https://example.org/logo">'
+            : 'source'
+        )
+    )
+  )
+  renderDialog(false, undefined, false, '1.0', {
+    reviewOnly: true,
+    plugin: {
+      key: 'demo',
+      name: 'Demo',
+      latest: '1.1',
+      versions: [
+        { version: '1.1', path: 'plugin.js', readme: { path: 'readme.md' } },
+        { version: '1.0', path: 'old.js' },
+      ],
+    },
+  })
+  expect(
+    screen.queryByRole('button', { name: 'Install and enable' })
+  ).toBeNull()
+  expect(
+    screen.getByRole('combobox', { name: 'Select version' })
+  ).toBeDisabled()
+  await user.click(screen.getByRole('tab', { name: 'Documentation' }))
+  expect(
+    await screen.findByText('<img src="https://example.org/logo">')
+  ).toBeVisible()
+  expect(
+    document.querySelector('img[src="https://example.org/logo"]')
+  ).toBeNull()
+})
+test('索引撤回目标版本时阻止提交', async () => {
+  const hash = createHash('sha256').update(source).digest('hex')
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(source))
+  )
+  renderDialog(false, hash, false, '1.0', {
+    index: {
+      indexVersion: 1,
+      name: 'test',
+      plugins: [],
+      revoked: [{ sha256: hash }],
+    },
+  })
+  expect(
+    await screen.findByText('Revoked or unverifiable release')
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Install and enable' })
+  ).toBeDisabled()
+})
+test('自定义来源不能通过显示名冒充官方并占用未带作者的标识', async () => {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => new Response(source))
+  )
+  renderDialog(false, undefined, false, '1.0', {
+    source: {
+      name: 'Official',
+      index_url: 'https://custom.example/index.json',
+    },
+  })
+  expect(
+    await screen.findByText('Restricted third-party plugin key')
+  ).toBeVisible()
+  expect(
+    screen.getByRole('button', { name: 'Install and enable' })
+  ).toBeDisabled()
 })

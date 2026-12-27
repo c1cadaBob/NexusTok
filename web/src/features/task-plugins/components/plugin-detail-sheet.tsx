@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { EmptyState } from '@/components/empty-state'
 import { ErrorState } from '@/components/error-state'
@@ -28,6 +29,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { formatTimestamp } from '@/lib/format'
 /*
 Copyright (C) 2023-2026 c1cadaBob
 
@@ -51,10 +53,12 @@ import { resolveLocalizedText } from '@/lib/localized-text'
 
 import {
   activateTaskPlugin,
+  deleteTaskPluginVersion,
   getTaskPlugin,
   getTaskPluginVersions,
 } from '../api'
-import type { TaskPluginListItem } from '../types'
+import { invalidatePluginVersions } from '../lib/marketplace-install'
+import type { TaskPluginListItem, TaskPluginRecord } from '../types'
 import { JavaScriptViewer } from './javascript-viewer'
 import { PluginIcon } from './plugin-icon'
 import { PluginMetadataCard } from './plugin-metadata-card'
@@ -102,14 +106,30 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
     queryFn: () => getTaskPlugin(key, compareVersion),
     enabled: Boolean(key && compareVersion),
   })
-  const activateMutation = useMutation({
-    mutationFn: (version: string) => activateTaskPlugin(key, version),
-    onSuccess: () => {
+  type VersionAction = {
+    record: TaskPluginRecord
+    action: 'activate' | 'delete'
+  }
+  const [confirmation, setConfirmation] = useState<VersionAction | null>(null)
+  const versionMutation = useMutation({
+    mutationFn: ({ record, action }: VersionAction) =>
+      action === 'activate'
+        ? activateTaskPlugin(key, record.version, record.source_hash)
+        : deleteTaskPluginVersion(key, record.version, false, {
+            inactiveOnly: true,
+            sourceSha256: record.source_hash,
+          }),
+    onSuccess: (_data, { action }) => {
       setCompareVersion('')
-      toast.success(t('Plugin version activated'))
-      queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
-      queryClient.invalidateQueries({ queryKey: ['task-plugin', key] })
-      queryClient.invalidateQueries({ queryKey: ['task-plugin-versions', key] })
+      toast.success(
+        action === 'activate'
+          ? t('Plugin version activated')
+          : t('Plugin version deleted')
+      )
+    },
+    onSettled: () => {
+      setConfirmation(null)
+      invalidatePluginVersions(queryClient, [key])
     },
     onError: (error) => handleServerError(error),
   })
@@ -257,23 +277,76 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
               <TableBody>
                 {versions.map((version) => (
                   <TableRow key={version.id}>
-                    <TableCell>{version.version}</TableCell>
+                    <TableCell>
+                      <div>{version.version}</div>
+                      <div className='text-muted-foreground text-xs'>
+                        {formatTimestamp(version.created_at)}
+                      </div>
+                      {version.source_hash && (
+                        <CopyButton
+                          size='sm'
+                          value={version.source_hash}
+                          tooltip='SHA-256'
+                          className='h-6 px-0 font-mono text-xs'
+                        >
+                          {version.source_hash.slice(0, 12)}
+                        </CopyButton>
+                      )}
+                    </TableCell>
                     <TableCell className='max-w-64 break-words whitespace-normal'>
                       {version.remark || '—'}
                     </TableCell>
                     <TableCell>
-                      {version.active ? <Badge>{t('Active')}</Badge> : '—'}
+                      {version.active ? (
+                        <Badge>
+                          {version.enabled ? t('Active') : t('Disabled')}
+                        </Badge>
+                      ) : (
+                        '—'
+                      )}
                     </TableCell>
                     <TableCell className='text-right'>
-                      <Button
-                        size='sm'
-                        variant='outline'
-                        disabled={version.active || activateMutation.isPending}
-                        onClick={() => activateMutation.mutate(version.version)}
-                      >
-                        <RotateCcw />
-                        {t('Activate / Roll back')}
-                      </Button>
+                      {!version.active && (
+                        <div className='flex flex-wrap justify-end gap-1'>
+                          <Button
+                            size='sm'
+                            variant='ghost'
+                            onClick={() => {
+                              setCompareVersion(version.version)
+                              setActiveTab('diff')
+                            }}
+                          >
+                            {t('Source diff')}
+                          </Button>
+                          <Button
+                            size='sm'
+                            variant='outline'
+                            disabled={versionMutation.isPending}
+                            onClick={() =>
+                              setConfirmation({
+                                action: 'activate',
+                                record: version,
+                              })
+                            }
+                          >
+                            <RotateCcw />
+                            {t('Activate / Roll back')}
+                          </Button>
+                          <Button
+                            size='sm'
+                            variant='destructive'
+                            disabled={versionMutation.isPending}
+                            onClick={() =>
+                              setConfirmation({
+                                action: 'delete',
+                                record: version,
+                              })
+                            }
+                          >
+                            {t('Delete')}
+                          </Button>
+                        </div>
+                      )}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -330,6 +403,38 @@ function PluginDetailContent(props: { plugin: TaskPluginListItem }) {
           {sandboxVisited && <PluginSandbox pluginKey={key} />}
         </TabsContent>
       </Tabs>
+      {confirmation && (
+        <ConfirmDialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !versionMutation.isPending) setConfirmation(null)
+          }}
+          title={
+            confirmation.action === 'delete'
+              ? t('Delete plugin version?')
+              : t('Activate / Roll back')
+          }
+          desc={
+            confirmation.action === 'delete'
+              ? t('Permanently delete {{key}} v{{version}} from history?', {
+                  key,
+                  version: confirmation.record.version,
+                })
+              : t('Switch to {{key}} v{{version}} and enable it?', {
+                  key,
+                  version: confirmation.record.version,
+                })
+          }
+          destructive={confirmation.action === 'delete'}
+          isLoading={versionMutation.isPending}
+          confirmText={
+            confirmation.action === 'delete'
+              ? t('Delete')
+              : t('Activate / Roll back')
+          }
+          handleConfirm={() => versionMutation.mutate(confirmation)}
+        />
+      )}
     </SheetContent>
   )
 }

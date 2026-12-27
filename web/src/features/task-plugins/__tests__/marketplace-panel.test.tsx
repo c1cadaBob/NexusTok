@@ -117,8 +117,17 @@ describe('MarketplacePanel source switch', () => {
       'aria-pressed',
       'true'
     )
-    expect(fetchMock).toHaveBeenCalledWith(DEFAULT_MARKETPLACE_INDEX_URL)
-    expect(fetchMock).not.toHaveBeenCalledWith(GITHUB_MARKETPLACE_INDEX_URL)
+    expect(fetchMock).toHaveBeenCalledWith(
+      DEFAULT_MARKETPLACE_INDEX_URL,
+      expect.objectContaining({
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+      })
+    )
+    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain(
+      GITHUB_MARKETPLACE_INDEX_URL
+    )
   })
 
   test('loads GitHub only after the administrator switches to it', async () => {
@@ -127,7 +136,9 @@ describe('MarketplacePanel source switch', () => {
     renderPanel()
     await screen.findByRole('heading', { name: officialIndex.name })
 
-    expect(fetchMock).not.toHaveBeenCalledWith(GITHUB_MARKETPLACE_INDEX_URL)
+    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain(
+      GITHUB_MARKETPLACE_INDEX_URL
+    )
 
     await user.click(screen.getByRole('button', { name: 'GitHub' }))
 
@@ -141,7 +152,10 @@ describe('MarketplacePanel source switch', () => {
       'aria-pressed',
       'true'
     )
-    expect(fetchMock).toHaveBeenCalledWith(GITHUB_MARKETPLACE_INDEX_URL)
+    expect(fetchMock).toHaveBeenCalledWith(
+      GITHUB_MARKETPLACE_INDEX_URL,
+      expect.anything()
+    )
   })
 
   test('does not request GitHub automatically when the official source fails', async () => {
@@ -158,7 +172,16 @@ describe('MarketplacePanel source switch', () => {
     expect(
       await screen.findByText('Could not load this source')
     ).toBeInTheDocument()
-    expect(fetchMock).toHaveBeenCalledWith(DEFAULT_MARKETPLACE_INDEX_URL)
-    expect(fetchMock).not.toHaveBeenCalledWith(GITHUB_MARKETPLACE_INDEX_URL)
+    expect(fetchMock).toHaveBeenCalledWith(
+      DEFAULT_MARKETPLACE_INDEX_URL,
+      expect.objectContaining({
+        credentials: 'omit',
+        redirect: 'error',
+        cache: 'no-store',
+      })
+    )
+    expect(fetchMock.mock.calls.map(([url]) => url)).not.toContain(
+      GITHUB_MARKETPLACE_INDEX_URL
+    )
   })
 })

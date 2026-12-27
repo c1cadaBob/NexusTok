@@ -19,8 +19,7 @@ Every task plugin exports `meta`, `buildSubmitRequest`, `parseSubmitResponse`, a
 `parseTaskResult`. A `per_task` plugin also exports `buildQueryRequest`; a
 `batch` plugin exports `buildBatchQueryRequest` and `parseBatchResult`.
 `meta.author.name` is required and `meta.author.url`, when present, must be an
-absolute HTTP(S) URL. This is self-declared attribution; a future marketplace's
-verified publisher identity is a separate host-owned record.
+absolute HTTP(S) URL. 脚本声明的作者和市场索引中的作者均为展示信息，本站不验证发布者身份。
 Plugins may declare authenticated vendor-native `meta.routes` and claim
 host-owned names through `meta.protocols`. Submit and dynamic routes name a
 `native` decoder and presenter; query routes name only a presenter. Protocol
@@ -195,3 +194,9 @@ pricing and clamps billing conversions.
 **变更前** 动态查询缺少任意任务即返回 404。插件无法区分部分上游拒绝原因。执行槽默认 8，排队数和空闲池没有独立上限，宿主无限制读取提交和轮询响应。
 
 **变更后** 动态路由可选 missing=collect，按原顺序保留可见任务及重复项，ctx.missedTaskIds 按首次出现去重，未找到、其他用户和其他平台统一处理，全部未命中时传空任务数组。默认仍为 404。提交路由可选 upstreamError=structured，要求 native.error，当前尝试的 error.upstream 仅含 status、合法 retryAfter 及 400/422 的受限 code。每个引擎的 PLUGIN_CONCURRENCY 默认 8、最高 128，PLUGIN_MAX_PARKED 控制等待数量，默认取 64 与并发数四倍的较大值，最高 4096。PLUGIN_IDLE_POOL_SIZE 默认 2，负数禁用，上限为并发数。空闲实例使用弱引用，超时与取消中断的实例不复用。提交成功和轮询响应受 MAX_FILE_DOWNLOAD_MB 限制，默认 64 MiB，提交错误响应最多读取 64 KiB。仅允许十进制秒数或 HTTP 日期作为重试提示。错误码允许 32 位有符号整数，或 invalid_request_error、invalid_parameter、invalid_value、content_policy_violation。未开启结构化选项时沿用旧错误格式。认证失败仍由宿主处理。
+
+## 2026-12-27 插件市场与版本管理
+
+**变更前** 管理端支持单个插件的源码上传、市场安装与手动激活。索引缺少撤回提示和批量升级入口。
+
+**变更后** 三类插件共用[市场索引和版本接口](./v1.md#2026-12-27-插件市场与版本管理)。超级管理员可在「插件管理」筛选同一来源的更新、检查源码与版本说明、确认升级、回退或删除非当前版本。市场安装逐个保存并切换，手动上传后续版本仍只保存。脚本 API、函数签名、Manifest Schema 与类型声明不变。参见[批量跳过条件和回退步骤](../architecture/tasks-and-plugins.md#2026-12-27-插件市场与版本管理)。

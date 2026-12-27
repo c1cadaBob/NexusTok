@@ -360,6 +360,7 @@ func TestSystemTaskDatabaseCompatibility(t *testing.T) {
 			t.Run("历史保留", testSystemTaskRetention)
 			t.Run("配置同步", testSystemSyncWrites)
 			t.Run("请求插件与提供商", testPluginPersistence)
+			t.Run("市场安装与历史版本切换", testMarketplaceVersionSwitch)
 		})
 	}
 }
@@ -907,4 +908,39 @@ func testPluginPersistence(t *testing.T) {
 	require.NotNil(t, provider)
 	assert.True(t, provider.SupportsPath("/v1/responses"))
 	assert.Equal(t, []string{"a"}, saved.GetSetting().RequestPlugins)
+}
+
+func testMarketplaceVersionSwitch(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&TaskPlugin{}))
+	const key = "marketplace_probe"
+	require.NoError(t, DB.Where(&TaskPlugin{Key: key}).Delete(&TaskPlugin{}).Error)
+	v1 := TaskPlugin{Key: key, Version: "1.0.0", SourceHash: "hash-1", Source: "v1"}
+	require.NoError(t, InstallMarketplacePlugin(&v1, nil))
+	require.True(t, v1.Active && v1.Enabled)
+	current := &TaskPluginSelection{Source: "override", Version: v1.Version, SourceHash: v1.SourceHash, Enabled: true}
+	v2 := TaskPlugin{Key: key, Version: "2.0.0", SourceHash: "hash-2", Source: "v2"}
+	require.ErrorIs(t, InstallMarketplacePlugin(&v2, nil), ErrTaskPluginChanged)
+	require.NoError(t, SetTaskPluginEnabled(key, false))
+	require.ErrorIs(t, InstallMarketplacePlugin(&v2, current), ErrTaskPluginChanged)
+	require.NoError(t, SetTaskPluginEnabled(key, true))
+	require.NoError(t, InstallMarketplacePlugin(&v2, current))
+	require.True(t, v2.Active && v2.Enabled)
+	_, err := DeleteCheckedTaskPluginVersion(key, v2.Version, v2.SourceHash, true)
+	require.ErrorIs(t, err, ErrTaskPluginChanged)
+	require.ErrorIs(t, ActivateTaskPluginVersion(key, v1.Version, "other"), ErrTaskPluginChanged)
+	require.NoError(t, ActivateTaskPluginVersion(key, v1.Version, v1.SourceHash))
+	conflict := TaskPlugin{Key: key, Version: v2.Version, SourceHash: "modified", Source: "different"}
+	require.Error(t, InstallMarketplacePlugin(&conflict, current))
+	active, err := GetTaskPluginVersion(key, "")
+	require.NoError(t, err)
+	assert.Equal(t, v1.Id, active.Id)
+	saved := TaskPlugin{Key: key, Version: v2.Version, SourceHash: v2.SourceHash, Source: v2.Source}
+	require.NoError(t, InstallMarketplacePlugin(&saved, current))
+	assert.Equal(t, v2.Id, saved.Id)
+	require.True(t, saved.Active)
+	var count int64
+	require.NoError(t, DB.Model(&TaskPlugin{}).Where(&TaskPlugin{Key: key, Active: true}).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+	_, err = DeleteCheckedTaskPluginVersion(key, v1.Version, v1.SourceHash, true)
+	require.NoError(t, err)
 }

@@ -130,6 +130,15 @@ export async function uploadTaskPlugin(
  * resolves it on the task plugins page instead of being silently overridden.
  */
 export async function installMarketplacePlugin(request: {
+  marketplaceIndexUrl: string
+  marketplaceKey: string
+  marketplaceVersion: string
+  marketplaceCurrent?: {
+    version: string
+    source: TaskPluginListItem['source']
+    enabled: boolean
+    source_hash: string
+  }
   source: string
   sourceSha256?: string
   remark: string
@@ -138,11 +147,8 @@ export async function installMarketplacePlugin(request: {
   const response = await api.post<ApiResponse<TaskPluginDetail>>(
     '/api/plugin/task',
     {
-      source: request.source,
-      sourceSha256: request.sourceSha256,
+      ...request,
       enabled: true,
-      remark: request.remark,
-      icon: request.icon || undefined,
     },
     mutationConfig
   )
@@ -165,10 +171,14 @@ export async function updateMarketplaceSources(sources: MarketplaceSource[]) {
   return requireSuccess(response.data) ?? []
 }
 
-export async function activateTaskPlugin(key: string, version: string) {
+export async function activateTaskPlugin(
+  key: string,
+  version: string,
+  sourceSha256?: string
+) {
   const response = await api.post<ApiResponse<null>>(
     `/api/plugin/task/${encodeURIComponent(key)}/activate`,
-    { version },
+    { version, sourceSha256 },
     mutationConfig
   )
   requireSuccess(response.data)
@@ -190,11 +200,12 @@ export async function setTaskPluginStatus(
 export async function deleteTaskPluginVersion(
   key: string,
   version: string,
-  force = false
+  force = false,
+  check?: { inactiveOnly?: boolean; sourceSha256?: string }
 ) {
   const response = await api.delete<ApiResponse<null>>(
     `/api/plugin/task/${encodeURIComponent(key)}/versions/${encodeURIComponent(version)}`,
-    { ...mutationConfig, params: force ? { force: true } : undefined }
+    { ...mutationConfig, params: force ? { ...check, force: true } : check }
   )
   requireSuccess(response.data)
 }

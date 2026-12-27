@@ -45,6 +45,7 @@ import {
   TaskPluginUsageError,
 } from '../api'
 import { isStaleFactoryOverride } from '../lib/marketplace'
+import { invalidatePluginVersions } from '../lib/marketplace-install'
 import type { TaskPluginListItem, TaskPluginUsage } from '../types'
 import { PluginCard } from './plugin-card'
 import { PluginIcon } from './plugin-icon'
@@ -88,8 +89,8 @@ export function PluginsTable(props: PluginsTableProps) {
       enabled: boolean
       options?: { cascade?: boolean; force?: boolean }
     }) => setTaskPluginStatus(key, enabled, options),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
+    onSuccess: (_data, { key }) => {
+      invalidatePluginVersions(queryClient, [key])
       setStatusConfirmation(null)
       setStatusTarget(null)
       setBlockedAction(null)
@@ -107,11 +108,13 @@ export function PluginsTable(props: PluginsTableProps) {
   })
   const deleteMutation = useMutation({
     mutationFn: (plugin: TaskPluginListItem) =>
-      deleteTaskPluginVersion(plugin.meta.key, plugin.meta.version),
-    onSuccess: () => {
+      deleteTaskPluginVersion(plugin.meta.key, plugin.meta.version, false, {
+        sourceSha256: plugin.source_hash,
+      }),
+    onSuccess: (_data, plugin) => {
       setDeleteTarget(null)
       toast.success(t('Plugin version deleted'))
-      queryClient.invalidateQueries({ queryKey: ['task-plugins'] })
+      invalidatePluginVersions(queryClient, [plugin.meta.key])
     },
     onError: (error) => {
       if (error instanceof TaskPluginUsageError) {
@@ -327,7 +330,6 @@ export function PluginsTable(props: PluginsTableProps) {
     withPaginationRowModel: true,
     withSortedRowModel: true,
   })
-  const hasFactoryFallback = Boolean(deleteTarget?.factory_meta)
   const usageDescription = blockedUsage ? (
     <div className='space-y-2'>
       <p>
@@ -417,15 +419,9 @@ export function PluginsTable(props: PluginsTableProps) {
         handleConfirm={() => {
           if (deleteTarget) deleteMutation.mutate(deleteTarget)
         }}
-        desc={
-          hasFactoryFallback
-            ? t(
-                'Deleting this custom version does not disable the platform. The same-name factory plugin will be restored automatically.'
-              )
-            : t(
-                'This plugin has no factory fallback. Deleting or disabling it makes this platform unavailable.'
-              )
-        }
+        desc={t(
+          'The last saved version will be selected. Without another version or an enabled built-in plugin, service will stop.'
+        )}
       />
       <ConfirmDialog
         open={Boolean(blockedAction)}
@@ -463,14 +459,15 @@ export function PluginsTable(props: PluginsTableProps) {
                 deleteTaskPluginVersion(
                   deleteTarget.meta.key,
                   deleteTarget.meta.version,
-                  true
+                  true,
+                  { sourceSha256: deleteTarget.source_hash }
                 )
                   .then(() => {
                     setBlockedAction(null)
                     setDeleteTarget(null)
-                    queryClient.invalidateQueries({
-                      queryKey: ['task-plugins'],
-                    })
+                    invalidatePluginVersions(queryClient, [
+                      deleteTarget.meta.key,
+                    ])
                   })
                   .catch((error: Error) => handleServerError(error))
               }

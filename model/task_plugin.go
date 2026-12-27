@@ -2,6 +2,7 @@ package model
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"sort"
@@ -60,15 +61,59 @@ func (plugin TaskPlugin) HasIcon() bool {
 	return plugin.Icon != ""
 }
 
+// TaskPluginSelection 是管理员确认市场变更时看到的当前版本。
+type TaskPluginSelection struct {
+	Source     string `json:"source"`
+	Version    string `json:"version"`
+	SourceHash string `json:"source_hash"`
+	Enabled    bool   `json:"enabled"`
+}
+
+var ErrTaskPluginChanged = errors.New("插件状态已变化，请刷新后重新确认")
+
 func SaveTaskPlugin(plugin *TaskPlugin) error {
+	return saveTaskPlugin(plugin, false, nil)
+}
+
+// InstallMarketplacePlugin 在一个事务内复核覆盖层、保存版本并切换，首次安装也须防止并发写入两个活动版本。
+func InstallMarketplacePlugin(plugin *TaskPlugin, current *TaskPluginSelection) error {
+	plugin.Enabled = true
+	return saveTaskPlugin(plugin, true, current)
+}
+
+func saveTaskPlugin(plugin *TaskPlugin, activate bool, current *TaskPluginSelection) error {
 	err := DB.Transaction(func(tx *gorm.DB) error {
+		var active TaskPlugin
+		err := lockForUpdate(tx).Select("id", "version", "source_hash", "enabled").
+			Where(&TaskPlugin{Key: plugin.Key, Active: true}).First(&active).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if activate {
+			if current == nil || current.Source == "factory" {
+				if active.Id != 0 {
+					return ErrTaskPluginChanged
+				}
+			} else if active.Id == 0 || active.Version != current.Version || active.SourceHash != current.SourceHash || active.Enabled != current.Enabled {
+				return ErrTaskPluginChanged
+			}
+			if active.Id != 0 && active.Version != plugin.Version {
+				if err := tx.Model(&active).Update("active", false).Error; err != nil {
+					return err
+				}
+			}
+		}
 		var existing TaskPlugin
-		err := tx.Where(&TaskPlugin{Key: plugin.Key, Version: plugin.Version}).First(&existing).Error
+		err = lockForUpdate(tx).Where(&TaskPlugin{Key: plugin.Key, Version: plugin.Version}).First(&existing).Error
 		if err == nil {
-			if existing.SourceHash != plugin.SourceHash {
+			if existing.Version != plugin.Version || existing.SourceHash != plugin.SourceHash {
 				return errors.New("plugin key and version already exist with different source")
 			}
 			updates := map[string]any{"enabled": plugin.Enabled, "remark": plugin.Remark}
+			if activate {
+				updates["active"] = true
+				existing.Active = true
+			}
 			if plugin.Icon != "" {
 				updates["icon"] = plugin.Icon
 				existing.Icon = plugin.Icon
@@ -85,13 +130,9 @@ func SaveTaskPlugin(plugin *TaskPlugin) error {
 			return err
 		}
 		plugin.CreatedAt = time.Now().Unix()
-		var count int64
-		if err = tx.Model(&TaskPlugin{}).Where(&TaskPlugin{Key: plugin.Key, Active: true}).Count(&count).Error; err != nil {
-			return err
-		}
-		plugin.Active = count == 0
+		plugin.Active = activate || active.Id == 0
 		return tx.Create(plugin).Error
-	})
+	}, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err == nil {
 		BumpSyncTopic(SyncTopicPlugins)
 	}
@@ -190,10 +231,17 @@ func GetTaskPluginSyncSnapshot() (TaskPluginSyncSnapshot, error) {
 }
 
 func ActivateTaskPlugin(key, version string) error {
+	return ActivateTaskPluginVersion(key, version, "")
+}
+
+func ActivateTaskPluginVersion(key, version, expectedHash string) error {
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var target TaskPlugin
-		if err := tx.Where(&TaskPlugin{Key: key, Version: version}).First(&target).Error; err != nil {
+		if err := lockForUpdate(tx).Where(&TaskPlugin{Key: key, Version: version}).First(&target).Error; err != nil {
 			return err
+		}
+		if target.Version != version || (expectedHash != "" && target.SourceHash != expectedHash) {
+			return ErrTaskPluginChanged
 		}
 		if err := tx.Model(&TaskPlugin{}).Where(&TaskPlugin{Key: key}).Update("active", false).Error; err != nil {
 			return err
@@ -224,11 +272,18 @@ type TaskPluginDeleteResult struct {
 }
 
 func DeleteTaskPluginVersion(key, version string) (TaskPluginDeleteResult, error) {
+	return DeleteCheckedTaskPluginVersion(key, version, "", false)
+}
+
+func DeleteCheckedTaskPluginVersion(key, version, expectedHash string, inactiveOnly bool) (TaskPluginDeleteResult, error) {
 	result := TaskPluginDeleteResult{}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var plugin TaskPlugin
 		if err := lockForUpdate(tx).Where(&TaskPlugin{Key: key, Version: version}).First(&plugin).Error; err != nil {
 			return err
+		}
+		if plugin.Version != version || (expectedHash != "" && plugin.SourceHash != expectedHash) || (inactiveOnly && plugin.Active) {
+			return ErrTaskPluginChanged
 		}
 		result.DeletedActive = plugin.Active
 		if err := tx.Delete(&plugin).Error; err != nil {
