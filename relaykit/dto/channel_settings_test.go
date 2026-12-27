@@ -373,7 +373,7 @@ func TestAdvancedCustomMatchPathForModelRegexRules(t *testing.T) {
 }
 
 func TestAdvancedCustomRouteModelRegexRulesAreCachedCompiled(t *testing.T) {
-	require.True(t, matchAdvancedCustomRouteModelRule("re:^cache-probe-", "cache-probe-model"))
+	require.True(t, MatchModelRule("re:^cache-probe-", "cache-probe-model"))
 
 	cached, ok := advancedCustomModelRegexCache.Load("^cache-probe-")
 	require.True(t, ok)
@@ -382,15 +382,15 @@ func TestAdvancedCustomRouteModelRegexRulesAreCachedCompiled(t *testing.T) {
 	require.True(t, isRegexp)
 
 	// Invalid patterns never match and are cached as nil so they are not recompiled.
-	require.False(t, matchAdvancedCustomRouteModelRule("re:(", "anything"))
+	require.False(t, MatchModelRule("re:(", "anything"))
 	cached, ok = advancedCustomModelRegexCache.Load("(")
 	require.True(t, ok)
 	re, _ := cached.(*regexp.Regexp)
 	require.Nil(t, re)
 
 	// Cached entries keep matching correctly on subsequent calls.
-	require.True(t, matchAdvancedCustomRouteModelRule("re:^cache-probe-", "cache-probe-other"))
-	require.False(t, matchAdvancedCustomRouteModelRule("re:^cache-probe-", "other-model"))
+	require.True(t, MatchModelRule("re:^cache-probe-", "cache-probe-other"))
+	require.False(t, MatchModelRule("re:^cache-probe-", "other-model"))
 }
 
 func TestAdvancedCustomMatchPathForModelExactRuleDoesNotMatchPrefix(t *testing.T) {

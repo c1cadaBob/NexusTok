@@ -85,6 +85,7 @@ import {
 } from '@/components/ui/form'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -139,6 +140,7 @@ import {
   getChannel,
   getGroups,
   getPrefillGroups,
+  getRequestPluginOptions,
   getTaskPluginOptions,
   getUpstreamSiteStatus,
   refreshCodexCredential,
@@ -932,6 +934,11 @@ export function ChannelMutateDrawer({
     queryFn: async () => requireServerSuccess(await getTaskPluginOptions()),
     enabled: currentType === CHANNEL_TYPE_TASK_PLUGIN && canBindTaskPlugin,
   })
+  const requestPluginOptions = useQuery({
+    queryKey: ['request-plugin-options'],
+    queryFn: getRequestPluginOptions,
+    enabled: open && canBindTaskPlugin && !sensitiveLocked,
+  })
   const boundTaskPlugin =
     currentType === CHANNEL_TYPE_TASK_PLUGIN
       ? taskPluginOptionsQuery.data?.find(
@@ -1504,6 +1511,14 @@ export function ChannelMutateDrawer({
     const response = await fetchModels({
       type,
       key: isEditing ? undefined : form.getValues('key'),
+      task_plugin_key:
+        type === CHANNEL_TYPE_TASK_PLUGIN
+          ? form.getValues('task_plugin_key')
+          : undefined,
+      plugin_routes:
+        type === CHANNEL_TYPE_TASK_PLUGIN
+          ? form.getValues('plugin_routes')
+          : undefined,
       channel_id: editingAdvancedCustom ? channelId || undefined : undefined,
       base_url: form.getValues('base_url') || '',
       advanced_custom: form.getValues('advanced_custom'),
@@ -2167,7 +2182,9 @@ export function ChannelMutateDrawer({
                               name='task_plugin_key'
                               render={({ field }) => (
                                 <FormItem className='lg:col-span-3'>
-                                  <FormLabel>{t('Task plugin *')}</FormLabel>
+                                  <FormLabel>
+                                    {`${t('Task or provider plugin')} *`}
+                                  </FormLabel>
                                   {canBindTaskPlugin ? (
                                     <FormControl>
                                       <Combobox
@@ -2178,6 +2195,17 @@ export function ChannelMutateDrawer({
                                           const previousPlugin = options.find(
                                             (item) => item.key === field.value
                                           )
+                                          if (value !== field.value) {
+                                            form.setValue(
+                                              'plugin_routes',
+                                              {},
+                                              { shouldDirty: true }
+                                            )
+                                            form.setValue('plugin_config', '', {
+                                              shouldDirty: true,
+                                              shouldValidate: true,
+                                            })
+                                          }
                                           field.onChange(value)
                                           const plugin = options.find(
                                             (item) => item.key === value
@@ -2224,7 +2252,7 @@ export function ChannelMutateDrawer({
                                           ),
                                         }))}
                                         className='w-full'
-                                        placeholder={t('Select task plugin')}
+                                        placeholder={t('Select plugin')}
                                         showSelectedIcon
                                       />
                                     </FormControl>
@@ -2242,6 +2270,137 @@ export function ChannelMutateDrawer({
                                       'Selecting a plugin fills its declared models and default base URL.'
                                     )}
                                   </FormDescription>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+                          )}
+                          {!!boundTaskPlugin?.relay?.length && (
+                            <FormField
+                              control={form.control}
+                              name='plugin_routes'
+                              render={({ field }) => (
+                                <FormItem className='min-w-0 lg:col-span-3'>
+                                  <div className='flex items-center justify-between'>
+                                    <FormLabel>
+                                      {t('Provider routes')}
+                                    </FormLabel>
+                                    <Button
+                                      type='button'
+                                      size='sm'
+                                      variant='ghost'
+                                      disabled={sensitiveLocked || isSubmitting}
+                                      onClick={() => field.onChange({})}
+                                    >
+                                      {t('Reset')}
+                                    </Button>
+                                  </div>
+                                  <div className='max-h-60 space-y-1 overflow-y-auto rounded-md border p-2'>
+                                    {boundTaskPlugin.relay?.map((route) => {
+                                      const key = route.models?.length
+                                        ? `${
+                                            route.incoming_path
+                                          }|${route.models.join(',')}`
+                                        : route.incoming_path
+                                      return (
+                                        <Label
+                                          key={key}
+                                          className='flex min-w-0 justify-between gap-2 px-1 py-2'
+                                        >
+                                          <span className='min-w-0 font-mono text-xs break-all'>
+                                            {route.incoming_path} →{' '}
+                                            {route.upstream_path}
+                                            {route.models?.length ? (
+                                              <span className='text-muted-foreground block'>
+                                                {route.models.join(', ')}
+                                              </span>
+                                            ) : null}
+                                          </span>
+                                          <Switch
+                                            disabled={
+                                              sensitiveLocked || isSubmitting
+                                            }
+                                            checked={
+                                              field.value?.[key] ??
+                                              route.default_enabled ??
+                                              true
+                                            }
+                                            onCheckedChange={(checked) =>
+                                              field.onChange({
+                                                ...field.value,
+                                                [key]: checked,
+                                              })
+                                            }
+                                          />
+                                        </Label>
+                                      )
+                                    })}
+                                  </div>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+                          )}
+                          {boundTaskPlugin?.channelConfig && (
+                            <FormField
+                              control={form.control}
+                              name='plugin_config'
+                              render={({ field }) => (
+                                <FormItem className='min-w-0 lg:col-span-3'>
+                                  <FormLabel>
+                                    {t('Plugin configuration')}
+                                  </FormLabel>
+                                  <pre className='text-muted-foreground max-h-32 overflow-auto text-xs whitespace-pre-wrap'>
+                                    {JSON.stringify(
+                                      boundTaskPlugin.channelConfig,
+                                      null,
+                                      2
+                                    )}
+                                  </pre>
+                                  <FormControl>
+                                    <JsonCodeEditor
+                                      ariaLabel={t('Plugin configuration')}
+                                      value={field.value || ''}
+                                      onChange={field.onChange}
+                                      onBlur={field.onBlur}
+                                      textareaRef={field.ref}
+                                      disabled={sensitiveLocked || isSubmitting}
+                                      placeholder='{}'
+                                    />
+                                  </FormControl>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+                          )}
+                          {canBindTaskPlugin && !sensitiveLocked && (
+                            <FormField
+                              control={form.control}
+                              name='request_plugins'
+                              render={({ field }) => (
+                                <FormItem className='min-w-0 lg:col-span-3'>
+                                  <FormLabel>{t('Request plugins')}</FormLabel>
+                                  <FormControl>
+                                    <MultiSelect
+                                      disabled={
+                                        isSubmitting ||
+                                        requestPluginOptions.isLoading
+                                      }
+                                      options={(
+                                        requestPluginOptions.data ?? []
+                                      ).map((i) => ({
+                                        value: i.id,
+                                        label: `${i.name} (${i.id})${
+                                          i.enabled ? '' : ` · ${t('Disabled')}`
+                                        }`,
+                                      }))}
+                                      selected={field.value ?? []}
+                                      onChange={field.onChange}
+                                      placeholder={t(
+                                        'Select instances in execution order'
+                                      )}
+                                    />
+                                  </FormControl>
                                   <FormMessage />
                                 </FormItem>
                               )}

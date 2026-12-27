@@ -86,7 +86,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" {
+		if k == jsplugin.InstancesOption || k == "theme.frontend" || k == "billing_setting.billing_mode" || k == "billing_setting.billing_expr" {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -145,6 +145,10 @@ func UpdateOption(c *gin.Context) {
 			"success": false,
 			"message": "无效的参数",
 		})
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(option.Key), jsplugin.InstancesOption) {
+		common.ApiErrorMsg(c, "请使用请求插件管理入口")
 		return
 	}
 	// 易支付签名和商户信息必须作为同一组配置生效，禁止借此批量写入其他设置。

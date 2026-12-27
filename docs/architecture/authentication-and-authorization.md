@@ -581,3 +581,11 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 自定义 OAuth 写入在主库用内部选项行 `oauth_providers_sync_lock` 串行化。外部选项接口不能修改该行，配置列表排除它。提供商和 `sync_oauth_providers` 同事务提交，删除涉及的绑定也在事务内，已删除的提供商不能被迟到的编辑重新插入。各节点串行读取主库再替换注册表，读库失败保留上次快照。与内置名称冲突时保留内置对象，继续处理其他合法变更，冲突未解除前不确认该版本。`telegram` 冲突时继续拒绝登录。
 
 核对 OWASP [认证](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话管理](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[OAuth 2.0](https://cheatsheetseries.owasp.org/cheatsheets/OAuth2_Cheat_Sheet.html) 与 [ASVS 5.0.0](https://owasp.org/www-project-application-security-verification-standard/) V8.2.1、V8.3.1、V8.3.2、V16.2.5、V16.5.1。已验证匿名访问被拒绝、同步载荷最小化、故障重试、事务回滚和名称冲突保护。权限变动存在异步传播窗口，无法保证各节点瞬时撤权。未改会话签发或撤销流程，未做真实第三方登录及全站合规评估。
+
+## 2026-12-27 提供商插件和请求处理插件
+
+**变更前** `task_plugin.bind` 控制原任务渠道绑定，没有独立请求实例接口。
+
+**变更后** `router/api-router.go` 对 `GET /api/plugin/request/instances` 和 `GET /api/task_plugin_options` 依次执行 `AdminAuth`、`RequirePermission(TaskPluginBind)`。超级管理员可读完整实例。其他获授权管理员只见可绑定实例的 `id`、`name`、`enabled`。渠道插件列表排除纯请求处理器。实例整体写入 `PUT /api/plugin/request/instances` 使用 `RootAuth`。通用选项接口隐藏该键并拒绝写入。管理审计 `request_plugin.update` 只附加实例数。
+
+渠道增改与复制继续执行各自渠道权限，绑定提供商或请求实例另校验 `task_plugin.bind`。已绑定普通渠道提交设置变更时同样校验。路由受限视图不返回实例配置、绑定列表、提供商配置或开关。普通插件调用不传入网关认证头及所选密钥，按字段遮罩敏感数据。不得在插件配置中存放凭据。

@@ -349,3 +349,34 @@ test('仅编辑路由时校验可写字段，允许省略被隐藏的渠道配�
     }).success
   ).toBe(true)
 })
+
+test('提供商路由与实例顺序可回显，切换普通渠道不携带提供商配置', () => {
+  const values = channelFormSchema.parse({
+    ...newAPIForm('https://upstream.example'),
+    type: 61,
+    task_plugin_key: 'openai-provider',
+    plugin_routes: { '/v1/chat/completions|chat': false, '/v1/models': true },
+    request_plugins: ['second', 'first'],
+    plugin_config: '{"mode":"fast"}',
+  })
+  const created = transformFormDataToCreatePayload(values)
+  const defaults = transformChannelToFormDefaults({
+    ...created.channel,
+    group: 'default',
+    channel_info: { multi_key_mode: 'random' },
+  } as unknown as Channel)
+  expect(defaults.plugin_routes).toEqual(values.plugin_routes)
+  expect(defaults.request_plugins).toEqual(['second', 'first'])
+  expect(JSON.parse(defaults.plugin_config ?? '{}')).toEqual({ mode: 'fast' })
+  const updated = transformFormDataToUpdatePayload(
+    { ...values, type: CHANNEL_TYPE_NEW_API },
+    42
+  )
+  const setting = JSON.parse(updated.setting ?? '{}')
+  expect(setting.plugin_config).toBeUndefined()
+  expect(setting.plugin_routes).toBeUndefined()
+  expect(setting.request_plugins).toEqual(['second', 'first'])
+  expect(
+    channelFormSchema.safeParse({ ...values, plugin_config: '[]' }).success
+  ).toBe(false)
+})

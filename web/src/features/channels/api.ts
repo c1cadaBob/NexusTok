@@ -16,6 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@c1cadabob.dev
 */
+import type {
+  ProviderRoute,
+  RequestPluginInstance,
+} from '@/features/task-plugins/types'
 import { getGroups as getUserGroups } from '@/features/users/api'
 import { api, type ApiRequestConfig } from '@/lib/api'
 import { requireServerSuccess } from '@/lib/server-error-message'
@@ -54,6 +58,19 @@ import type {
   UpstreamSiteStatusResponse,
 } from './types'
 
+export async function getRequestPluginOptions() {
+  const response = await api.get<{
+    success: boolean
+    data: Pick<
+      RequestPluginInstance,
+      'id' | 'name' | 'enabled' | 'plugin_scope'
+    >[]
+  }>('/api/plugin/request/instances')
+  return requireServerSuccess(response.data)
+    .data.filter((item) => !item.plugin_scope)
+    .map(({ id, name, enabled }) => ({ id, name, enabled }))
+}
+
 const channelActionConfig = (
   config: ApiRequestConfig = {}
 ): ApiRequestConfig => ({
@@ -63,6 +80,9 @@ const channelActionConfig = (
 })
 
 export type TaskPluginOption = {
+  relay?: ProviderRoute[]
+  channelConfig?: Record<string, unknown>
+  fetchMode?: string
   sortPriority?: number
   website?: string
   key: string
@@ -737,6 +757,8 @@ export async function getTagModels(
  * Fetch models from the current unsaved channel form configuration.
  */
 export async function fetchModels(data: {
+  task_plugin_key?: string
+  plugin_routes?: Record<string, boolean>
   base_url: string
   type: number
   key?: string

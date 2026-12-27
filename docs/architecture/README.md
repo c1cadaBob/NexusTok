@@ -56,7 +56,7 @@
 - `model/`：GORM 模型、数据库访问、缓存索引、迁移和锁。
 - `relay/`：Relay 运行时、Adaptor、协议转换、上游请求和 Usage。
 - `relaykit/`：独立的协议 DTO、转换器和公共 Relay 类型。
-- `pkg/jsplugin/`、`plugins/tasks/`：插件运行时、注册表、路由声明和内置任务插件。
+- `pkg/jsplugin/`、`plugins/tasks/`：插件运行时、注册表、路由声明和三类内置插件。请求处理见 `relay/requestplugin/`，补丁校验见 `pkg/requestpatch/`。
 - `constant/`、`common/`、`setting/`、`types/`：类型、配置、倍率、公共安全和账务约束。
 - `web/`、`electron/`：管理面板和桌面封装；它们调用 Go 网关，不拥有后端鉴权、计费或数据库权威。
 - `controller/system_update.go`、`service/system_update*.go`：Root 维护接口、GitHub Release
@@ -302,3 +302,9 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 **变更前** 各节点独立刷新，系统任务历史没有统一保留期限。
 
 **变更后** [后台任务](./data-cache-and-background-jobs.md#2026-12-27-跨节点配置刷新和历史系统任务清理)说明版本确认、重试和保留边界。[授权](./authentication-and-authorization.md#2026-12-27-跨节点权限和登录配置刷新)说明权限生效窗口和自定义提供商更新。[第十阶段验证记录](../new-api-updates-2026-11-08.md#第十阶段验证记录)列出三库和双进程验收结果。
+
+## 2026-12-27 提供商插件和请求处理插件
+
+**变更前** 插件文档以任务提交、轮询和产物为主。
+
+**变更后** 普通转发增加提供商与请求处理入口。先查[插件管理及作用范围](./tasks-and-plugins.md#2026-12-27-提供商插件和请求处理插件)，再按需查看[接口与脚本示例](../plugin-api/v1.md#2026-12-27-提供商插件和请求处理插件)、[转发顺序](./relay-routing-and-conversion.md#2026-12-27-提供商插件和请求处理插件)及[第十一阶段验证](../new-api-updates-2026-11-08.md#第十一阶段验证记录)。

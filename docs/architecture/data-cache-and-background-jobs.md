@@ -851,3 +851,11 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 `controller.RegisterScheduledSystemTasks` 注册 `system_task_cleanup`。主节点首次调度若没有历史即入队，此后在上一条终态更新时间满 24 小时后入队。使用既有单类型活跃键和租约。超级管理员通过 `PUT /api/option/` 提交 `key=system_task_setting.retention_days` 和十进制整数 `value`，可取 1 至 2147483647，缺省 30 天。每次清理开始直接从主库取值，读取失败或值无效时停止，不回退到较短保留期。
 
 `model.CleanupSystemTaskHistory` 只处理 `system_tasks`。要求状态为 `succeeded` 或 `failed`、`active_key IS NULL` 且 `updated_at` 严格早于当前时间减保留天数。每类保留最大 ID，供调度器计算间隔及节点获取版本。按 ID 每批至多 500 条，删除时复查状态、活跃键和时间，租约失效可取消，结果记录 `deleted_count`。用户异步任务、日志、账单及更新备份不在删除范围内。
+
+## 2026-12-27 提供商插件和请求处理插件
+
+**变更前** 插件同步只包含原插件源码及版本，未保存请求实例和提供商开关。
+
+**变更后** 沿用主库插件版本、渠道设置和选项表。`request_plugin_setting.instances` 使用选项同步，默认空数组，校验通过后以原子指针整体替换。加载可早于插件注册，管理端保存时还会校验运行版本、配置及授权范围。版本同步仍走插件主题，渠道 `setting` 保存 `task_plugin_key`、`plugin_routes`、`plugin_config` 和 `request_plugins`。不同主题分别传播，升级期间应确认所有节点加载完成。无新表、后台任务或日志库变更。
+
+`model/pricing.go` 在更新价格缓存时按启用的提供商路由汇总模型端点。候选过滤和缓存读取只读解析渠道设置，异常配置不回写。普通请求在入口固定实例与对应插件版本，渠道准备阶段取该次提供商版本。

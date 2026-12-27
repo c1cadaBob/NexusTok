@@ -9,6 +9,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/logger"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
+	"github.com/c1cadaBob/NexusTok/relay/requestplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
@@ -33,6 +34,9 @@ func EmbeddingHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	if apiErr := requestplugin.CheckMapped(c, info); apiErr != nil {
+		return apiErr
+	}
 
 	adaptor := GetAdaptor(info.ApiType)
 	if adaptor == nil {
@@ -50,11 +54,9 @@ func EmbeddingHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 
-	if len(info.ParamOverride) > 0 {
-		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-		if err != nil {
-			return newAPIErrorFromParamOverride(err)
-		}
+	jsonData, apiErr := prepareJSONRequest(c, info, jsonData)
+	if apiErr != nil {
+		return apiErr
 	}
 
 	logger.LogDebug(c, "converted embedding request body: %s", jsonData)

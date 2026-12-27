@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -687,7 +688,18 @@ func GetChannelKey(c *gin.Context) {
 	})
 }
 
-// validateChannel 通用的渠道校验函数
+// 仅实际绑定插件的渠道需要绑定权限，不阻止管理员修改含历史无效配置的普通渠道名称。
+func requiresPluginBind(channel *model.Channel) bool {
+	if channel.Type == constant.ChannelTypeTaskPlugin {
+		return true
+	}
+	if channel.Setting == nil || *channel.Setting == "" {
+		return false
+	}
+	var setting dto.ChannelSettings
+	return common.UnmarshalJsonStr(*channel.Setting, &setting) == nil && len(setting.RequestPlugins) > 0
+}
+
 func validateChannel(channel *model.Channel, isAdd bool) error {
 	if channel == nil {
 		return fmt.Errorf("channel cannot be empty")
@@ -696,6 +708,12 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 	// 校验 channel settings
 	if err := channel.ValidateSettings(); err != nil {
 		return fmt.Errorf("渠道额外设置[channel setting] 格式错误：%s", common.PublicError(err).Error())
+	}
+	bindings := channel.GetSetting().RequestPlugins
+	for n, id := range bindings {
+		if slices.Contains(bindings[:n], id) || !slices.ContainsFunc(jsplugin.Instances(), func(i jsplugin.Instance) bool { return i.ID == id && i.PluginScope == nil }) {
+			return errors.New("请求插件实例不存在、重复或不允许绑定")
+		}
 	}
 	if channel.Type == constant.ChannelTypeTaskPlugin {
 		pluginKey := strings.TrimSpace(channel.GetSetting().TaskPluginKey)
@@ -708,6 +726,17 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		plugin, ok := jsplugin.DefaultRegistry.Get(pluginKey)
 		if !ok {
 			return fmt.Errorf("task plugin %q is not registered", pluginKey)
+		}
+		if plugin.Meta.FetchMode == "" && len(plugin.Meta.Relay) == 0 {
+			return errors.New("纯请求处理插件不能作为渠道")
+		}
+		if _, err := plugin.ChannelConfigFor(channel.GetSetting().PluginConfig); err != nil {
+			return errors.New("插件渠道配置与声明不符")
+		}
+		for key := range channel.GetSetting().PluginRoutes {
+			if !slices.ContainsFunc(plugin.Meta.Relay, func(r jsplugin.ProviderRoute) bool { return r.Key() == key }) {
+				return fmt.Errorf("提供商插件路由不存在 %q", key)
+			}
 		}
 		if channel.BaseURL == nil || strings.TrimSpace(*channel.BaseURL) == "" {
 			// The plugin default is persisted onto the channel instead of being
@@ -956,7 +985,7 @@ func AddChannel(c *gin.Context) {
 		addChannelRequest.Mode = "single"
 	}
 
-	if addChannelRequest.Channel != nil && addChannelRequest.Channel.Type == constant.ChannelTypeTaskPlugin &&
+	if addChannelRequest.Channel != nil && requiresPluginBind(addChannelRequest.Channel) &&
 		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -1372,7 +1401,7 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	// 先校验客户端提交的原始字段，再校验渠道、申请站点凭据或触发任何写操作。
-	if (originChannel.Type == constant.ChannelTypeTaskPlugin || channel.Type == constant.ChannelTypeTaskPlugin) &&
+	if (originChannel.Type == constant.ChannelTypeTaskPlugin || requiresPluginBind(&channel.Channel) || (channel.Setting != nil && requiresPluginBind(originChannel))) &&
 		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -1758,13 +1787,15 @@ func equalStringPtr(a, b *string) bool {
 }
 
 type fetchModelsRequest struct {
-	ChannelID      int     `json:"channel_id"`
-	BaseURL        *string `json:"base_url"`
-	Type           int     `json:"type"`
-	Key            string  `json:"key"`
-	AdvancedCustom *string `json:"advanced_custom"`
-	HeaderOverride *string `json:"header_override"`
-	Proxy          *string `json:"proxy"`
+	TaskPluginKey  string          `json:"task_plugin_key"`
+	PluginRoutes   map[string]bool `json:"plugin_routes"`
+	ChannelID      int             `json:"channel_id"`
+	BaseURL        *string         `json:"base_url"`
+	Type           int             `json:"type"`
+	Key            string          `json:"key"`
+	AdvancedCustom *string         `json:"advanced_custom"`
+	HeaderOverride *string         `json:"header_override"`
+	Proxy          *string         `json:"proxy"`
 }
 
 func buildAdvancedCustomModelPreviewChannel(req fetchModelsRequest) (*model.Channel, error) {
@@ -1847,7 +1878,20 @@ func FetchModels(c *gin.Context) {
 	}
 
 	var channel *model.Channel
-	if req.Type == constant.ChannelTypeAdvancedCustom || req.ChannelID > 0 {
+	if req.Type == constant.ChannelTypeTaskPlugin {
+		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
+			common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
+			return
+		}
+		// 预览只能使用本次提交的凭据。已有渠道须走已保存的模型获取入口。
+		if req.ChannelID != 0 || strings.TrimSpace(req.Key) == "" || req.BaseURL == nil || strings.TrimSpace(*req.BaseURL) == "" {
+			common.ApiErrorMsg(c, "请提供新建渠道的密钥和上游地址")
+			return
+		}
+		key, _, _ := strings.Cut(strings.TrimSpace(req.Key), "\n")
+		channel = &model.Channel{Type: req.Type, Key: strings.TrimSpace(key), BaseURL: req.BaseURL}
+		channel.SetSetting(dto.ChannelSettings{TaskPluginKey: strings.TrimSpace(req.TaskPluginKey), PluginRoutes: req.PluginRoutes})
+	} else if req.Type == constant.ChannelTypeAdvancedCustom || req.ChannelID > 0 {
 		var err error
 		channel, err = buildAdvancedCustomModelPreviewChannel(req)
 		if err != nil {
@@ -1988,7 +2032,7 @@ func CopyChannel(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "获取渠道信息失败，请稍后重试"})
 		return
 	}
-	if origin.Type == constant.ChannelTypeTaskPlugin &&
+	if requiresPluginBind(origin) &&
 		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.TaskPluginBind) {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "task plugin channels require the task_plugin.bind permission"})
 		return

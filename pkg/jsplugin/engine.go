@@ -190,7 +190,7 @@ func Compile(source string, options Options) (*Engine, error) {
 		waiting:   make(chan struct{}, min(maxParked, 4096)),
 		pool:      make(chan weak.Pointer[runtimeInstance], min(max(idle, 0), concurrency)),
 	}
-	instance, err := engine.newRuntime(context.Background())
+	instance, err := engine.initRuntime(context.Background(), false)
 	if err != nil {
 		return nil, err
 	}
@@ -285,19 +285,19 @@ func (e *Engine) HasCallablePath(ctx context.Context, exportName string, members
 
 // Call invokes one named module export and returns its JSON-compatible value.
 func (e *Engine) Call(ctx context.Context, exportName string, args ...any) (result any, err error) {
-	return e.call(ctx, 0, exportName, nil, args...)
+	return e.call(ctx, false, 0, exportName, nil, args...)
 }
 
 // CallMember invokes a function stored on an exported object, such as a
 // renderer in the renderers export.
 func (e *Engine) CallMember(ctx context.Context, exportName, memberName string, args ...any) (result any, err error) {
-	return e.call(ctx, 0, exportName, []string{memberName}, args...)
+	return e.call(ctx, false, 0, exportName, []string{memberName}, args...)
 }
 
 // CallPath invokes a function nested below an exported object. It is used for
 // protocol hooks such as protocols.openai_responses.renderEvents.
 func (e *Engine) CallPath(ctx context.Context, exportName string, members []string, args ...any) (result any, err error) {
-	return e.call(ctx, 0, exportName, members, args...)
+	return e.call(ctx, false, 0, exportName, members, args...)
 }
 
 // CallPathWithAdmissionTimeout gives long-lived observers a separate bound for
@@ -311,11 +311,16 @@ func (e *Engine) CallPathWithAdmissionTimeout(
 	members []string,
 	args ...any,
 ) (result any, err error) {
-	return e.call(ctx, admissionTimeout, exportName, members, args...)
+	return e.call(ctx, false, admissionTimeout, exportName, members, args...)
+}
+
+// 请求正文可能包含用户私有信息，调用结束后丢弃运行时，避免脚本全局变量跨请求复用。
+func (e *Engine) CallIsolated(ctx context.Context, hook string, args ...any) (any, error) {
+	return e.call(ctx, true, 0, hook, nil, args...)
 }
 
 func (e *Engine) call(
-	ctx context.Context,
+	ctx context.Context, isolated bool,
 	admissionTimeout time.Duration,
 	exportName string,
 	members []string,
@@ -326,11 +331,16 @@ func (e *Engine) call(
 	}
 	defer func() { <-e.semaphore }()
 
-	instance, err := e.getRuntime(ctx)
+	var instance *runtimeInstance
+	if isolated {
+		instance, err = e.initRuntime(ctx, true)
+	} else {
+		instance, err = e.getRuntime(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
-	reusable := true
+	reusable := !isolated
 	hookName := strings.Join(append([]string{exportName}, members...), ".")
 	defer e.guardRuntime(ctx, instance, &reusable, "plugin call timed out")()
 	defer func() {
@@ -476,16 +486,18 @@ func (e *Engine) getRuntime(ctx context.Context) (*runtimeInstance, error) {
 				return instance, nil
 			}
 		default:
-			return e.newRuntime(ctx)
+			return e.initRuntime(ctx, false)
 		}
 	}
 }
 
-func (e *Engine) newRuntime(ctx context.Context) (instance *runtimeInstance, err error) {
+func (e *Engine) initRuntime(ctx context.Context, quiet bool) (instance *runtimeInstance, err error) {
 	runtime := sobek.New()
 	logContext := &runtimeLogContext{context: ctx}
 	logOutput := e.log
-	if logOutput == nil {
+	if quiet {
+		logOutput = func(string) {}
+	} else if logOutput == nil {
 		logOutput = func(message string) {
 			logger.LogDebug(logContext.context, "task_plugin subsystem=runtime event=console message=%q", message)
 		}

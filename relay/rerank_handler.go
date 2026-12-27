@@ -9,6 +9,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/logger"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
+	"github.com/c1cadaBob/NexusTok/relay/requestplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
@@ -47,8 +48,14 @@ func RerankHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+		if apiErr := requestplugin.CheckPassThrough(c, info, storage); apiErr != nil {
+			return apiErr
+		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
+		if apiErr := requestplugin.CheckMapped(c, info); apiErr != nil {
+			return apiErr
+		}
 		convertedRequest, err := adaptor.ConvertRerankRequest(c, info.RelayMode, *request)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
@@ -59,12 +66,9 @@ func RerankHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 
-		// apply param override
-		if len(info.ParamOverride) > 0 {
-			jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-			if err != nil {
-				return newAPIErrorFromParamOverride(err)
-			}
+		jsonData, apiErr := prepareJSONRequest(c, info, jsonData)
+		if apiErr != nil {
+			return apiErr
 		}
 
 		logger.LogDebug(c, "Rerank request body: %s", jsonData)

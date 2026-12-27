@@ -401,6 +401,15 @@ func (g *RoutingGeneration) Get(key string) (*LoadedPlugin, bool) {
 	return plugin, ok
 }
 
+// GetTask 仅解析具有任务入口的插件，避免通用任务接口误用普通提供商或请求处理器。
+func (g *RoutingGeneration) GetTask(key string) (*LoadedPlugin, bool) {
+	plugin, ok := g.Get(key)
+	if !ok || plugin.Meta.FetchMode == "" {
+		return nil, false
+	}
+	return plugin, true
+}
+
 func (g *RoutingGeneration) GetByChannelType(channelType int) (*LoadedPlugin, bool) {
 	if g == nil || channelType == 0 || channelType == constant.ChannelTypeTaskPlugin {
 		return nil, false
@@ -880,6 +889,10 @@ func buildRoutingGenerationFromPlugins(effective map[string]*LoadedPlugin, numbe
 		plugin := effective[key]
 		generation.byKey[key] = plugin
 		generation.plugins = append(generation.plugins, plugin)
+		// 仅任务插件可占用任务模型别名和原生协议索引。
+		if plugin.Meta.FetchMode == "" && (len(plugin.Meta.Relay) > 0 || len(plugin.Meta.RequestHooks) > 0) {
+			continue
+		}
 		for _, model := range plugin.Meta.Models {
 			if _, exists := generation.byModel[model]; !exists {
 				generation.byModel[model] = plugin

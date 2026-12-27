@@ -33,16 +33,40 @@ type PluginMetadataCardProps = { meta: TaskPluginMeta }
 export function PluginMetadataCard(props: PluginMetadataCardProps) {
   const { t } = useTranslation()
   const models = props.meta.models ?? []
+  let channelTypes = t('Request plugins')
+  if (props.meta.fetchMode) channelTypes = t('Task Plugin')
+  if (props.meta.relay?.length) channelTypes = t('Provider plugin')
+  if (props.meta.channelTypes?.length) {
+    channelTypes = props.meta.channelTypes
+      .map((type) => `${t(getChannelTypeLabel(type))} (#${type})`)
+      .join(', ')
+  }
   const fields = [
     { label: t('Sort priority'), value: String(props.meta.sortPriority ?? 0) },
-    { label: t('Fetch mode'), value: props.meta.fetchMode },
+    ...(props.meta.fetchMode
+      ? [{ label: t('Fetch mode'), value: props.meta.fetchMode }]
+      : []),
+    ...(props.meta.requestHooks?.length
+      ? [
+          {
+            label: t('Request stages'),
+            value: props.meta.requestHooks.join(' → '),
+          },
+        ]
+      : []),
+    ...(props.meta.relay?.length
+      ? [
+          {
+            label: t('Provider routes'),
+            value: props.meta.relay
+              .map((r) => `${r.incoming_path} → ${r.upstream_path}`)
+              .join(', '),
+          },
+        ]
+      : []),
     {
       label: t('Channel types'),
-      value: props.meta.channelTypes?.length
-        ? props.meta.channelTypes
-            .map((type) => `${t(getChannelTypeLabel(type))} (#${type})`)
-            .join(', ')
-        : t('Task Plugin'),
+      value: channelTypes,
     },
   ]
   let canCopyBaseUrl = false

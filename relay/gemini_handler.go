@@ -11,6 +11,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/logger"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
+	"github.com/c1cadaBob/NexusTok/relay/requestplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
@@ -96,6 +97,9 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+		if apiErr := requestplugin.CheckPassThrough(c, info, storage); apiErr != nil {
+			return apiErr
+		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
 		// 只修改当前尝试的副本，保留透传重试所需的原始请求。
@@ -113,12 +117,9 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 
-		// apply param override
-		if len(info.ParamOverride) > 0 {
-			jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-			if err != nil {
-				return newAPIErrorFromParamOverride(err)
-			}
+		jsonData, apiErr := prepareJSONRequest(c, info, jsonData)
+		if apiErr != nil {
+			return apiErr
 		}
 
 		logger.LogDebug(c, "Gemini request body: %s", jsonData)
@@ -293,12 +294,9 @@ func GeminiEmbeddingHandler(c *gin.Context, info *relaycommon.RelayInfo) (newAPI
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 
-	// apply param override
-	if len(info.ParamOverride) > 0 {
-		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-		if err != nil {
-			return newAPIErrorFromParamOverride(err)
-		}
+	jsonData, apiErr := prepareJSONRequest(c, info, jsonData)
+	if apiErr != nil {
+		return apiErr
 	}
 	logger.LogDebug(c, "Gemini embedding request body: %s", jsonData)
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)

@@ -22,6 +22,7 @@ import (
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	relayconstant "github.com/c1cadaBob/NexusTok/relay/constant"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
+	"github.com/c1cadaBob/NexusTok/relay/requestplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
@@ -126,6 +127,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 	}()
 
+	if newAPIError = requestplugin.Begin(c, relayFormat); newAPIError != nil {
+		return
+	}
 	request, err := helper.GetAndValidateRequest(c, relayFormat)
 	if err != nil {
 		// Map "request body too large" to 413 so clients can handle it correctly
@@ -195,6 +199,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// Only return quota if downstream failed and quota was actually pre-consumed
 		if newAPIError != nil {
 			if relayInfo.HasPartialStreamUsage() || relayInfo.Generation.FailureSettled {
+				return
+			}
+			if requestplugin.IsLocal(newAPIError) {
+				if relayInfo.Billing != nil {
+					relayInfo.Billing.Refund(c)
+				}
 				return
 			}
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
@@ -268,6 +278,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			return
 		}
 
+		if requestplugin.IsLocal(newAPIError) {
+			return
+		}
 		newAPIError = service.NormalizeViolationFeeError(newAPIError)
 		relayInfo.LastError = newAPIError
 		settleInterruptedStream(c, relayInfo)

@@ -1425,7 +1425,7 @@ func PrepareTaskPluginSubmit() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		pluginKey := strings.TrimSpace(c.Param("key"))
 		generation := pluginruntime.DefaultRegistry.Generation()
-		plugin, ok := generation.Get(pluginKey)
+		plugin, ok := generation.GetTask(pluginKey)
 		if !ok {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{"error": gin.H{"message": "task plugin not found", "type": "invalid_request_error"}})
 			return

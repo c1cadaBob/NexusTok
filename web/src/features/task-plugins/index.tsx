@@ -43,6 +43,7 @@ import {
 import { MarketplacePanel } from './components/marketplace-panel'
 import { PluginDetailSheet } from './components/plugin-detail-sheet'
 import { PluginsTable } from './components/plugins-table'
+import { RequestPlugins } from './components/request-plugins'
 import { UploadDialog } from './components/upload-dialog'
 import type { TaskPluginListItem } from './types'
 
@@ -77,7 +78,7 @@ export function TaskPlugins() {
   return (
     <>
       <SectionPageLayout fixedContent>
-        <SectionPageLayout.Title>{t('Task Plugins')}</SectionPageLayout.Title>
+        <SectionPageLayout.Title>{t('Plugins')}</SectionPageLayout.Title>
         <SectionPageLayout.Actions>
           <div className='flex items-center gap-2'>
             <Switch
@@ -93,7 +94,7 @@ export function TaskPlugins() {
               htmlFor='task-plugin-enabled-switch'
               className='hidden text-sm font-normal sm:inline'
             >
-              {t('Enable task plugins')}
+              {t('Enable plugins')}
             </Label>
             <Popover>
               <PopoverTrigger
@@ -109,10 +110,10 @@ export function TaskPlugins() {
               </PopoverTrigger>
               <PopoverContent align='end' className='w-80'>
                 <div className='space-y-2 text-sm'>
-                  <p className='font-medium'>{t('Enable task plugins')}</p>
+                  <p className='font-medium'>{t('Enable plugins')}</p>
                   <p className='text-muted-foreground'>
                     {t(
-                      'When disabled, the entire task plugin system stops serving, including factory and custom plugins.'
+                      'This switch controls task, provider and request plugins.'
                     )}
                   </p>
                   <p className='font-medium'>
@@ -142,6 +143,7 @@ export function TaskPlugins() {
           >
             <TabsList className='max-w-full flex-wrap justify-start group-data-horizontal/tabs:h-auto'>
               <TabsTrigger value='installed'>{t('Installed')}</TabsTrigger>
+              <TabsTrigger value='request'>{t('Request plugins')}</TabsTrigger>
               <TabsTrigger value='marketplace'>{t('Marketplace')}</TabsTrigger>
             </TabsList>
             <TabsContent value='installed' className='min-h-0 flex-1'>
@@ -149,6 +151,9 @@ export function TaskPlugins() {
                 onDetails={setDetail}
                 onUpload={(key) => openUpload(key)}
               />
+            </TabsContent>
+            <TabsContent value='request' className='min-h-0 flex-1' keepMounted>
+              <RequestPlugins plugins={pluginsQuery.data ?? []} />
             </TabsContent>
             <TabsContent value='marketplace' className='min-h-0 flex-1'>
               <MarketplacePanel />
@@ -171,7 +176,7 @@ export function TaskPlugins() {
       <ConfirmDialog
         open={confirmDisable}
         onOpenChange={setConfirmDisable}
-        title={t('Disable task plugins?')}
+        title={t('Disable all plugins?')}
         desc={
           <div className='space-y-2'>
             <p>

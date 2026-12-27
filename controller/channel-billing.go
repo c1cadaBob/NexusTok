@@ -372,6 +372,10 @@ func updateChannelMoonshotBalance(channel *model.Channel) (float64, error) {
 
 func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, error) {
 	key := strings.TrimSpace(channel.Key)
+	settings := channel.GetOtherSettings()
+	if channel.Type == constant.ChannelTypeTaskPlugin {
+		_, settings.AdvancedCustom = channel.ProviderRelay()
+	}
 	info := &relaycommon.RelayInfo{
 		RelayFormat:    types.RelayFormatOpenAI,
 		RelayMode:      relayconstant.RelayModeUnknown,
@@ -380,7 +384,7 @@ func fetchAdvancedCustomBalance(channel *model.Channel) (channelBalanceResult, e
 			ChannelType:          constant.ChannelTypeAdvancedCustom,
 			ChannelBaseUrl:       channel.GetBaseURL(),
 			ApiKey:               key,
-			ChannelOtherSettings: channel.GetOtherSettings(),
+			ChannelOtherSettings: settings,
 		},
 	}
 	requestURL, headers, err := (&advancedcustom.Adaptor{}).BuildBalanceRequest(info)
@@ -476,7 +480,7 @@ func updateChannelBalance(channel *model.Channel) (channelBalanceResult, error) 
 	channelCopy := *channel
 	channelCopy.Key = key
 	channel = &channelCopy
-	if channel.Type == constant.ChannelTypeAdvancedCustom {
+	if channel.Type == constant.ChannelTypeAdvancedCustom || channel.Type == constant.ChannelTypeTaskPlugin {
 		return fetchAdvancedCustomBalance(channel)
 	}
 	balance, err := updateStandardChannelBalance(channel)
@@ -559,7 +563,7 @@ func UpdateChannelBalance(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if channel.Type == constant.ChannelTypeTaskPlugin {
+	if _, provider := channel.ProviderRelay(); channel.Type == constant.ChannelTypeTaskPlugin && provider == nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "Task Plugin channels do not support balance queries"})
 		return
 	}

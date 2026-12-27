@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -69,6 +70,7 @@ type ChannelMeta struct {
 	ChannelCreateTime    int64
 	ParamOverride        map[string]any
 	HeadersOverride      map[string]any
+	PluginHeaders        http.Header
 	ChannelSetting       dto.ChannelSettings
 	ChannelOtherSettings dto.ChannelOtherSettings
 	UpstreamModelName    string
@@ -306,6 +308,10 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		channelMeta.ChannelOtherSettings = channelOtherSettings
 	}
 
+	if channelType == constant.ChannelTypeTaskPlugin && channelOtherSettings.AdvancedCustom != nil {
+		channelMeta.ApiType = constant.APITypeAdvancedCustom
+		channelMeta.SupportStreamOptions = true
+	}
 	if streamSupportedChannels[channelMeta.ChannelType] {
 		channelMeta.SupportStreamOptions = true
 	}

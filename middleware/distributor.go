@@ -179,7 +179,12 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if setupErr != nil && channel != nil && channel.Type == constant.ChannelTypeTaskPlugin && c.GetString("expected_task_plugin_key") == "" {
+			// 选渠与准备凭据之间，插件或路由可能已被停用。
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "提供商插件渠道暂不可用", setupErr.GetErrorCode())
+			return
+		}
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)
@@ -694,11 +699,34 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelName, channel.Name)
 	common.SetContextKey(c, constant.ContextKeyChannelType, channel.Type)
 	common.SetContextKey(c, constant.ContextKeyChannelCreateTime, channel.CreatedTime)
-	common.SetContextKey(c, constant.ContextKeyChannelSetting, channel.GetSetting())
-	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, channel.GetOtherSettings())
+	settings, other := channel.GetSetting(), channel.GetOtherSettings()
+	c.Set(jsplugin.ContextKeyProvider, (*jsplugin.LoadedPlugin)(nil))
 	if channel.Type == constant.ChannelTypeTaskPlugin {
-		c.Set("task_plugin_key", channel.GetSetting().TaskPluginKey)
+		other.AdvancedCustom = nil
+		if expectedPlugin != "" {
+			c.Set("task_plugin_key", settings.TaskPluginKey)
+		} else {
+			provider, config := channel.ProviderRelay()
+			path := ""
+			if c.Request != nil && c.Request.URL != nil {
+				path = common.NormalizeRelayPath(c.Request.URL.Path)
+			}
+			route, ok := config.MatchPathForModel(path, modelName)
+			if !ok {
+				return types.NewError(errors.New("提供商插件未启用此路径或模型"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
+			}
+			other.AdvancedCustom = config
+			c.Set(jsplugin.ContextKeyProvider, provider)
+			for _, r := range provider.Meta.Relay {
+				if r.IncomingPath == route.IncomingPath && slices.Equal(r.Models, route.Models) {
+					settings.PassThroughBodyEnabled = r.PassThrough
+					break
+				}
+			}
+		}
 	}
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, settings)
+	common.SetContextKey(c, constant.ContextKeyChannelOtherSetting, other)
 	logTaskPluginChannelDecision(c, channel, modelName, "channel_selected", "")
 	paramOverride := channel.GetParamOverride()
 	headerOverride := channel.GetHeaderOverride()

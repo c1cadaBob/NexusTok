@@ -3,8 +3,11 @@ package model
 import (
 	"slices"
 
+	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/c1cadaBob/NexusTok/dto"
+	"github.com/c1cadaBob/NexusTok/pkg/jsplugin"
+	kitdto "github.com/c1cadaBob/NexusTok/relaykit/dto"
 )
 
 var filterEvalOrder = []dto.ChannelFilterKind{
@@ -99,10 +102,31 @@ func channelMatchesFilter(ch *Channel, modelName string, filter dto.ChannelFilte
 		return config != nil && config.SupportsPathForModel(filter.RequestPath, modelName)
 	case dto.FilterTaskPluginIdentity:
 		if ch.Type == constant.ChannelTypeTaskPlugin {
-			return filter.TaskPluginKey != "" && ch.GetSetting().TaskPluginKey == filter.TaskPluginKey
+			if filter.TaskPluginKey != "" {
+				return ch.GetSetting().TaskPluginKey == filter.TaskPluginKey
+			}
+			_, config := ch.ProviderRelay()
+			return config != nil && filter.RequestPath != "" && config.SupportsPathForModel(filter.RequestPath, modelName)
 		}
 		return filter.TaskPluginKey == "" || slices.Contains(filter.TaskPluginChannelTypes, ch.Type)
 	default:
 		return true
 	}
+}
+
+// ProviderRelay 只从当前已启用版本解析路由，不信任渠道自行填写的高级自定义配置。
+func (ch *Channel) ProviderRelay() (*jsplugin.LoadedPlugin, *kitdto.AdvancedCustomConfig) {
+	if ch == nil || ch.Type != constant.ChannelTypeTaskPlugin {
+		return nil, nil
+	}
+	// 候选过滤和价格缓存可能持有读锁，损坏的配置只排除该渠道，不能在此回写。
+	var settings kitdto.ChannelSettings
+	if ch.Setting == nil || common.UnmarshalJsonStr(*ch.Setting, &settings) != nil {
+		return nil, nil
+	}
+	plugin, ok := jsplugin.DefaultRegistry.Get(settings.TaskPluginKey)
+	if !ok {
+		return nil, nil
+	}
+	return plugin, plugin.Meta.ProviderConfig(settings.PluginRoutes)
 }

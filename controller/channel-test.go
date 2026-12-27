@@ -23,6 +23,7 @@ import (
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	relayconstant "github.com/c1cadaBob/NexusTok/relay/constant"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
+	"github.com/c1cadaBob/NexusTok/relay/requestplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
@@ -111,9 +112,9 @@ func testChannelWithOptions(
 		constant.ChannelTypeJimeng,
 		constant.ChannelTypeDoubaoVideo,
 		constant.ChannelTypeVidu,
-		constant.ChannelTypeTaskPlugin,
 	}
-	if lo.Contains(unsupportedTestChannelTypes, channel.Type) {
+	_, provider := channel.ProviderRelay()
+	if lo.Contains(unsupportedTestChannelTypes, channel.Type) || (channel.Type == constant.ChannelTypeTaskPlugin && provider == nil) {
 		channelTypeName := constant.GetChannelTypeName(channel.Type)
 		return testResult{
 			localErr: fmt.Errorf("%s channel test is not supported", channelTypeName),
@@ -173,6 +174,14 @@ func testChannelWithOptions(
 			requestPath = "/v1/responses"
 		}
 
+	}
+	if endpointType == "" && provider != nil && !provider.SupportsPathForModel(requestPath, testModel) {
+		for _, endpoint := range provider.SupportedEndpointTypesForModel(testModel) {
+			if entry, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpoint)); ok && provider.SupportsPathForModel(entry.Path, testModel) {
+				endpointType, requestPath = string(endpoint), entry.Path
+				break
+			}
+		}
 	}
 	// Gemini 原生流式通过 URL action（:streamGenerateContent）表达而非请求体字段，
 	// GeminiChatRequest.IsStream 依据请求 URL 判定，合成请求路径需与生产入口保持一致
@@ -394,7 +403,7 @@ func testChannelWithOptions(
 	// 更新请求中的模型名称
 	request.SetModelName(testModel)
 
-	apiType, _ := common.ChannelType2APIType(channel.Type)
+	apiType := info.ApiType
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
 		!common.SupportsResponsesCompact(channel.Type, apiType) {
 		return testResult{
@@ -554,6 +563,13 @@ func testChannelWithOptions(
 		}
 	}
 
+	if provider != nil && !info.ChannelSetting.PassThroughBodyEnabled {
+		prepared, apiErr := requestplugin.Final(c, info, jsonData)
+		if apiErr != nil {
+			return testResult{context: c, localErr: apiErr, newAPIError: apiErr}
+		}
+		jsonData = prepared
+	}
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	resp, err := adaptor.DoRequest(c, info, requestBody)

@@ -371,6 +371,13 @@ func fetchChannelUpstreamModelIDs(channel *model.Channel) ([]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("task plugin %q is not registered", channel.GetSetting().TaskPluginKey)
 		}
+		config := plugin.Meta.ProviderConfig(channel.GetSetting().PluginRoutes)
+		if _, enabled := config.ModelListRoute(); enabled {
+			return fetchAdvancedCustomUpstreamModelIDs(channel, channel.GetBaseURL())
+		}
+		if len(plugin.Meta.Models) == 0 {
+			return nil, errors.New("提供商未声明静态模型且未启用模型列表路由")
+		}
 		return normalizeModelNames(plugin.Meta.Models), nil
 	}
 	baseURL := constant.GetChannelBaseURL(channel.Type)
@@ -482,6 +489,9 @@ func fetchAdvancedCustomUpstreamModelIDs(channel *model.Channel, baseURL string)
 	settings, err := readModelUpdateSettings(channel)
 	if err != nil {
 		return nil, err
+	}
+	if channel.Type == constant.ChannelTypeTaskPlugin {
+		_, settings.AdvancedCustom = channel.ProviderRelay()
 	}
 	info := &relaycommon.RelayInfo{
 		RelayFormat:    types.RelayFormatOpenAI,

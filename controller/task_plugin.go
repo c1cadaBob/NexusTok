@@ -640,9 +640,12 @@ func GetTaskPluginOptions(c *gin.Context) {
 			if layer == 1 && setting.IsTaskPluginFactoryDisabled(meta.Key) {
 				continue
 			}
-			if _, ok := jsplugin.DefaultRegistry.Get(meta.Key); !ok {
+			active, ok := jsplugin.DefaultRegistry.Get(meta.Key)
+			if !ok || (active.Meta.FetchMode == "" && len(active.Meta.Relay) == 0) {
 				continue
 			}
+			// 冲突时运行版本可能仍是上一版，只展示正在提供服务的路由和配置。
+			meta = active.Meta
 			seen[meta.Key] = true
 			hasIcon := false
 			if layer == 0 {
@@ -653,15 +656,18 @@ func GetTaskPluginOptions(c *gin.Context) {
 				_, _, hasIcon = plugins.Icon(meta.Key)
 			}
 			options = append(options, gin.H{
-				"key":          meta.Key,
-				"name":         meta.Name,
-				"icon":         meta.Icon,
-				"hasIcon":      hasIcon,
-				"baseUrl":      meta.BaseURL,
-				"sortPriority": meta.SortPriority,
-				"website":      meta.Website,
-				"models":       meta.Models,
-				"usageSchema":  meta.UsageSchema,
+				"key":           meta.Key,
+				"name":          meta.Name,
+				"icon":          meta.Icon,
+				"hasIcon":       hasIcon,
+				"baseUrl":       meta.BaseURL,
+				"sortPriority":  meta.SortPriority,
+				"website":       meta.Website,
+				"models":        meta.Models,
+				"channelConfig": meta.ChannelConfig,
+				"relay":         meta.Relay,
+				"fetchMode":     meta.FetchMode,
+				"usageSchema":   meta.UsageSchema,
 			})
 		}
 	}

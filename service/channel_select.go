@@ -28,7 +28,12 @@ func AppendTaskPluginIdentityFilter(c *gin.Context, pluginKey string) {
 	if c == nil {
 		return
 	}
+	path := ""
+	if pluginKey == "" && c.Request != nil && c.Request.URL != nil {
+		path = common.NormalizeRelayPath(c.Request.URL.Path)
+	}
 	GetChannelConstraints(c).AddFilter(dto.ChannelFilter{
+		RequestPath:            path,
 		Kind:                   dto.FilterTaskPluginIdentity,
 		TaskPluginKey:          pluginKey,
 		TaskPluginChannelTypes: pinnedTaskPluginChannelTypes(c, pluginKey),

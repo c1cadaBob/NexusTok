@@ -10,6 +10,9 @@ import (
 	"testing"
 
 	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/constant"
+	"github.com/c1cadaBob/NexusTok/pkg/jsplugin"
+	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -356,6 +359,7 @@ func TestSystemTaskDatabaseCompatibility(t *testing.T) {
 			assert.Zero(t, lockCount)
 			t.Run("历史保留", testSystemTaskRetention)
 			t.Run("配置同步", testSystemSyncWrites)
+			t.Run("请求插件与提供商", testPluginPersistence)
 		})
 	}
 }
@@ -871,4 +875,36 @@ func testSystemSyncWrites(t *testing.T) {
 	after, err := GetLatestSyncRevisions()
 	require.NoError(t, err)
 	assert.Equal(t, latest, after)
+}
+
+func testPluginPersistence(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&Channel{}, &TaskPlugin{}, &Option{}))
+	previous := common.OptionMap
+	common.OptionMap = map[string]string{}
+	original, err := common.Marshal(jsplugin.Instances())
+	require.NoError(t, err)
+	t.Cleanup(func() { common.OptionMap = previous; require.NoError(t, jsplugin.LoadInstances(string(original))) })
+	const source = `export const meta={apiVersion:1,key:"matrix-relay",name:"测试",version:"1.0.0",author:{name:"测试"},relay:[{incoming_path:"/v1/responses",upstream_path:"/generate",default_enabled:false}],scope:{models:["re:^x"]}};export function ingress(){return {action:"continue"}}`
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	require.NoError(t, SaveTaskPlugin(&TaskPlugin{Key: plugin.Meta.Key, Version: "1.0.0", APIVersion: 1, Source: source, Enabled: true}))
+	const value = `[{"id":"a","name":"渠道策略","plugin":"matrix-relay","enabled":true},{"id":"b","name":"范围策略","plugin":"matrix-relay","enabled":true,"plugin_scope":{"models":["re:^x"]}}]`
+	require.NoError(t, UpdateOption(jsplugin.InstancesOption, value))
+	require.Error(t, UpdateOption(jsplugin.InstancesOption, strings.Replace(value, "re:^x", "re:.*", 1)))
+	require.NoError(t, jsplugin.LoadInstances("[]"))
+	delete(common.OptionMap, jsplugin.InstancesOption)
+	require.NoError(t, LoadOptionsFromDatabase())
+	require.Len(t, jsplugin.Instances(), 2)
+	assert.True(t, jsplugin.Instances()[1].Matches(plugin, "x1", 1))
+	assert.False(t, jsplugin.Instances()[1].Matches(plugin, "y", 1))
+	ch := &Channel{Name: "插件回归", Type: constant.ChannelTypeTaskPlugin}
+	ch.SetSetting(dto.ChannelSettings{TaskPluginKey: plugin.Meta.Key, PluginRoutes: map[string]bool{"/v1/responses": true}, RequestPlugins: []string{"a"}})
+	require.NoError(t, DB.Create(ch).Error)
+	var saved Channel
+	require.NoError(t, DB.First(&saved, ch.Id).Error)
+	_, provider := saved.ProviderRelay()
+	require.NotNil(t, provider)
+	assert.True(t, provider.SupportsPath("/v1/responses"))
+	assert.Equal(t, []string{"a"}, saved.GetSetting().RequestPlugins)
 }

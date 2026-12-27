@@ -164,3 +164,28 @@ export function parseTaskResult() { return {}; }
 	require.NoError(t, err)
 	assert.Contains(t, string(encoded), `"base_url_source":"plugin_default"`)
 }
+
+func TestRequestPluginChannelBindingAndVisibility(t *testing.T) {
+	setupTaskPluginBindChannelTest(t)
+	original, err := common.Marshal(jsplugin.Instances())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.LoadInstances(string(original))) })
+	const instances = `[{"id":"one","name":"可绑定","plugin":"policy","enabled":true,"config":{"label":"策略配置"},"groups":["team"]},{"id":"two","name":"已确认范围","plugin":"policy","enabled":true,"plugin_scope":{"models":["chat"]}}]`
+	require.NoError(t, jsplugin.LoadInstances(instances))
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Set("role", common.RoleAdminUser)
+	GetRequestPluginInstances(c)
+	assert.JSONEq(t, `{"success":true,"message":"","data":[{"id":"one","name":"可绑定","enabled":true}]}`, recorder.Body.String())
+
+	const payload = `{"mode":"single","channel":{"type":1,"name":"普通渠道","key":"test-only","models":"chat","group":"default","setting":"{\"request_plugins\":[\"one\"]}"}}`
+	denied := postAddChannel(t, 2, common.RoleAdminUser, payload)
+	assert.Contains(t, denied.Body.String(), "task_plugin.bind")
+	scoped := postAddChannel(t, 1, common.RoleRootUser, strings.Replace(payload, "one", "two", 1))
+	assert.Contains(t, scoped.Body.String(), `"success":false`)
+	allowed := postAddChannel(t, 1, common.RoleRootUser, payload)
+	require.Contains(t, allowed.Body.String(), `"success":true`)
+	var channel model.Channel
+	require.NoError(t, model.DB.Where("name = ?", "普通渠道").First(&channel).Error)
+	assert.Equal(t, []string{"one"}, channel.GetSetting().RequestPlugins)
+}

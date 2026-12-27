@@ -1,17 +1,21 @@
-# Task plugin API v1
+# NexusTok 插件 API v1
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-09-25
+> 事实基线日期：2026-12-27
 > 主要代码来源：`pkg/jsplugin/`、`plugins/tasks/`、`controller/plugin_protocol.go`、`router/task-plugin-protocol-router.go`、`model/task_plugin.go`
 > 关联架构文档：[`../architecture/tasks-and-plugins.md`](../architecture/tasks-and-plugins.md)、[`../architecture/billing-and-quota.md`](../architecture/billing-and-quota.md)、[`../architecture/provider-capability-matrix.md`](../architecture/provider-capability-matrix.md)
 
-Task plugins are single-file synchronous ECMAScript modules. The plugin contract
-is currently unreleased; [`v1.schema.json`](./v1.schema.json) and
-[`v1.d.ts`](./v1.d.ts) are the authoritative v1 contract.
+单文件同步 ECMAScript 模块通过 `meta.apiVersion: 1` 声明版本。元数据见 [JSON Schema](./v1.schema.json)，入口签名见 [类型声明](./v1.d.ts)。宿主还会在载入时检查导出函数、路由冲突及配置约束。
+
+## 2026-12-27 提供商插件和请求处理插件
+
+**变更前** v1 仅包含异步任务接口。
+
+**变更后** 支持仅声明 `meta.relay` 的提供商、仅导出请求处理函数的插件，以及与任务组合的模块。三类共享插件管理和启停流程。下方任务生命周期、凭据上下文及产物约定只适用于任务入口。普通转发使用[提供商及请求处理协议](./v1.md#2026-12-27-提供商插件和请求处理插件)，操作步骤见[插件管理](../architecture/tasks-and-plugins.md#2026-12-27-提供商插件和请求处理插件)。
 
 ## Contract and lifecycle
 
-Every plugin exports `meta`, `buildSubmitRequest`, `parseSubmitResponse`, and
+Every task plugin exports `meta`, `buildSubmitRequest`, `parseSubmitResponse`, and
 `parseTaskResult`. A `per_task` plugin also exports `buildQueryRequest`; a
 `batch` plugin exports `buildBatchQueryRequest` and `parseBatchResult`.
 `meta.author.name` is required and `meta.author.url`, when present, must be an

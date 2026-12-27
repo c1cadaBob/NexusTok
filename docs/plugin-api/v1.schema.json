@@ -1,11 +1,32 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/c1cadaBob/NexusTok/docs/plugin-api/v1.schema.json",
-  "title": "NexusTok Task Plugin v1 manifest",
+  "title": "NexusTok 插件 v1 元数据",
+  "$comment": "2026-12-27 变更前所有模块必须声明任务字段。变更后仅任务能力要求 models 和 fetchMode，导出函数及跨字段业务规则由宿主加载时校验。",
   "type": "object",
   "additionalProperties": false,
-  "required": ["apiVersion", "key", "name", "version", "author", "models", "fetchMode"],
+  "required": ["apiVersion", "key", "name", "version", "author"],
+  "dependentRequired": {
+    "fetchMode": ["models"], "routes": ["fetchMode"], "protocols": ["fetchMode"],
+    "auth": ["fetchMode"], "channelTypes": ["fetchMode"], "usageSchema": ["fetchMode"],
+    "usageExamples": ["fetchMode"], "channelConfig": ["relay"]
+  },
   "properties": {
+    "relay": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"$ref": "#/$defs/providerRoute"}},
+    "optional": {"type": "boolean"},
+    "configSchema": {"$ref": "#/$defs/configRoot"},
+    "channelConfig": {"$ref": "#/$defs/configRoot"},
+    "scope": {
+      "type": "object", "additionalProperties": false,
+      "anyOf": [
+        {"required": ["models"], "properties": {"models": {"minItems": 1}}},
+        {"required": ["channelTypes"], "properties": {"channelTypes": {"minItems": 1}}}
+      ],
+      "properties": {
+        "models": {"type": "array", "maxItems": 100, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "channelTypes": {"type": "array", "maxItems": 64, "uniqueItems": true, "items": {"type": "integer", "minimum": 1}}
+      }
+    },
     "sortPriority": {"type": "integer", "minimum": -2147483648, "maximum": 2147483647, "default": 0},
     "website": {"oneOf": [{"const": ""}, {"type": "string", "format": "uri", "pattern": "^[Hh][Tt][Tt][Pp][Ss]://[^/@?#\\s]+(?:[/?#]|$)"}], "description": "Absolute HTTPS URL with a valid ASCII hostname (use punycode for internationalized domains) and no credentials; validated by the host."},
     "apiVersion": {"const": 1}, "key": {"type": "string"}, "name": {"type": "string"}, "icon": {"type": "string", "maxLength": 128}, "description": {"$ref": "#/$defs/localizedText"}, "version": {"type": "string"},
@@ -21,6 +42,34 @@
     "routes": {"type": "array", "items": {"$ref": "#/$defs/route"}}, "usageSchema": {"type": "object", "additionalProperties": {"$ref": "#/$defs/usageField"}}, "usageExamples": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["label", "facts"], "properties": {"label": {"type": "string"}, "facts": {"type": "object"}}}}, "auth": {}
   },
   "$defs": {
+    "configRoot": {
+      "type": "object", "required": ["type", "properties"], "additionalProperties": false,
+      "properties": {
+        "type": {"const": "object"},
+        "properties": {"type": "object", "additionalProperties": {
+          "type": "object", "required": ["type", "title"],
+          "properties": {
+            "type": {"enum": ["string", "number", "integer", "boolean", "array", "object"]},
+            "title": {"$ref": "#/$defs/localizedText"}
+          }
+        }},
+        "required": {"type": "array", "uniqueItems": true, "items": {"type": "string"}}
+      }
+    },
+    "providerRoute": {
+      "type": "object", "required": ["incoming_path", "upstream_path"], "additionalProperties": false,
+      "properties": {
+        "incoming_path": {"type": "string", "pattern": "^/"},
+        "upstream_path": {"type": "string", "pattern": "^/(?!/)"},
+        "models": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "converter": {"type": "string"},
+        "auth": {"type": "object", "required": ["type"], "additionalProperties": false, "properties": {
+          "type": {"enum": ["none", "header", "query"]}, "name": {"type": "string"}, "value": {"type": "string"}
+        }},
+        "default_enabled": {"type": "boolean", "default": true},
+        "pass_through_body_enabled": {"type": "boolean"}
+      }
+    },
     "usageField": {
       "type": "object",
       "additionalProperties": false,

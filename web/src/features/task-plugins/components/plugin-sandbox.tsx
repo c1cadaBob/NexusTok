@@ -18,6 +18,11 @@ import { Combobox } from '@/components/ui/combobox'
 import { dryRunTaskPlugin } from '../api'
 
 const hooks = [
+  'ingress',
+  'request',
+  'outbound',
+  'egress',
+  'prepareRequest',
   'resolveRequest',
   'buildSubmitRequest',
   'parseSubmitResponse',

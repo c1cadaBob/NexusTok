@@ -12,14 +12,17 @@ import (
 
 type ChannelSettings struct {
 	// 仅免除失败且没有有效产出或工具调用的生成请求，未设置时按原价结算。
-	NoChargeEmptyFailure   bool   `json:"no_charge_empty_failure,omitempty"`
-	TaskPluginKey          string `json:"task_plugin_key,omitempty"`
-	ForceFormat            bool   `json:"force_format,omitempty"`
-	ThinkingToContent      bool   `json:"thinking_to_content,omitempty"`
-	Proxy                  string `json:"proxy"`
-	PassThroughBodyEnabled bool   `json:"pass_through_body_enabled,omitempty"`
-	SystemPrompt           string `json:"system_prompt,omitempty"`
-	SystemPromptOverride   bool   `json:"system_prompt_override,omitempty"`
+	NoChargeEmptyFailure   bool            `json:"no_charge_empty_failure,omitempty"`
+	RequestPlugins         []string        `json:"request_plugins,omitempty"`
+	PluginConfig           map[string]any  `json:"plugin_config,omitempty"`
+	PluginRoutes           map[string]bool `json:"plugin_routes,omitempty"`
+	TaskPluginKey          string          `json:"task_plugin_key,omitempty"`
+	ForceFormat            bool            `json:"force_format,omitempty"`
+	ThinkingToContent      bool            `json:"thinking_to_content,omitempty"`
+	Proxy                  string          `json:"proxy"`
+	PassThroughBodyEnabled bool            `json:"pass_through_body_enabled,omitempty"`
+	SystemPrompt           string          `json:"system_prompt,omitempty"`
+	SystemPromptOverride   bool            `json:"system_prompt_override,omitempty"`
 	// HTTPProtocol controls outbound HTTP version negotiation for this channel.
 	// Accepted values: "", "auto" (default), "http1".
 	HTTPProtocol string `json:"http_protocol,omitempty"`
@@ -306,7 +309,7 @@ func matchAdvancedCustomRouteModel(models []string, model string) bool {
 		return true
 	}
 	for _, allowedModel := range normalizedModels {
-		if matchAdvancedCustomRouteModelRule(allowedModel, model) {
+		if MatchModelRule(allowedModel, model) {
 			return true
 		}
 	}
@@ -332,7 +335,7 @@ func compileAdvancedCustomModelRegex(pattern string) *regexp.Regexp {
 	return re
 }
 
-func matchAdvancedCustomRouteModelRule(rule string, model string) bool {
+func MatchModelRule(rule string, model string) bool {
 	if !strings.HasPrefix(rule, advancedCustomModelRegexPrefix) {
 		return rule == model
 	}

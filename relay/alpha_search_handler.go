@@ -11,6 +11,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/logger"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
+	"github.com/c1cadaBob/NexusTok/relay/requestplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
@@ -25,7 +26,7 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 	case constant.ChannelTypeSub2API,
 		constant.ChannelTypeNewAPI,
 		constant.ChannelTypeCodex,
-		constant.ChannelTypeAdvancedCustom:
+		constant.ChannelTypeAdvancedCustom, constant.ChannelTypeTaskPlugin:
 	default:
 		// Allow retry onto another channel that may support this endpoint.
 		return types.NewError(
@@ -48,17 +49,18 @@ func AlphaSearchHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeChannelModelMappedError, types.ErrOptionWithSkipRetry())
 	}
+	if apiErr := requestplugin.CheckMapped(c, info); apiErr != nil {
+		return apiErr
+	}
 
 	jsonData, err := buildAlphaSearchRequestBody(request.RawBody, info.OriginModelName, info.UpstreamModelName)
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
 
-	if len(info.ParamOverride) > 0 {
-		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-		if err != nil {
-			return newAPIErrorFromParamOverride(err)
-		}
+	jsonData, apiErr := prepareJSONRequest(c, info, jsonData)
+	if apiErr != nil {
+		return apiErr
 	}
 
 	logger.LogDebug(c, "requestBody: %s", jsonData)

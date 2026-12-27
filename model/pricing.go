@@ -117,7 +117,7 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 }
 
 func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig) []constant.EndpointType {
-	if ability.ChannelType != constant.ChannelTypeAdvancedCustom {
+	if ability.ChannelType != constant.ChannelTypeAdvancedCustom && ability.ChannelType != constant.ChannelTypeTaskPlugin {
 		return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
 	}
 	if config := advancedCustomConfigs[ability.ChannelId]; config != nil {
@@ -138,7 +138,7 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 	channelIDs := make([]int, 0)
 	seen := make(map[int]struct{})
 	for _, ability := range enableAbilities {
-		if ability.ChannelType != constant.ChannelTypeAdvancedCustom {
+		if ability.ChannelType != constant.ChannelTypeAdvancedCustom && ability.ChannelType != constant.ChannelTypeTaskPlugin {
 			continue
 		}
 		if _, exists := seen[ability.ChannelId]; exists {
@@ -156,6 +156,10 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 		channelSyncLock.RLock()
 		defer channelSyncLock.RUnlock()
 		for _, channelID := range channelIDs {
+			if _, provider := channelsIDM[channelID].ProviderRelay(); provider != nil {
+				configs[channelID] = provider
+				continue
+			}
 			if config := channel2advancedCustomConfig[channelID]; config != nil {
 				configs[channelID] = config
 			}
@@ -167,6 +171,10 @@ func loadPricingAdvancedCustomConfigs(enableAbilities []AbilityWithChannel) map[
 		channel, err := CacheGetChannel(channelID)
 		if err != nil {
 			common.SysLog(fmt.Sprintf("load advanced custom channel settings error: channel_id=%d, error=%v", channelID, err))
+			continue
+		}
+		if _, provider := channel.ProviderRelay(); provider != nil {
+			configs[channelID] = provider
 			continue
 		}
 		if channel.Type != constant.ChannelTypeAdvancedCustom {

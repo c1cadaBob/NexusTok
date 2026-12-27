@@ -22,7 +22,37 @@ export type ProtocolClaim =
 export type LocalizedText = string | ({ en: string } & Record<string, string>);
 export type UsageFieldSchema = {type: "number"; unit: "second" | "count" | "token" | "credit"; description?: LocalizedText} | {type: "boolean"; description?: LocalizedText} | {enum: readonly string[]; description?: LocalizedText; enumLabels?: Readonly<Record<string, LocalizedText>>};
 export type UsageExample = {label: string; facts: Readonly<Record<string, string | number>>};
-export interface Meta {sortPriority?: number; website?: string; apiVersion: 1; key: string; name: string; icon?: string; description?: LocalizedText; version: string; author: {name: string; url?: string}; baseUrl?: string; channelTypes?: readonly number[]; models: readonly string[]; fetchMode: "per_task" | "batch"; allowedHosts?: readonly string[]; routes?: readonly NativeRoute[]; protocols?: readonly ProtocolClaim[]; usageSchema?: Readonly<Record<string, UsageFieldSchema>>; usageExamples?: readonly UsageExample[]; auth?: "none" | "api_key" | "vertex_oauth" | {type: "none" | "api_key" | "oauth2_jwt"}}
+// 2026-12-27 变更前仅描述任务。变更后仅任务要求 models 与 fetchMode，提供商及请求处理入口可独立导出。
+export interface ProviderRoute {
+  incoming_path: string; upstream_path: string; models?: readonly string[]; converter?: string;
+  auth?: {type: "none" | "header" | "query"; name?: string; value?: string};
+  default_enabled?: boolean; pass_through_body_enabled?: boolean;
+}
+export interface ConfigSchema {
+  type: "object";
+  properties: Record<string, {type: "string" | "number" | "integer" | "boolean" | "array" | "object"; title: LocalizedText; [key: string]: unknown}>;
+  required?: readonly string[];
+}
+export interface RequestContext {
+  stage: "ingress" | "request" | "outbound" | "egress" | "prepareRequest";
+  format: string; path: string; model: string; attempt: number; group: string;
+  channel?: {id: number; type: number}; upstreamModel?: string;
+  instance: {id: string; name: string}; config: Readonly<Record<string, JSONValue>>;
+}
+export interface RequestView {body: Readonly<Record<string, JSONValue>>; headers: Readonly<Record<string, string>>}
+export type JSONPatch = {type: "json.patch"; ops: readonly (
+  | {op: "add" | "replace" | "test"; path: string; value: JSONValue}
+  | {op: "move" | "copy"; path: string; from: string}
+  | {op: "remove"; path: string}
+)[]};
+export type HeaderPatch = {type: "header.patch"; set?: Record<string, string>; remove?: readonly string[]};
+export type RequestDecision<T> = {action: "continue"; effects?: readonly T[]} | {action: "reject"; code: string};
+export declare function ingress(ctx: RequestContext, req: RequestView): RequestDecision<JSONPatch>;
+export declare function request(ctx: RequestContext, req: RequestView): RequestDecision<{type: "reasoning.set"; effort: string; override?: boolean}>;
+export declare function outbound(ctx: RequestContext, req: RequestView): RequestDecision<JSONPatch | HeaderPatch>;
+export declare function egress(ctx: RequestContext, req: RequestView): RequestDecision<never>;
+export declare function prepareRequest(ctx: RequestContext, req: RequestView & {path: string; upstreamPath: string; model: string; stream: boolean}): void | {effects?: readonly (JSONPatch | HeaderPatch)[]};
+export interface Meta {sortPriority?: number; website?: string; apiVersion: 1; key: string; name: string; icon?: string; description?: LocalizedText; version: string; author: {name: string; url?: string}; baseUrl?: string; channelTypes?: readonly number[]; models?: readonly string[]; relay?: readonly ProviderRoute[]; optional?: boolean; scope?: {models?: readonly string[]; channelTypes?: readonly number[]}; configSchema?: ConfigSchema; channelConfig?: ConfigSchema; fetchMode?: "per_task" | "batch"; allowedHosts?: readonly string[]; routes?: readonly NativeRoute[]; protocols?: readonly ProtocolClaim[]; usageSchema?: Readonly<Record<string, UsageFieldSchema>>; usageExamples?: readonly UsageExample[]; auth?: "none" | "api_key" | "vertex_oauth" | {type: "none" | "api_key" | "oauth2_jwt"}}
 export interface TaskView {task_id: string; status: string; progress?: string; fail_reason?: string; created_at?: number; updated_at?: number; data?: unknown; properties?: Record<string, unknown>}
 export interface DriverContext {requestBody: unknown; requestHeaders: Readonly<Record<string, string>>; action: string; model: string; upstreamModel: string; baseUrl: string; apiKey?: string; authHeader: string; files: readonly FileReference[]; publicTaskId: string; originTasks?: readonly {taskId: string; upstreamTaskId: string; action: string; status: string; data: unknown}[]}
 export interface TaskQueryContext {taskId: string; publicTaskId: string; action: string; model: string; upstreamModel: string; baseUrl: string; apiKey?: string; authHeader: string; auth?: unknown; data: unknown; state: unknown}

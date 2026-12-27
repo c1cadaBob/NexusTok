@@ -12,6 +12,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/c1cadaBob/NexusTok/model"
+	"github.com/c1cadaBob/NexusTok/pkg/jsplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/gin-gonic/gin"
@@ -1229,4 +1230,28 @@ func TestVolcEngineFetchModels(t *testing.T) {
 	FetchModels(c)
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.JSONEq(t, `{"success":true,"message":"","data":["doubao-test"]}`, w.Body.String())
+}
+
+func TestProviderPluginModelDiscovery(t *testing.T) {
+	p, err := jsplugin.DefaultRegistry.Register(`export const meta={apiVersion:1,key:"preview-models",version:"1.0.0",name:"模型发现",author:{name:"测试"},models:["fallback"],relay:[{incoming_path:"/v1/models",upstream_path:"/catalog",default_enabled:false,auth:{type:"header",name:"X-Route-Key",value:"{api_key}"}}]}`, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(p.Meta.Key)) })
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/catalog", r.URL.Path)
+		assert.Equal(t, "test-only", r.Header.Get("X-Route-Key"))
+		assert.Empty(t, r.Header.Get("Authorization"))
+		_, _ = w.Write([]byte(`{"data":[{"id":"live"}]}`))
+	}))
+	defer server.Close()
+	ch := &model.Channel{Type: constant.ChannelTypeTaskPlugin, BaseURL: &server.URL, Key: "test-only"}
+	settings := dto.ChannelSettings{TaskPluginKey: p.Meta.Key}
+	ch.SetSetting(settings)
+	models, err := fetchChannelUpstreamModelIDs(ch)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"fallback"}, models)
+	settings.PluginRoutes = map[string]bool{"/v1/models": true}
+	ch.SetSetting(settings)
+	models, err = fetchChannelUpstreamModelIDs(ch)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"live"}, models)
 }

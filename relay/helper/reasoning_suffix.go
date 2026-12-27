@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
+	"github.com/c1cadaBob/NexusTok/relay/requestplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/convmeta"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/reasoning"
@@ -58,6 +59,26 @@ func ApplyReasoningModelSuffix(c *gin.Context, info *relaycommon.RelayInfo, outb
 		selected, diagnostics = overlayMappedModelModifiers(selected, upstreamParsed, diagnostics)
 	}
 
+	if c != nil && info.ChannelMeta != nil {
+		effort, override, apiErr := requestplugin.Reasoning(c, info)
+		if apiErr != nil {
+			return apiErr
+		}
+		if effort != "" {
+			explicit, err := explicitIntentFromRequest(info.Request)
+			if err != nil {
+				return reasoning.AsClientError(err)
+			}
+			if override || (!selected.hasThinking && explicit.IsEmpty()) {
+				plugin, err := parseExplicitModelModifiers("plugin@effort:" + effort)
+				if err != nil {
+					return err
+				}
+				selected.hasThinking = true
+				selected.intent = plugin.intent
+			}
+		}
+	}
 	if selected.hasThinking {
 		explicit, err := explicitIntentFromRequest(info.Request)
 		if err != nil {

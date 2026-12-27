@@ -76,7 +76,7 @@
 | 58 | Advanced Custom | AdvancedCustom / `advancedcustom.Adaptor` | OpenAI、Claude、Gemini、Responses、Image 等 | 是 | Adaptor/缓存推断 | 否 | 路由设置和端点推断依赖配置缓存 |
 | 59 | Sub2API | Sub2API / `sub2api.Adaptor` | OpenAI 兼容/Responses 等 | 是 | Adaptor | 否 | 平台站点同步和子密钥能力需结合专项文档 |
 | 60 | New API | NewAPI / `newapi.Adaptor` | OpenAI、Claude、Gemini、Image、Embedding 等 | 否 | Adaptor | 否 | 平台站点同步和子密钥能力需结合专项文档 |
-| 61 | Task Plugin | 无 API 映射 / `GetAdaptor` 不回退 | `openai_responses`、`openai_video`、原生插件路由、通用任务 | 由协议声明 | 插件 Manifest/模型绑定 | 是 | 必须有插件 Generation 和渠道绑定；不能作为普通 OpenAI 渠道 |
+| 61 | Task Plugin | 任务按插件键，普通转发命中 `relay` 后动态选择 `advancedcustom.Adaptor` | 任务协议及原生路由，普通端点按渠道启用路径和模型 | 普通转发开启流式用量选项，任务按协议 | 静态模型或显式模型列表 | 有任务入口时支持 | 不默认回退 OpenAI。纯请求实例不提供渠道 |
 
 ### 2.1 平台站点能力补充（2026-09-26）
 
@@ -660,3 +660,11 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 **变更前** 实例管理缺少配置版本视图，系统任务记录没有自动保留策略。
 
 **变更后** 站点新增超级管理员接口 `GET /api/system-info/sync`，沿用 `PUT /api/option/` 保存 `system_task_setting.retention_days`，主节点调度 `system_task_cleanup`。这些能力适用于站点本身，各供应商的 Endpoint、Relay Format、流式能力、模型获取和计费协议均未变化。
+
+## 2026-12-27 提供商插件和请求处理插件
+
+**变更前** 类型 61 仅按任务插件登记，普通请求无可用适配器。
+
+**变更后** 保留渠道编号和原静态映射。普通转发在运行时按 `meta.relay` 和渠道覆盖解析端点、转换和鉴权。`openai-provider` 内置 Chat、Responses、Embeddings 及模型列表。余额须单独声明 `/v1/dashboard/billing/credit_grants`。未命中路由的渠道不参与候选，密钥优先级与权重不变。
+
+`request-effort` 是请求处理示例，不注册端点或任务模型。请求实例可在其他已接入的渠道使用。脚本无法通过声明扩展宿主路由、接管流或输出 Usage。已验证本地 HTTP 发送和模型发现，未逐一联调外部供应商。详见[插件管理及作用范围](./tasks-and-plugins.md#2026-12-27-提供商插件和请求处理插件)。

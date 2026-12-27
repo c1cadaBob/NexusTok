@@ -27,7 +27,7 @@ export function syncTopicLabel(t: TFunction, topic: string) {
     case 'authz':
       return t('Admin Permissions')
     case 'plugins':
-      return t('Task Plugins')
+      return t('Plugins')
     case 'oauth_providers':
       return t('Custom OAuth Providers')
     case 'models':

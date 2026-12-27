@@ -74,7 +74,18 @@ func TestBuiltInTaskPluginResponsesAndUsageContracts(t *testing.T) {
 	actualKeys := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.IsDir() {
-			actualKeys = append(actualKeys, entry.Name())
+			p, found := generation.Get(entry.Name())
+			require.True(t, found)
+			switch entry.Name() {
+			case "openai-provider":
+				assert.True(t, p.Meta.ProviderConfig(nil).SupportsPathForModel("/v1/chat/completions", "chat"))
+				assert.Empty(t, p.Meta.FetchMode)
+			case "request-effort":
+				assert.Equal(t, []string{"request"}, p.Meta.RequestHooks)
+				assert.Empty(t, p.Meta.FetchMode)
+			default:
+				actualKeys = append(actualKeys, entry.Name())
+			}
 		}
 	}
 	assert.Equal(t, expectedKeys, actualKeys)

@@ -119,7 +119,7 @@ Relay 层通常按以下阶段处理请求：
 
 ## 8. 当前限制和实际偏差
 
-- `/v1/responses` 主要由 `openai_responses` Task Plugin 协议动态提供；不能把 `/v1/responses/compact`、Chat-to-Responses 内部转换和完整 Responses Endpoint 混为一谈。
+- `/v1/responses` 创建请求先检查 `openai_responses` 任务绑定，未匹配时进入普通 Responses 转发；不能把 `/v1/responses/compact`、Chat-to-Responses 内部转换和完整 Responses Endpoint 混为一谈。
 - `ChannelType2APIType` 对没有专门映射的渠道通常回退 OpenAI API 类型，但 Task Plugin 明确不回退；这只说明默认 Adaptor 路径，不说明每个 Relay Format 都可用。
 - 某些 Adaptor 的单个转换方法显式返回 `not implemented`，只能记录为具体方法能力缺口，不能推出整个供应商不可用。
 - 传统 Midjourney、视频、音乐和新 Task Plugin 的任务能力由 Task Plugin/任务平台映射决定，和普通同步聊天 Adaptor 是不同入口。
@@ -375,3 +375,13 @@ NewAPI 与 Sub2API 的管理地址和 Relay 地址分开保存：
 **变更前** 一台实例更新渠道、可用模型或厂商后，其他实例主要等待周期重载或缓存过期。
 
 **变更后** `sync_channels` 驱动渠道缓存、任务别名、代理客户端、定价和端点刷新。`sync_models` 驱动模型资料、厂商和端点重算。重载失败的节点不确认对应新版本，下一轮重试。别名查询失败时只复用同一插件代的已有视图。模型候选、分档权重、回退、Relay 转换和错误状态码不变。详见[密钥调度](../key-routing-strategy.md#2026-12-27-渠道与密钥配置跨节点刷新)。
+
+## 2026-12-27 提供商插件和请求处理插件
+
+**变更前** 通用任务插件与普通渠道按身份隔离，类型 61 无法参与普通转发。渠道参数覆盖直接作用于转换结果。
+
+**变更后** `Distribute` 将标准化路径放入插件身份过滤器。普通请求仅允许存在启用路由且路径和模型匹配的类型 61 渠道。选定后再次校验，发生变更时停止发送。固定任务身份沿用原检查。`RelayInfo.InitChannelMeta` 对通过检查的普通插件渠道选用 `APITypeAdvancedCustom`，支持流式用量选项。入口及转换器仍受宿主能力限制。
+
+- 普通 JSON 请求在分发后、DTO 校验与预扣前运行可提前匹配的 `ingress`，必要时替换可重放正文。模型映射后的 `request` 可检查请求并设置受支持的文本推理强度。自动分组和依赖渠道的入口处理推迟到本次转换完成后。
+- 通常顺序为转换、延迟入口处理、`outbound`、渠道参数覆盖、只读 `egress`、提供商 `prepareRequest`、宿主发送。Chat 内部转 Responses 时在 Chat 结构上执行出站处理和参数覆盖，最终检查使用转换后的正文，不重复打补丁。通用 HTTP 发送先应用宿主请求头，再叠加插件业务头，最后应用渠道头覆盖。
+- 覆盖 Chat、Claude、Gemini、普通 Responses、JSON 图像、嵌入、重排与 Alpha Search 的相应处理点。原文透传分支在早期入口后只做出口检查。音频 JSON 仅接入早期入口。表单、实时 WebSocket 和异步任务不执行请求处理实例。内联媒体只做常见字段遮罩。见[各阶段输入输出](../plugin-api/v1.md#2026-12-27-提供商插件和请求处理插件)。

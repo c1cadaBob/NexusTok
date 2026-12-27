@@ -224,6 +224,12 @@ export const channelFormSchema = z
     platform_site_conversion_ratio_override: z.boolean().default(false),
     base_url: z.string().optional(),
     task_plugin_key: z.string().optional(),
+    plugin_routes: z.record(z.string(), z.boolean()).optional(),
+    request_plugins: z.array(z.string()).optional(),
+    plugin_config: z
+      .string()
+      .optional()
+      .refine(isOptionalJsonObject, ERROR_MESSAGES.INVALID_JSON),
     key: z.string(),
     openai_organization: z.string().optional(),
     models: z.string(),
@@ -480,6 +486,9 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   platform_site_conversion_ratio_override: false,
   base_url: '',
   task_plugin_key: '',
+  plugin_routes: {},
+  request_plugins: [],
+  plugin_config: '',
   key: '',
   openai_organization: '',
   models: '',
@@ -545,6 +554,9 @@ export function transformChannelToFormDefaults(
   // Parse channel extra settings from setting field
   let extraSettings = {
     task_plugin_key: '',
+    plugin_routes: {},
+    request_plugins: [],
+    plugin_config: '',
     force_format: false,
     thinking_to_content: false,
     no_charge_empty_failure: false,
@@ -565,6 +577,11 @@ export function transformChannelToFormDefaults(
       )
       extraSettings = {
         task_plugin_key: parsed.task_plugin_key || '',
+        plugin_routes: parsed.plugin_routes ?? {},
+        request_plugins: parsed.request_plugins ?? [],
+        plugin_config: parsed.plugin_config
+          ? JSON.stringify(parsed.plugin_config, null, 2)
+          : '',
         force_format: parsed.force_format || false,
         thinking_to_content: parsed.thinking_to_content || false,
         no_charge_empty_failure: parsed.no_charge_empty_failure === true,
@@ -698,6 +715,18 @@ export function transformChannelToFormDefaults(
  */
 export function buildSettingJSON(formData: ChannelFormValues): string {
   const settingObj: Record<string, unknown> = {
+    plugin_routes:
+      formData.type === CHANNEL_TYPE_TASK_PLUGIN &&
+      Object.keys(formData.plugin_routes ?? {}).length
+        ? formData.plugin_routes
+        : undefined,
+    plugin_config:
+      formData.type === CHANNEL_TYPE_TASK_PLUGIN
+        ? parseOptionalJson(formData.plugin_config)
+        : undefined,
+    request_plugins: formData.request_plugins?.length
+      ? formData.request_plugins
+      : undefined,
     task_plugin_key:
       formData.type === CHANNEL_TYPE_TASK_PLUGIN
         ? formData.task_plugin_key?.trim() || ''

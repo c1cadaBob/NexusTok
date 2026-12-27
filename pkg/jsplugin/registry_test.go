@@ -1058,3 +1058,21 @@ func TestPluginDisplayMetadata(t *testing.T) {
 		})
 	}
 }
+
+func TestProviderPluginContract(t *testing.T) {
+	const source = `export const meta={apiVersion:1,key:"test-provider",name:"测试",version:"1.0.0",author:{name:"测试"},relay:[{incoming_path:"/v1/chat/completions",upstream_path:"/chat"}]};`
+	p, err := CompilePlugin(source, Options{})
+	require.NoError(t, err)
+	assert.Empty(t, p.Meta.FetchMode)
+	for _, field := range []string{`upstream_path:"//example.org/chat"`, `upstream_path:"https://example.org/chat"`, `upstream_path:"/chat",typo:true`, `upstream_path:"/chat",converter:"unknown"`} {
+		_, err = CompilePlugin(strings.Replace(source, `upstream_path:"/chat"`, field, 1), Options{})
+		require.Error(t, err)
+	}
+	pass := strings.Replace(source, `upstream_path:"/chat"`, `upstream_path:"/chat",pass_through_body_enabled:true`, 1)
+	_, err = CompilePlugin(pass, Options{})
+	require.NoError(t, err)
+	_, err = CompilePlugin(strings.Replace(pass, "/v1/chat/completions", "/v1/embeddings", 1), Options{})
+	require.Error(t, err)
+	_, err = CompilePlugin(source+"export const prepareRequest=true;", Options{})
+	require.Error(t, err)
+}

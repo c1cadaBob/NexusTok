@@ -6,6 +6,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/c1cadaBob/NexusTok/dto"
+	"github.com/c1cadaBob/NexusTok/pkg/jsplugin"
 	kitdto "github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -215,4 +216,33 @@ func TestChannelSatisfiesFilters(t *testing.T) {
 	}})
 	assert.False(t, ok)
 	assert.Equal(t, dto.FilterRequestPath, kind)
+}
+
+func TestProviderPluginRouting(t *testing.T) {
+	const source = `export const meta={apiVersion:1,key:"test-provider",name:"测试",version:"1.0.0",author:{name:"测试"},models:["provider-chat"],
+ relay:[{incoming_path:"/v1/chat/completions",upstream_path:"/chat",models:["re:^provider-"],default_enabled:false},
+ {incoming_path:"/v1/models",upstream_path:"/models"}]}`
+	plugin, err := jsplugin.DefaultRegistry.Register(source, jsplugin.Options{})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, jsplugin.DefaultRegistry.Unregister(plugin.Meta.Key)) })
+	_, exists := jsplugin.DefaultRegistry.Generation().GetByModel("provider-chat")
+	assert.False(t, exists)
+	ch := &Channel{Type: constant.ChannelTypeTaskPlugin}
+	setting := kitdto.ChannelSettings{TaskPluginKey: plugin.Meta.Key}
+	ch.SetSetting(setting)
+	filter := dto.ChannelFilter{Kind: dto.FilterTaskPluginIdentity, RequestPath: "/v1/chat/completions"}
+	ok, _ := ChannelSatisfiesFilters(ch, "provider-chat", []dto.ChannelFilter{filter})
+	assert.False(t, ok)
+	setting.PluginRoutes = map[string]bool{"/v1/chat/completions|re:^provider-": true}
+	ch.SetSetting(setting)
+	ok, _ = ChannelSatisfiesFilters(ch, "provider-chat", []dto.ChannelFilter{filter})
+	assert.True(t, ok)
+	ok, _ = ChannelSatisfiesFilters(ch, "other", []dto.ChannelFilter{filter})
+	assert.False(t, ok)
+	filter.TaskPluginKey = "other"
+	ok, _ = ChannelSatisfiesFilters(ch, "provider-chat", []dto.ChannelFilter{filter})
+	assert.False(t, ok)
+	_, config := ch.ProviderRelay()
+	_, ok = config.ModelListRoute()
+	assert.True(t, ok)
 }

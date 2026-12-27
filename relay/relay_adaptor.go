@@ -158,11 +158,11 @@ func ResolveTaskPluginForPlatform(generation *pluginruntime.RoutingGeneration, p
 		return nil, false
 	}
 	if key, ok := taskPluginKeys[platform]; ok {
-		if plugin, found := generation.Get(key); found {
+		if plugin, found := generation.GetTask(key); found {
 			return plugin, true
 		}
 	}
-	return generation.Get(string(platform))
+	return generation.GetTask(string(platform))
 }
 
 // TaskPlatformUnavailableError explains why no adaptor serves the platform:
@@ -178,7 +178,7 @@ func TaskPlatformUnavailableError(platform constant.TaskPlatform) (string, strin
 		key = mapped
 	}
 	for _, meta := range pluginruntime.DefaultRegistry.Snapshot().Factory {
-		if meta.Key == key {
+		if meta.Key == key && meta.FetchMode != "" {
 			return "task_plugin_disabled", fmt.Sprintf("task plugin %q is disabled on this gateway", key)
 		}
 	}

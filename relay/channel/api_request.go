@@ -320,6 +320,12 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err != nil {
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
+	// 插件只能添加经过校验的业务头，渠道覆盖始终优先。
+	for name, values := range info.PluginHeaders {
+		if len(values) > 0 {
+			req.Header.Set(name, values[0])
+		}
+	}
 	// 在 SetupRequestHeader 之后应用 Header Override，确保用户设置优先级最高
 	// 这样可以覆盖默认的 Authorization header 设置
 	headerOverride, err := processHeaderOverride(info, c)

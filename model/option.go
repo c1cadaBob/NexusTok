@@ -35,6 +35,8 @@ func AllOption() ([]*Option, error) {
 func InitOptionMap() error {
 	common.OptionMapRWMutex.Lock()
 	common.OptionMap = make(map[string]string)
+	common.OptionMap[jsplugin.InstancesOption] = "[]"
+	_ = jsplugin.LoadInstances("[]")
 	common.OptionMap[systemTaskRetentionKey] = strconv.Itoa(defaultSystemTaskRetentionDays)
 	autoSync, _ := common.Marshal(defaultModelAutoSync)
 	common.OptionMap[ModelAutoSyncOption] = string(autoSync)
@@ -272,6 +274,13 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if strings.EqualFold(strings.TrimSpace(key), jsplugin.InstancesOption) {
+		if key != jsplugin.InstancesOption {
+			return errors.New("请求插件配置名称无效")
+		}
+		_, err := jsplugin.ParseInstances(value, true)
+		return err
+	}
 	if strings.EqualFold(strings.TrimSpace(key), oauthSyncLockKey) {
 		return errors.New("禁止修改内部同步锁")
 	}
@@ -387,6 +396,9 @@ func updateOptionMap(key string, value string) (err error) {
 
 func updateOptionMapLocked(key, value string) (err error) {
 	common.OptionMap[key] = value
+	if key == jsplugin.InstancesOption {
+		return jsplugin.LoadInstances(value)
+	}
 
 	// 检查是否是模型配置 - 使用更规范的方式处理
 	if handleConfigUpdate(key, value) {

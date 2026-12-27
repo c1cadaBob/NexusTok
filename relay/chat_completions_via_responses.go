@@ -12,6 +12,7 @@ import (
 	openaichannel "github.com/c1cadaBob/NexusTok/relay/channel/openai"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	relayconstant "github.com/c1cadaBob/NexusTok/relay/constant"
+	"github.com/c1cadaBob/NexusTok/relay/requestplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
@@ -85,14 +86,11 @@ func textRequestViaResponses(c *gin.Context, info *relaycommon.RelayInfo, adapto
 			return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 
-		if len(info.ParamOverride) > 0 {
-			chatJSON, err = relaycommon.ApplyParamOverrideWithRelayInfo(chatJSON, info)
-			if err != nil {
-				return nil, newAPIErrorFromParamOverride(err)
-			}
-			paramOverrideApplied = true
+		chatJSON, apiErr := applyOutboundOverrides(c, info, chatJSON)
+		if apiErr != nil {
+			return nil, apiErr
 		}
-
+		paramOverrideApplied = true
 		var overriddenChatReq dto.GeneralOpenAIRequest
 		if err := common.Unmarshal(chatJSON, &overriddenChatReq); err != nil {
 			return nil, types.NewError(err, types.ErrorCodeChannelParamOverrideInvalid, types.ErrOptionWithSkipRetry())
@@ -137,13 +135,17 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}
-	if !paramOverrideApplied && len(info.ParamOverride) > 0 {
-		jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
-		if err != nil {
-			return nil, newAPIErrorFromParamOverride(err)
+	var apiErr *types.NewAPIError
+	if !paramOverrideApplied {
+		jsonData, apiErr = applyOutboundOverrides(c, info, jsonData)
+		if apiErr != nil {
+			return nil, apiErr
 		}
 	}
-
+	jsonData, apiErr = requestplugin.Final(c, info, jsonData)
+	if apiErr != nil {
+		return nil, apiErr
+	}
 	body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

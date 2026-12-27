@@ -21,6 +21,7 @@ import { createServerError } from '@/lib/server-error-message'
 
 import type {
   ApiResponse,
+  RequestPluginInstance,
   MarketplaceSource,
   TaskPluginDetail,
   TaskPluginListItem,
@@ -64,6 +65,24 @@ function requireSuccess<T>(response: ApiResponse<T>): T {
     throw createServerError(response)
   }
   return response.data
+}
+
+export async function getRequestPluginInstances() {
+  const response = await api.get<ApiResponse<RequestPluginInstance[]>>(
+    '/api/plugin/request/instances'
+  )
+  return requireSuccess(response.data)
+}
+
+export async function saveRequestPluginInstances(
+  instances: RequestPluginInstance[]
+) {
+  const response = await api.put<ApiResponse<RequestPluginInstance[]>>(
+    '/api/plugin/request/instances',
+    { instances },
+    mutationConfig
+  )
+  return requireSuccess(response.data)
 }
 
 export async function listTaskPlugins() {

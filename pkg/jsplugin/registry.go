@@ -79,25 +79,32 @@ func (t *LocalizedText) UnmarshalJSON(data []byte) error {
 }
 
 type Meta struct {
-	SortPriority  int                         `json:"sortPriority,omitempty"`
-	Website       string                      `json:"website,omitempty"`
-	APIVersion    int                         `json:"apiVersion"`
-	Key           string                      `json:"key"`
-	Name          string                      `json:"name"`
-	Icon          string                      `json:"icon,omitempty"`
-	Description   LocalizedText               `json:"description,omitempty"`
-	Version       string                      `json:"version"`
-	Author        AuthorMeta                  `json:"author"`
-	BaseURL       string                      `json:"baseUrl,omitempty"`
-	ChannelTypes  []int                       `json:"channelTypes,omitempty"`
-	Models        []string                    `json:"models"`
-	FetchMode     string                      `json:"fetchMode"`
-	AllowedHosts  []string                    `json:"allowedHosts"`
-	Routes        []Route                     `json:"routes"`
-	Protocols     []ProtocolClaim             `json:"protocols"`
-	UsageSchema   map[string]UsageFieldSchema `json:"usageSchema,omitempty"`
-	UsageExamples []UsageExample              `json:"usageExamples,omitempty"`
-	Auth          AuthMeta                    `json:"auth"`
+	RequestHooks   []string                    `json:"requestHooks,omitempty"`
+	Scope          *TransformScope             `json:"scope,omitempty"`
+	Optional       bool                        `json:"optional,omitempty"`
+	ConfigSchema   *ConfigSchema               `json:"configSchema,omitempty"`
+	ChannelConfig  *ConfigSchema               `json:"channelConfig,omitempty"`
+	Relay          []ProviderRoute             `json:"relay,omitempty"`
+	PrepareRequest bool                        `json:"prepareRequest,omitempty"`
+	SortPriority   int                         `json:"sortPriority,omitempty"`
+	Website        string                      `json:"website,omitempty"`
+	APIVersion     int                         `json:"apiVersion"`
+	Key            string                      `json:"key"`
+	Name           string                      `json:"name"`
+	Icon           string                      `json:"icon,omitempty"`
+	Description    LocalizedText               `json:"description,omitempty"`
+	Version        string                      `json:"version"`
+	Author         AuthorMeta                  `json:"author"`
+	BaseURL        string                      `json:"baseUrl,omitempty"`
+	ChannelTypes   []int                       `json:"channelTypes,omitempty"`
+	Models         []string                    `json:"models"`
+	FetchMode      string                      `json:"fetchMode"`
+	AllowedHosts   []string                    `json:"allowedHosts"`
+	Routes         []Route                     `json:"routes"`
+	Protocols      []ProtocolClaim             `json:"protocols"`
+	UsageSchema    map[string]UsageFieldSchema `json:"usageSchema,omitempty"`
+	UsageExamples  []UsageExample              `json:"usageExamples,omitempty"`
+	Auth           AuthMeta                    `json:"auth"`
 }
 
 // ProtocolSupports reports whether the named protocol claim includes mode.
@@ -258,16 +265,69 @@ func CompilePlugin(source string, options Options) (*LoadedPlugin, error) {
 	if err != nil {
 		return nil, err
 	}
+	task, err := engine.HasExport(context.Background(), "buildSubmitRequest")
+	if err != nil {
+		return nil, err
+	}
+	if !task {
+		obj := value.(map[string]any)
+		for _, name := range []string{"routes", "protocols", "fetchMode", "usageSchema", "usageExamples", "auth", "channelTypes"} {
+			if _, ok := obj[name]; ok {
+				return nil, fmt.Errorf("插件没有任务入口，不能声明 %s", name)
+			}
+		}
+	} else if meta.FetchMode == "" {
+		return nil, fmt.Errorf("plugin meta fetchMode must be per_task or batch")
+	}
+	if meta.PrepareRequest, err = engine.HasExport(context.Background(), "prepareRequest"); err != nil {
+		return nil, err
+	}
+	if meta.PrepareRequest && len(meta.Relay) == 0 {
+		return nil, fmt.Errorf("prepareRequest 必须声明 relay")
+	}
+	for _, hook := range []string{"ingress", "request", "outbound", "egress"} {
+		exists, err := engine.HasExport(context.Background(), hook)
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			meta.RequestHooks = append(meta.RequestHooks, hook)
+		}
+	}
+	_, optionalDeclared := value.(map[string]any)["optional"]
+	if len(meta.RequestHooks) == 0 && (meta.Scope != nil || optionalDeclared || meta.ConfigSchema != nil) {
+		return nil, errors.New("请求插件配置必须有处理入口")
+	}
+	if len(meta.Relay) > 0 || len(meta.RequestHooks) > 0 {
+		for _, name := range []string{"convertRequest", "convertResponse", "convertStream", "convertStreamEvent", "signRequest", "authenticate", "login", "refresh", "revoke", "exchangeKey", "credentialRejected", "reply", "report"} {
+			exists, err := engine.HasExport(context.Background(), name)
+			if err != nil {
+				return nil, err
+			}
+			if exists {
+				return nil, fmt.Errorf("当前插件宿主不支持 %s", name)
+			}
+		}
+	}
+	if meta.ChannelConfig != nil && len(meta.Relay) == 0 {
+		return nil, errors.New("渠道配置必须声明提供商路由")
+	}
 	if err = normalizeV1Meta(&meta); err != nil {
 		return nil, err
 	}
 	engine.key = meta.Key
 	engine.version = meta.Version
-	requiredHooks := []string{"buildSubmitRequest", "parseSubmitResponse", "parseTaskResult"}
-	if meta.FetchMode == "batch" {
-		requiredHooks = append(requiredHooks, "buildBatchQueryRequest", "parseBatchResult")
-	} else {
-		requiredHooks = append(requiredHooks, "buildQueryRequest")
+	requiredHooks := slices.Clone(meta.RequestHooks)
+	if meta.PrepareRequest {
+		requiredHooks = append(requiredHooks, "prepareRequest")
+	}
+	if task {
+		requiredHooks = append(requiredHooks, "buildSubmitRequest", "parseSubmitResponse", "parseTaskResult")
+		if meta.FetchMode == "batch" {
+			requiredHooks = append(requiredHooks, "buildBatchQueryRequest", "parseBatchResult")
+		} else {
+			requiredHooks = append(requiredHooks, "buildQueryRequest")
+		}
 	}
 	for _, hook := range requiredHooks {
 		has, hasErr := engine.HasCallablePath(context.Background(), hook)
@@ -795,6 +855,22 @@ func (r *Registry) Snapshot() RegistrySnapshot {
 }
 
 func cloneMeta(meta Meta) Meta {
+	meta.RequestHooks = slices.Clone(meta.RequestHooks)
+	if meta.Scope != nil {
+		meta.Scope = &TransformScope{Models: slices.Clone(meta.Scope.Models), ChannelTypes: slices.Clone(meta.Scope.ChannelTypes)}
+	}
+	meta.Relay = slices.Clone(meta.Relay)
+	for i, r := range meta.Relay {
+		meta.Relay[i].Models = slices.Clone(r.Models)
+		if r.Auth != nil {
+			v := *r.Auth
+			meta.Relay[i].Auth = &v
+		}
+		if r.DefaultEnabled != nil {
+			v := *r.DefaultEnabled
+			meta.Relay[i].DefaultEnabled = &v
+		}
+	}
 	meta.ChannelTypes = append([]int(nil), meta.ChannelTypes...)
 	meta.Models = append([]string(nil), meta.Models...)
 	meta.AllowedHosts = append([]string(nil), meta.AllowedHosts...)
@@ -915,13 +991,62 @@ func decodeMeta(value any) (Meta, error) {
 	}
 	for field := range object {
 		switch field {
-		case "sortPriority", "website", "apiVersion", "key", "name", "icon", "description", "version", "author", "baseUrl", "channelTypes", "channelType", "compatibleChannelTypes", "models", "fetchMode", "allowedHosts", "routes", "protocols", "usageSchema", "usageExamples", "auth", "endpoints", "submitPaths", "actions":
+		case "configSchema", "channelConfig", "optional", "scope", "relay", "sortPriority", "website", "apiVersion", "key", "name", "icon", "description", "version", "author", "baseUrl", "channelTypes", "channelType", "compatibleChannelTypes", "models", "fetchMode", "allowedHosts", "routes", "protocols", "usageSchema", "usageExamples", "auth", "endpoints", "submitPaths", "actions":
 		default:
 			return Meta{}, fmt.Errorf("plugin meta has unknown field %q", field)
 		}
 	}
 	meta := Meta{}
 	var err error
+	if raw, exists := object["optional"]; exists {
+		if meta.Optional, ok = raw.(bool); !ok {
+			return Meta{}, errors.New("optional 必须为布尔值")
+		}
+	}
+	if raw, exists := object["scope"]; exists {
+		s, ok := raw.(map[string]any)
+		if !ok {
+			return Meta{}, errors.New("scope 必须为对象")
+		}
+		for field := range s {
+			if field != "models" && field != "channelTypes" {
+				return Meta{}, fmt.Errorf("未知作用范围字段 %q", field)
+			}
+		}
+		scope := &TransformScope{}
+		if scope.Models, err = strictStringSlice(s, "models"); err != nil {
+			return Meta{}, err
+		}
+		if scope.ChannelTypes, err = integerSliceMetaField(s, "channelTypes"); err != nil {
+			return Meta{}, err
+		}
+		if err = scope.Validate(); err != nil {
+			return Meta{}, err
+		}
+		meta.Scope = scope
+	}
+	for _, name := range []string{"configSchema", "channelConfig"} {
+		if raw, exists := object[name]; exists {
+			data, err := common.Marshal(raw)
+			if err != nil {
+				return Meta{}, err
+			}
+			if name == "configSchema" {
+				meta.ConfigSchema, err = decodeConfigSchema(data)
+			} else {
+				meta.ChannelConfig, err = decodeChannelConfigSchema(data)
+			}
+			if err != nil {
+				return Meta{}, err
+			}
+		}
+	}
+	if raw, exists := object["relay"]; exists {
+		meta.Relay, err = decodeProviderRoutes(raw)
+		if err != nil {
+			return Meta{}, err
+		}
+	}
 	meta.APIVersion, err = integerMetaField(object, "apiVersion")
 	if err != nil {
 		return Meta{}, err
@@ -1145,10 +1270,18 @@ func normalizeV1Meta(meta *Meta) error {
 	if !pluginVersionPattern.MatchString(meta.Version) {
 		return fmt.Errorf("plugin meta version must be semver")
 	}
-	if meta.FetchMode != "per_task" && meta.FetchMode != "batch" {
+	if len(meta.Relay) > 0 {
+		if err := validateProviderRoutes(meta.Relay); err != nil {
+			return err
+		}
+	}
+	if meta.FetchMode == "" && len(meta.Relay) == 0 && len(meta.RequestHooks) == 0 {
+		return fmt.Errorf("插件缺少任务、提供商或请求处理入口")
+	}
+	if meta.FetchMode != "" && meta.FetchMode != "per_task" && meta.FetchMode != "batch" {
 		return fmt.Errorf("plugin meta fetchMode must be per_task or batch")
 	}
-	if len(meta.Models) == 0 {
+	if meta.FetchMode != "" && len(meta.Models) == 0 {
 		return fmt.Errorf("plugin meta models must contain at least one model")
 	}
 	seenChannelTypes := make(map[int]struct{}, len(meta.ChannelTypes))

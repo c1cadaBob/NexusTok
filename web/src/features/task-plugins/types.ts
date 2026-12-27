@@ -38,7 +38,34 @@ export type TaskPluginRoute = {
   models?: string[]
 }
 
+export type ProviderRoute = {
+  incoming_path: string
+  upstream_path: string
+  models?: string[]
+  default_enabled?: boolean
+  pass_through_body_enabled?: boolean
+  converter?: string
+}
+
+export type RequestPluginInstance = {
+  id: string
+  plugin: string
+  name: string
+  enabled: boolean
+  global: boolean
+  groups: string[]
+  models: string[]
+  plugin_scope?: { models: string[] | null; channel_types: number[] | null }
+  config: Record<string, unknown>
+}
+
 export type TaskPluginMeta = {
+  relay?: ProviderRoute[]
+  requestHooks?: string[]
+  prepareRequest?: boolean
+  configSchema?: Record<string, unknown>
+  channelConfig?: Record<string, unknown>
+  scope?: { models?: string[]; channelTypes?: number[] }
   sortPriority?: number
   website?: string
   apiVersion: number
