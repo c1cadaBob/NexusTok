@@ -5,6 +5,7 @@ import (
 	"maps"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
@@ -197,12 +198,33 @@ func InitOptionMap() {
 	loadOptionsFromDatabase()
 }
 
+// 防止当前进程的定时刷新与易支付配置保存交错发布旧值。
+var epayOptionMu sync.Mutex
+
 func loadOptionsFromDatabase() {
+	epayOptionMu.Lock()
+	defer epayOptionMu.Unlock()
 	options, _ := AllOption()
+	epayOptions := make(map[string]string)
 	for _, option := range options {
+		if operation_setting.IsEpayOption(option.Key) {
+			epayOptions[option.Key] = option.Value
+			continue
+		}
 		err := updateOptionMap(option.Key, option.Value)
 		if err != nil {
 			common.SysLog("failed to update option map: " + err.Error())
+		}
+	}
+	publishEpayOptions(epayOptions)
+}
+
+func publishEpayOptions(values map[string]string) {
+	common.OptionMapRWMutex.Lock()
+	defer common.OptionMapRWMutex.Unlock()
+	for key, value := range values {
+		if operation_setting.IsEpayOption(key) {
+			_ = updateOptionMapLocked(key, value)
 		}
 	}
 }
@@ -236,7 +258,7 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
-	if key == ModelAutoSyncOption {
+	if key == ModelAutoSyncOption || operation_setting.IsEpayOption(key) {
 		return UpdateOptionsBulk(map[string]string{key: value})
 	}
 	if IsModelPricingOption(key) {
@@ -269,10 +291,21 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
 	}
+	hasEpay := false
 	for key, value := range values {
+		hasEpay = hasEpay || operation_setting.IsEpayOption(key)
 		if err := validateOptionValue(key, value); err != nil {
 			return err
 		}
+	}
+	if hasEpay {
+		epayOptionMu.Lock()
+		defer epayOptionMu.Unlock()
+		prepared, err := operation_setting.PrepareEpayOptions(values)
+		if err != nil {
+			return err
+		}
+		values = prepared
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		for k, v := range values {
@@ -290,7 +323,13 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if err != nil {
 		return err
 	}
+	if hasEpay {
+		publishEpayOptions(values)
+	}
 	for k, v := range values {
+		if operation_setting.IsEpayOption(k) {
+			continue
+		}
 		if err := updateOptionMap(k, v); err != nil {
 			return err
 		}
@@ -310,6 +349,10 @@ func updateOptionMap(key string, value string) (err error) {
 	}
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
+	return updateOptionMapLocked(key, value)
+}
+
+func updateOptionMapLocked(key, value string) (err error) {
 	common.OptionMap[key] = value
 
 	// 检查是否是模型配置 - 使用更规范的方式处理

@@ -94,7 +94,8 @@ func GetOptions(c *gin.Context) {
 			strings.HasSuffix(k, "Secret") ||
 			strings.HasSuffix(k, "Key") ||
 			strings.HasSuffix(k, "secret") ||
-			strings.HasSuffix(k, "api_key")
+			strings.HasSuffix(k, "api_key") ||
+			strings.HasSuffix(k, "private_key")
 		if isSensitiveKey {
 			continue
 		}
@@ -144,6 +145,30 @@ func UpdateOption(c *gin.Context) {
 			"success": false,
 			"message": "无效的参数",
 		})
+		return
+	}
+	// 易支付签名和商户信息必须作为同一组配置生效，禁止借此批量写入其他设置。
+	if option.Key == "payment_setting.epay" {
+		fields, ok := option.Value.(map[string]any)
+		if !ok || len(fields) == 0 {
+			common.ApiErrorMsg(c, "易支付配置不能为空")
+			return
+		}
+		values := make(map[string]string, len(fields))
+		for key, field := range fields {
+			value, ok := field.(string)
+			if !ok || !operation_setting.IsEpayOption(key) {
+				common.ApiErrorMsg(c, "易支付配置项无效")
+				return
+			}
+			values[key] = value
+		}
+		if err := model.UpdateOptionsBulk(values); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		recordManageAudit(c, "option.update", map[string]any{"key": option.Key})
+		c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 		return
 	}
 	switch option.Value.(type) {

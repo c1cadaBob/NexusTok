@@ -22,7 +22,6 @@ import (
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/gin-gonic/gin"
-	"github.com/samber/lo"
 	"github.com/shopspring/decimal"
 )
 
@@ -153,17 +152,74 @@ type AmountRequest struct {
 }
 
 func GetEpayClient() *epay.Client {
-	if operation_setting.PayAddress == "" || operation_setting.EpayId == "" || operation_setting.EpayKey == "" {
+	common.OptionMapRWMutex.RLock()
+	setting := operation_setting.GetPaymentSetting()
+	address := operation_setting.PayAddress
+	cfg := &epay.Config{
+		PartnerID: operation_setting.EpayId, SignType: setting.EpaySignType,
+		Key: operation_setting.EpayKey, PlatformPublicKey: setting.EpayPlatformPublicKey,
+	}
+	encrypted := setting.EpayMerchantPrivateKey
+	common.OptionMapRWMutex.RUnlock()
+	if strings.TrimSpace(address) == "" || strings.TrimSpace(cfg.PartnerID) == "" {
 		return nil
 	}
-	withUrl, err := epay.NewClient(&epay.Config{
-		PartnerID: operation_setting.EpayId,
-		Key:       operation_setting.EpayKey,
-	}, operation_setting.PayAddress)
+	switch cfg.SignType {
+	case epay.SignTypeRSA:
+		private, err := common.DecryptUpstreamCredential(encrypted)
+		if err != nil {
+			return nil
+		}
+		cfg.Key = ""
+		cfg.MerchantPrivateKey = private
+	case epay.SignTypeMD5:
+		if strings.TrimSpace(cfg.Key) == "" {
+			return nil
+		}
+	default:
+		return nil
+	}
+	client, err := epay.NewClient(cfg, address)
 	if err != nil {
 		return nil
 	}
-	return withUrl
+	return client
+}
+
+// 三个回调入口只使用服务端配置选择验签算法，不允许回调参数改变算法。
+func verifyEpayCallback(c *gin.Context) *epay.VerifyRes {
+	var values url.Values
+	var err error
+	if c.Request.Method == http.MethodPost {
+		err = c.Request.ParseForm()
+		values = c.Request.PostForm
+	} else {
+		values, err = url.ParseQuery(c.Request.URL.RawQuery)
+	}
+	if err != nil || len(values) == 0 {
+		return nil
+	}
+	params := make(map[string]string, len(values))
+	for key, field := range values {
+		if len(field) != 1 {
+			return nil
+		}
+		params[key] = field[0]
+	}
+	client := GetEpayClient()
+	if client == nil {
+		return nil
+	}
+	info, err := client.Verify(params)
+	if err != nil || !info.VerifyStatus {
+		logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付回调验签失败 path=%q", c.Request.URL.Path))
+		return nil
+	}
+	if client.Config.SignType == epay.SignTypeRSA && params["pid"] != client.Config.PartnerID {
+		logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付回调商户编号不匹配 path=%q", c.Request.URL.Path))
+		return nil
+	}
+	return info
 }
 
 // 下单、金额预览和入账共享同一份购买量与报价。金额仅在发送给网关时按币种舍入一次。
@@ -455,52 +511,9 @@ func EpayNotify(c *gin.Context) {
 		return
 	}
 
-	var params map[string]string
-
-	if c.Request.Method == "POST" {
-		// POST 请求：从 POST body 解析参数
-		if err := c.Request.ParseForm(); err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 webhook POST 表单解析失败 path=%q client_ip=%s error=%q", c.Request.URL.Path, c.ClientIP(), err.Error()))
-			_, _ = c.Writer.Write([]byte("fail"))
-			return
-		}
-		params = lo.Reduce(lo.Keys(c.Request.PostForm), func(r map[string]string, t string, i int) map[string]string {
-			r[t] = c.Request.PostForm.Get(t)
-			return r
-		}, map[string]string{})
-	} else {
-		// GET 请求：从 URL Query 解析参数
-		params = lo.Reduce(lo.Keys(c.Request.URL.Query()), func(r map[string]string, t string, i int) map[string]string {
-			r[t] = c.Request.URL.Query().Get(t)
-			return r
-		}, map[string]string{})
-	}
-	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 收到请求 path=%q client_ip=%s method=%s", c.Request.URL.Path, c.ClientIP(), c.Request.Method))
-
-	if len(params) == 0 {
-		logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付 webhook 参数为空 path=%q client_ip=%s", c.Request.URL.Path, c.ClientIP()))
+	verifyInfo := verifyEpayCallback(c)
+	if verifyInfo == nil {
 		_, _ = c.Writer.Write([]byte("fail"))
-		return
-	}
-	client := GetEpayClient()
-	if client == nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 client 未初始化 path=%q client_ip=%s", c.Request.URL.Path, c.ClientIP()))
-		_, err := c.Writer.Write([]byte("fail"))
-		if err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 webhook 响应写入失败 path=%q client_ip=%s error=%q", c.Request.URL.Path, c.ClientIP(), err.Error()))
-		}
-		return
-	}
-	verifyInfo, err := client.Verify(params)
-	if err != nil || !verifyInfo.VerifyStatus {
-		if _, writeErr := c.Writer.Write([]byte("fail")); writeErr != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 webhook 响应写入失败 path=%q client_ip=%s error=%q", c.Request.URL.Path, c.ClientIP(), writeErr.Error()))
-		}
-		if err != nil {
-			logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付 webhook 验签失败 path=%q client_ip=%s verify_error=%q", c.Request.URL.Path, c.ClientIP(), err.Error()))
-		} else {
-			logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付 webhook 验签失败 path=%q client_ip=%s verify_status=false", c.Request.URL.Path, c.ClientIP()))
-		}
 		return
 	}
 	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 验签成功 trade_no=%s callback_type=%s trade_status=%s client_ip=%s", verifyInfo.ServiceTradeNo, verifyInfo.Type, verifyInfo.TradeStatus, c.ClientIP()))

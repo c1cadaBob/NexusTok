@@ -29,10 +29,9 @@ export type SystemOptionsResponse = {
   data: SystemOption[]
 }
 
-export type UpdateOptionRequest = {
-  key: string
-  value: string | boolean | number
-}
+export type UpdateOptionRequest =
+  | { key: string; value: string | boolean | number }
+  | { key: 'payment_setting.epay'; value: Record<string, string> }
 
 export type UpdateOptionResponse = {
   success: boolean
@@ -425,6 +424,8 @@ export type BillingSettings = {
   PayAddress: string
   EpayId: string
   EpayKey: string
+  'payment_setting.epay_sign_type': 'MD5' | 'RSA'
+  'payment_setting.epay_platform_public_key': string
   Price: number
   MinTopUp: number
   CustomCallbackAddress: string

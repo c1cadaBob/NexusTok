@@ -126,3 +126,40 @@ export function getJsonError(
     return formatJsonError(error, trimmed)
   }
 }
+
+type EpaySettings = {
+  PayAddress: string
+  EpayId: string
+  EpayKey: string
+  EpaySignType: 'MD5' | 'RSA'
+  EpayMerchantPrivateKey: string
+  EpayPlatformPublicKey: string
+}
+
+// 一次提交商户与签名配置，忽略隐藏的密钥和留空的私钥。
+export function buildEpayUpdate(values: EpaySettings, initial: EpaySettings) {
+  const fields: Record<string, string> = {}
+  const address = removeTrailingSlash(values.PayAddress)
+  if (address !== removeTrailingSlash(initial.PayAddress)) {
+    fields.PayAddress = address
+  }
+  if (values.EpayId.trim() !== initial.EpayId.trim()) {
+    fields.EpayId = values.EpayId.trim()
+  }
+  if (values.EpaySignType !== initial.EpaySignType) {
+    fields['payment_setting.epay_sign_type'] = values.EpaySignType
+  }
+  if (values.EpaySignType === 'RSA') {
+    const privateKey = values.EpayMerchantPrivateKey.trim()
+    if (privateKey) {
+      fields['payment_setting.epay_merchant_private_key'] = privateKey
+    }
+    const publicKey = values.EpayPlatformPublicKey.trim()
+    if (publicKey !== initial.EpayPlatformPublicKey.trim()) {
+      fields['payment_setting.epay_platform_public_key'] = publicKey
+    }
+  } else if (values.EpayKey.trim()) {
+    fields.EpayKey = values.EpayKey.trim()
+  }
+  return Object.keys(fields).length > 0 ? fields : null
+}

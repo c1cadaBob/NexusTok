@@ -26,6 +26,7 @@ import { toast } from 'sonner'
 import * as z from 'zod'
 
 import { JsonCodeEditor } from '@/components/json-code-editor'
+import { PasswordInput } from '@/components/password-input'
 import { RiskAcknowledgementDialog } from '@/components/risk-acknowledgement-dialog'
 import {
   Alert,
@@ -44,8 +45,16 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { Textarea } from '@/components/ui/textarea'
 import { handleServerError } from '@/lib/handle-server-error'
 import { cn } from '@/lib/utils'
 
@@ -64,6 +73,7 @@ import { AmountOptionsVisualEditor } from './amount-options-visual-editor'
 import { CreemProductsVisualEditor } from './creem-products-visual-editor'
 import { PaymentMethodsVisualEditor } from './payment-methods-visual-editor'
 import {
+  buildEpayUpdate,
   formatJsonForEditor,
   getJsonError,
   normalizeJsonForComparison,
@@ -103,6 +113,9 @@ const paymentSchema = z.object({
   }, 'Provide a valid callback URL starting with http:// or https://'),
   EpayId: z.string(),
   EpayKey: z.string(),
+  EpaySignType: z.enum(['MD5', 'RSA']),
+  EpayMerchantPrivateKey: z.string(),
+  EpayPlatformPublicKey: z.string(),
   Price: z.coerce.number().min(0),
   MinTopUp: z.coerce.number().min(0),
   CustomCallbackAddress: z
@@ -419,9 +432,6 @@ export function PaymentSettingsSection({
 
   const onSubmit = async (values: PaymentFormValues) => {
     const sanitized = {
-      PayAddress: removeTrailingSlash(values.PayAddress),
-      EpayId: values.EpayId.trim(),
-      EpayKey: values.EpayKey.trim(),
       Price: values.Price,
       MinTopUp: values.MinTopUp,
       CustomCallbackAddress: removeTrailingSlash(values.CustomCallbackAddress),
@@ -461,9 +471,6 @@ export function PaymentSettingsSection({
     }
 
     const initial = {
-      PayAddress: removeTrailingSlash(initialRef.current.PayAddress),
-      EpayId: initialRef.current.EpayId.trim(),
-      EpayKey: initialRef.current.EpayKey.trim(),
       Price: initialRef.current.Price,
       MinTopUp: initialRef.current.MinTopUp,
       CustomCallbackAddress: removeTrailingSlash(
@@ -509,17 +516,7 @@ export function PaymentSettingsSection({
 
     const updates: Array<{ key: string; value: string | number | boolean }> = []
 
-    if (sanitized.PayAddress !== initial.PayAddress) {
-      updates.push({ key: 'PayAddress', value: sanitized.PayAddress })
-    }
-
-    if (sanitized.EpayId !== initial.EpayId) {
-      updates.push({ key: 'EpayId', value: sanitized.EpayId })
-    }
-
-    if (sanitized.EpayKey && sanitized.EpayKey !== initial.EpayKey) {
-      updates.push({ key: 'EpayKey', value: sanitized.EpayKey })
-    }
+    const epay = buildEpayUpdate(values, initialRef.current)
 
     if (sanitized.Price !== initial.Price) {
       updates.push({ key: 'Price', value: sanitized.Price })
@@ -709,9 +706,24 @@ export function PaymentSettingsSection({
       waffoPancakeSelection.storeID !== waffoPancakeSavedBinding.storeID ||
       waffoPancakeSelection.productID !== waffoPancakeSavedBinding.productID
 
-    if (updates.length === 0 && !hasWaffoPancakeChanges) {
+    if (!epay && updates.length === 0 && !hasWaffoPancakeChanges) {
       toast.info(t('No changes to save'))
       return
+    }
+
+    if (epay) {
+      try {
+        await updateOption.mutateAsync({
+          key: 'payment_setting.epay',
+          value: epay,
+        })
+      } catch {
+        // 更新钩子已显示错误，保留输入供修正。
+        return
+      }
+      form.resetField('EpayMerchantPrivateKey')
+      form.resetField('EpayKey')
+      updateOption.reset()
     }
 
     for (const update of updates) {
@@ -1229,28 +1241,124 @@ export function PaymentSettingsSection({
 
                   <FormField
                     control={form.control}
-                    name='EpayKey'
+                    name='EpaySignType'
                     render={({ field }) => (
                       <FormItem>
-                        <FormLabel>{t('Epay secret key')}</FormLabel>
-                        <FormControl>
-                          <Input
-                            type='password'
-                            placeholder={t('Enter new key to update')}
-                            autoComplete='new-password'
-                            {...field}
-                            onChange={(event) =>
-                              field.onChange(event.target.value)
-                            }
-                          />
-                        </FormControl>
+                        <FormLabel>{t('Signature type')}</FormLabel>
+                        <Select
+                          value={field.value}
+                          onValueChange={(value) => {
+                            if (!value) return
+                            form.resetField('EpayKey')
+                            form.resetField('EpayMerchantPrivateKey')
+                            field.onChange(value)
+                          }}
+                        >
+                          <FormControl>
+                            <SelectTrigger className='w-full'>
+                              <SelectValue />
+                            </SelectTrigger>
+                          </FormControl>
+                          <SelectContent>
+                            <SelectItem value='MD5'>MD5</SelectItem>
+                            <SelectItem value='RSA'>RSA</SelectItem>
+                          </SelectContent>
+                        </Select>
                         <FormDescription>
-                          {t('Leave blank unless rotating the secret')}
+                          {t(
+                            'Match your Epay merchant settings. Settle pending orders before switching signature types.'
+                          )}
                         </FormDescription>
                         <FormMessage />
                       </FormItem>
                     )}
                   />
+                  {currentFormValues.EpaySignType === 'RSA' ? (
+                    <>
+                      <FormField
+                        control={form.control}
+                        name='EpayMerchantPrivateKey'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Merchant private key')}</FormLabel>
+                            <FormControl>
+                              <PasswordInput
+                                {...field}
+                                autoComplete='new-password'
+                                placeholder={t(
+                                  'Leave blank to keep the existing key'
+                                )}
+                                onPaste={(event) => {
+                                  const text = event.clipboardData
+                                    .getData('text')
+                                    .trim()
+                                  if (!text.startsWith('-----BEGIN')) return
+                                  event.preventDefault()
+                                  field.onChange(
+                                    text
+                                      .replace(
+                                        /^-----BEGIN (RSA )?PRIVATE KEY-----/,
+                                        ''
+                                      )
+                                      .replace(
+                                        /-----END (RSA )?PRIVATE KEY-----$/,
+                                        ''
+                                      )
+                                      .trim()
+                                  )
+                                }}
+                              />
+                            </FormControl>
+                            <FormDescription>
+                              {t(
+                                'Use a 2048-bit or larger RSA key in PEM or Base64 format.'
+                              )}
+                            </FormDescription>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                      <FormField
+                        control={form.control}
+                        name='EpayPlatformPublicKey'
+                        render={({ field }) => (
+                          <FormItem>
+                            <FormLabel>{t('Platform public key')}</FormLabel>
+                            <FormControl>
+                              <Textarea
+                                {...field}
+                                autoComplete='off'
+                                spellCheck={false}
+                                rows={4}
+                              />
+                            </FormControl>
+                            <FormMessage />
+                          </FormItem>
+                        )}
+                      />
+                    </>
+                  ) : (
+                    <FormField
+                      control={form.control}
+                      name='EpayKey'
+                      render={({ field }) => (
+                        <FormItem>
+                          <FormLabel>{t('Epay secret key')}</FormLabel>
+                          <FormControl>
+                            <PasswordInput
+                              placeholder={t('Enter new key to update')}
+                              autoComplete='new-password'
+                              {...field}
+                            />
+                          </FormControl>
+                          <FormDescription>
+                            {t('Leave blank unless rotating the secret')}
+                          </FormDescription>
+                          <FormMessage />
+                        </FormItem>
+                      )}
+                    />
+                  )}
                 </div>
               </div>
             </TabsContent>

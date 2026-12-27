@@ -62,6 +62,8 @@ const defaultBillingSettings: BillingSettings = {
   PayAddress: '',
   EpayId: '',
   EpayKey: '',
+  'payment_setting.epay_sign_type': 'MD5',
+  'payment_setting.epay_platform_public_key': '',
   Price: 7.3,
   MinTopUp: 1,
   CustomCallbackAddress: '',

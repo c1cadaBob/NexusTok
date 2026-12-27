@@ -796,3 +796,9 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 **变更前** 内存索引只收录可用父渠道，普通能力查询也按启用状态过滤。无候选时无法据此判断模型是否配置。
 
 **变更后** 缓存开启和关闭时均在首次普通选渠无结果且未报错后核对主库。先按分组和模型查询 `abilities`，包含禁用记录，并在应用层精确复核名称以消除数据库排序规则的影响。未命中再读取平台父渠道的类型、分组、模型与模型映射，按分组匹配。任一核对出错返回 503。成功选渠无额外配置查询，核对不写库、不触发同步，也不涉及日志库、表结构或后台任务。
+
+## 2026-12-27 易支付签名和商户校验
+
+**变更前** 易支付参数逐个写入，无法把商户与签名材料一起切换。
+
+**变更后** Root 通过 `PUT /api/option/` 的 `payment_setting.epay` 对象提交变更项，限 PayAddress、EpayId、EpayKey 和 payment_setting 下的 epay_sign_type、epay_merchant_private_key、epay_platform_public_key。校验合并值后复用 UpdateOptionsBulk 事务，提交后一次发布到进程缓存。其他节点沿用定时刷新，存在刷新时间差。RSA 公私钥至少 2048 位，支持 PEM 和 Base64。公钥规范化为 PKCS#1 Base64，私钥用现有凭据加密函数保存，所有节点必须使用同一持久化 CRYPTO_SECRET，未单独设置时沿用会话密钥。更换加密密钥前应安排重新录入，解密失败将停用 RSA 支付。没有新增表或列。

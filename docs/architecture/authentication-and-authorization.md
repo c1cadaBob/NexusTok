@@ -549,3 +549,11 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 **变更前** 微信登录与绑定可能返回第三方错误原文。自定义 OAuth 的 Discovery 查询可能回显服务地址和失败响应体。日志权限仅限制可见字段，仍可能显示连接细节。
 
 **变更后** 微信授权码服务明确拒绝或未返回用户标识时使用固定提示，连接错误经过通用处理。`POST /api/custom-oauth-provider/discovery` 仍由 `RootAuth` 保护，连接和解析失败使用固定提示，非成功响应只附带 HTTP 状态码。登录、会话和绑定权限未变。个人、令牌、管理员和超级管理员的使用日志保留[原有可见范围](data-cache-and-background-jobs.md)，均过滤诊断内容。
+
+## 2026-12-27 易支付签名和商户校验
+
+**变更前** 易支付只支持原有 MD5 密钥，三个入口分别验签。
+
+**变更后** `router/api-router.go` 保留 GET 和 POST 的 `/api/user/epay/notify`、`/api/subscription/epay/notify` 和 `/api/subscription/epay/return`，POST 沿用匿名请求体限制。服务端按当前配置固定算法，拒绝重复参数、无效签名、RSA 签名超时或商户不符。失败返回 fail 或跳转失败页。管理员设置继续使用 RootAuth，管理审计只记配置项名称，私钥不回显。
+
+参照 OWASP [认证](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话管理](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[第三方支付](https://cheatsheetseries.owasp.org/cheatsheets/Third_Party_Payment_Gateway_Integration_Cheat_Sheet.html) 和 ASVS 5.0.0 的 V2.3.3、V11.6.1、V15.4.1、V16.2.5。现有 MD5 仅用于兼容，仍允许通过已验签的订阅同步返回履约，未新增网关主动查单或独立二次认证，不代表全项合规。

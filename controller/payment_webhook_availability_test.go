@@ -3,11 +3,17 @@ package controller
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/base64"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/c1cadaBob/NexusTok/common"
@@ -558,4 +564,173 @@ func TestPaymentInfoOnlyOffersAvailableMethods(t *testing.T) {
 	assert.Equal(t, "stripe", result.Data.Methods[0]["type"])
 	assert.Equal(t, "9", result.Data.Methods[0]["min_topup"])
 	assert.Equal(t, "alipay", operation_setting.PayMethods[0]["type"])
+}
+
+func TestEpayRSA(t *testing.T) {
+	db, user := setupPaymentOrders(t)
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	confirmPaymentComplianceForTest(t)
+	original, oldMap := *operation_setting.GetPaymentSetting(), common.OptionMap
+	addr, id, key, methods := operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey, operation_setting.PayMethods
+	t.Cleanup(func() {
+		*operation_setting.GetPaymentSetting(), common.OptionMap = original, oldMap
+		operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey, operation_setting.PayMethods = addr, id, key, methods
+	})
+	common.OptionMap = map[string]string{}
+	operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey = "https://pay.example.com", "local", "fixture"
+	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
+	const mode = operation_setting.EpaySignTypeOptionKey
+	const private = operation_setting.EpayMerchantPrivateKeyOptionKey
+	const public = operation_setting.EpayPlatformPublicKeyOptionKey
+	pair := func() (string, string) {
+		k, err := rsa.GenerateKey(rand.Reader, 2048)
+		require.NoError(t, err)
+		return base64.StdEncoding.EncodeToString(x509.MarshalPKCS1PrivateKey(k)), base64.StdEncoding.EncodeToString(x509.MarshalPKCS1PublicKey(&k.PublicKey))
+	}
+	merchantPriv, merchantPub := pair()
+	platformPriv, platformPub := pair()
+	save := func(fields map[string]string) bool {
+		payload, err := common.Marshal(OptionUpdateRequest{Key: "payment_setting.epay", Value: fields})
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/option/", bytes.NewReader(payload))
+		c.Set("id", user.Id)
+		c.Set("role", common.RoleRootUser)
+		UpdateOption(c)
+		var resp struct{ Success bool }
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp))
+		assert.NotContains(t, rec.Body.String(), merchantPriv)
+		return resp.Success
+	}
+	require.Error(t, model.UpdateOption(mode, "unknown"))
+	require.Error(t, model.UpdateOption(mode, "RSA"))
+	assert.False(t, save(map[string]string{private: merchantPriv, public: "invalid", mode: "RSA"}))
+	assert.False(t, save(map[string]string{private: "invalid", public: platformPub, mode: "RSA"}))
+	assert.False(t, save(map[string]string{"payment_setting.compliance_confirmed": "true"}))
+	var count int64
+	require.NoError(t, db.Model(&model.Option{}).Count(&count).Error)
+	assert.Zero(t, count)
+	require.True(t, save(map[string]string{private: merchantPriv, public: platformPub, mode: "RSA"}))
+	require.Error(t, model.UpdateOption(private, ""))
+	require.Error(t, model.UpdateOption(public, ""))
+	var stored model.Option
+	require.NoError(t, db.First(&stored, model.Option{Key: private}).Error)
+	require.NotEmpty(t, stored.Value)
+	assert.NotContains(t, stored.Value, merchantPriv)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/option/", nil)
+	GetOptions(c)
+	assert.NotContains(t, rec.Body.String(), private)
+	assert.NotContains(t, rec.Body.String(), merchantPriv)
+	assert.NotContains(t, rec.Body.String(), stored.Value)
+	assert.Contains(t, rec.Body.String(), platformPub)
+	assert.Contains(t, rec.Body.String(), mode)
+	require.True(t, isEpayWebhookEnabled())
+	client := GetEpayClient()
+	require.NotNil(t, client)
+	link, params, err := client.Purchase(&epay.PurchaseArgs{Type: "alipay", ServiceTradeNo: "rsa_order", Money: "9.90", NotifyUrl: &url.URL{Path: "/notify"}, ReturnUrl: &url.URL{Path: "/return"}})
+	require.NoError(t, err)
+	assert.Equal(t, "https://pay.example.com/api/pay/submit", link)
+	assert.Equal(t, "RSA", params["sign_type"])
+	platform, err := epay.NewClient(&epay.Config{SignType: epay.SignTypeRSA, PartnerID: "local", MerchantPrivateKey: platformPriv, PlatformPublicKey: merchantPub}, operation_setting.PayAddress)
+	require.NoError(t, err)
+	verified, err := platform.Verify(params)
+	require.NoError(t, err)
+	require.True(t, verified.VerifyStatus)
+	order := model.TopUp{UserId: user.Id, TradeNo: "rsa_order", Money: 9.90, PaymentProvider: model.PaymentProviderEpay, Status: common.TopUpStatusPending, CreditQuota: new(501)}
+	require.NoError(t, order.Insert())
+	plan := model.SubscriptionPlan{Title: "易支付套餐", PriceAmount: 9.90, DurationUnit: "day", DurationValue: 1, Enabled: true}
+	require.NoError(t, db.Create(&plan).Error)
+	model.InvalidateSubscriptionPlanCache(plan.Id)
+	t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
+	sub := model.SubscriptionOrder{UserId: user.Id, PlanId: plan.Id, TradeNo: "rsa_sub", Money: 9.90, PaymentProvider: model.PaymentProviderEpay, Status: common.TopUpStatusPending}
+	require.NoError(t, sub.Insert())
+	for _, endpoint := range []struct {
+		path, trade string
+		handle      gin.HandlerFunc
+		redirect    bool
+	}{
+		{"/api/user/epay/notify", order.TradeNo, EpayNotify, false},
+		{"/api/subscription/epay/notify", sub.TradeNo, SubscriptionEpayNotify, false},
+		{"/api/subscription/epay/return", sub.TradeNo, SubscriptionEpayReturn, true},
+	} {
+		deliver := func(method string, fields map[string]string, result string) {
+			t.Helper()
+			query := url.Values{}
+			for k, v := range fields {
+				query.Set(k, v)
+			}
+			r := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(r)
+			if method == http.MethodPost {
+				ctx.Request = httptest.NewRequest(method, endpoint.path, bytes.NewBufferString(query.Encode()))
+				ctx.Request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			} else {
+				ctx.Request = httptest.NewRequest(method, endpoint.path+"?"+query.Encode(), nil)
+			}
+			endpoint.handle(ctx)
+			ctx.Writer.WriteHeaderNow()
+			if endpoint.redirect {
+				assert.Equal(t, http.StatusFound, r.Code)
+				assert.Equal(t, paymentReturnPath("/wallet?pay="+result), r.Header().Get("Location"))
+			} else {
+				assert.Equal(t, result, r.Body.String())
+			}
+		}
+		payload := map[string]string{"out_trade_no": endpoint.trade, "money": "9.90", "trade_status": epay.StatusTradeSuccess, "type": "alipay"}
+		for _, pid := range []string{"other", "", " local"} {
+			platform.Config.PartnerID = pid
+			signed, err := platform.SignParams(payload)
+			require.NoError(t, err)
+			if pid == "" {
+				delete(signed, "pid")
+			}
+			deliver(http.MethodGet, signed, "fail")
+		}
+		platform.Config.PartnerID = "local"
+		deliver(http.MethodPost, epay.GenerateParams(maps.Clone(payload), operation_setting.EpayKey), "fail")
+		var expired map[string]string
+		synctest.Test(t, func(t *testing.T) {
+			var err error
+			expired, err = platform.SignParams(payload)
+			require.NoError(t, err)
+		})
+		deliver(http.MethodGet, expired, "fail")
+		signed, err := platform.SignParams(payload)
+		require.NoError(t, err)
+		tampered := maps.Clone(signed)
+		tampered["money"] = "10.00"
+		deliver(http.MethodPost, tampered, "fail")
+		payload["trade_status"] = "WAIT_BUYER_PAY"
+		waiting, err := platform.SignParams(payload)
+		require.NoError(t, err)
+		switch {
+		case endpoint.redirect:
+			deliver(http.MethodGet, waiting, "pending")
+		case endpoint.trade == order.TradeNo:
+			deliver(http.MethodPost, waiting, "success")
+		default:
+			deliver(http.MethodPost, waiting, "fail")
+		}
+		if endpoint.trade == order.TradeNo {
+			assert.Equal(t, common.TopUpStatusPending, model.GetTopUpByTradeNo(order.TradeNo).Status)
+		} else if !endpoint.redirect {
+			assert.Equal(t, common.TopUpStatusPending, model.GetSubscriptionOrderByTradeNo(sub.TradeNo).Status)
+		}
+		deliver(http.MethodGet, signed, "success")
+		deliver(http.MethodPost, signed, "success")
+	}
+	require.NoError(t, db.First(&user, user.Id).Error)
+	assert.Equal(t, 504, user.Quota)
+	require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ?", user.Id).Count(&count).Error)
+	assert.Equal(t, int64(1), count)
+	require.NoError(t, db.Migrator().DropTable(&model.Option{}))
+	require.Error(t, model.UpdateOption(mode, "MD5"))
+	assert.Equal(t, "RSA", operation_setting.GetPaymentSetting().EpaySignType)
+	operation_setting.GetPaymentSetting().EpayMerchantPrivateKey = "invalid"
+	assert.False(t, isEpayWebhookEnabled())
+	operation_setting.GetPaymentSetting().EpaySignType = "unknown"
+	assert.Nil(t, GetEpayClient())
 }
