@@ -390,3 +390,9 @@ DSN、密码、Token、Cookie、API Key、Authorization 和上游 URL。定向�
 **变更前** 主服务的异常恢复代码可能把异常值拼入响应，另有恢复中间件打印堆栈。
 
 **变更后** `main.go` 在请求 ID 中间件外层统一挂载 `middleware.RelayPanicRecover`。请求处理发生异常时终止后续处理，内部记录可用的请求 ID、异常类型、源码文件名和行号。尚未写入响应时返回 HTTP 500，错误类型为 `new_api_panic`，提示为 `Internal server error`。已开始输出时不再追加 JSON。后台协程和进程启动不经过这个 HTTP 中间件。
+
+## 2026-12-27 宿主编解码器与正则
+
+**变更前** 宿主在 `common/json.go` 注入标准库 JSON，业务 Go 正则使用标准库，按路径取字段需要先准备完整字节。
+
+**变更后** `common` 通过原 `kitutil.SetCodec` 注入 `moego/json`，按需读取请求字段使用 `moego/ojson`。原有独立路径查询与修改仍可用 gjson、sjson。两模块的 Go 业务正则使用 `moego/regexp`，依赖统一锁定 `v0.1.0-alpha.6`。独立 relaykit 的默认 JSON 编解码器仍为标准库。第三方声明见[许可证清单](../../THIRD-PARTY-LICENSES.md)，无 AVX 验证边界见[第九阶段记录](../new-api-updates-2026-11-08.md#第九阶段验证记录)。

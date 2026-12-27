@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/MoeForge/moego/regexp"
 	"github.com/c1cadaBob/NexusTok/common"
 	kitreasoning "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/reasoning"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"

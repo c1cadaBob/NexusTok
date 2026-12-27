@@ -1,7 +1,4 @@
-// Package kitutil holds the dependency-free helpers shared by the conversion
-// kit packages (dto, types, relayconvert). It moved out of the host's common
-// package as part of the relaykit extraction; common re-exports these for
-// host code.
+// Package kitutil 提供 DTO、类型和协议转换共用的工具，独立于宿主模块。
 package kitutil
 
 import (
@@ -56,6 +53,14 @@ func SetCodec(c Codec) {
 }
 
 func Unmarshal(data []byte, v any) error {
+	return codec.Unmarshal(data, v)
+}
+
+// UnmarshalNoCopy 允许编解码器借用只读输入，未实现该接口时仍使用常规解码。
+func UnmarshalNoCopy(data []byte, v any) error {
+	if borrowing, ok := codec.(interface{ UnmarshalNoCopy([]byte, any) error }); ok {
+		return borrowing.UnmarshalNoCopy(data, v)
+	}
 	return codec.Unmarshal(data, v)
 }
 

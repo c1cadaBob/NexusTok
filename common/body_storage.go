@@ -8,13 +8,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/MoeForge/moego/ojson"
 )
 
 // BodyStorage 请求体存储接口
 type BodyStorage interface {
 	io.ReadSeeker
+	io.ReaderAt
 	io.Closer
-	// Bytes 获取全部内容
+	// Bytes 返回只读数据。修改时应新建存储，已经解码的值可能仍引用原始字节。
 	Bytes() ([]byte, error)
 	// Size 获取数据大小
 	Size() int64
@@ -35,6 +38,18 @@ type ReplayableBody interface {
 	io.Reader
 	Size() int64
 	NewReader() (io.ReadCloser, error)
+}
+
+// ReadBodyJSONFields 返回独立的字段值。磁盘上的简单路径通过分段读取解析。
+func ReadBodyJSONFields(storage BodyStorage, paths ...string) ([]ojson.Result, error) {
+	if storage.IsDisk() {
+		return ojson.GetManyReaderAt(storage, storage.Size(), paths...)
+	}
+	data, err := storage.Bytes()
+	if err != nil {
+		return nil, err
+	}
+	return ojson.GetManyBytes(data, paths...), nil
 }
 
 // ErrStorageClosed 存储已关闭错误
@@ -68,6 +83,13 @@ func (m *memoryStorage) Read(p []byte) (n int, err error) {
 	return m.reader.Read(p)
 }
 
+func (m *memoryStorage) ReadAt(p []byte, off int64) (int, error) {
+	if atomic.LoadInt32(&m.closed) == 1 {
+		return 0, ErrStorageClosed
+	}
+	return m.reader.ReadAt(p, off)
+}
+
 func (m *memoryStorage) Seek(offset int64, whence int) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -92,7 +114,7 @@ func (m *memoryStorage) Bytes() ([]byte, error) {
 	if atomic.LoadInt32(&m.closed) == 1 {
 		return nil, ErrStorageClosed
 	}
-	return m.data, nil
+	return m.data[:len(m.data):len(m.data)], nil
 }
 
 func (m *memoryStorage) NewReader() (io.ReadCloser, error) {
@@ -202,6 +224,13 @@ func (d *diskStorage) Read(p []byte) (n int, err error) {
 	return d.file.Read(p)
 }
 
+func (d *diskStorage) ReadAt(p []byte, off int64) (int, error) {
+	if atomic.LoadInt32(&d.closed) == 1 {
+		return 0, ErrStorageClosed
+	}
+	return d.file.ReadAt(p, off)
+}
+
 func (d *diskStorage) Seek(offset int64, whence int) (int64, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -230,29 +259,11 @@ func (d *diskStorage) Bytes() ([]byte, error) {
 		return nil, ErrStorageClosed
 	}
 
-	// 保存当前位置
-	currentPos, err := d.file.Seek(0, io.SeekCurrent)
-	if err != nil {
-		return nil, err
-	}
-
-	// 移动到开头
-	if _, err := d.file.Seek(0, io.SeekStart); err != nil {
-		return nil, err
-	}
-
-	// 读取全部内容
+	// 需要完整快照时也不移动共享游标。
 	data := make([]byte, d.size)
-	_, err = io.ReadFull(d.file, data)
-	if err != nil {
+	if _, err := d.file.ReadAt(data, 0); err != nil {
 		return nil, err
 	}
-
-	// 恢复位置
-	if _, err := d.file.Seek(currentPos, io.SeekStart); err != nil {
-		return nil, err
-	}
-
 	return data, nil
 }
 
@@ -282,7 +293,7 @@ func (d *diskStorage) IsDisk() bool {
 	return true
 }
 
-// CreateBodyStorage 根据数据大小创建合适的存储
+// CreateBodyStorage 接管传入字节，调用方不得再修改原数组。
 func CreateBodyStorage(data []byte) (BodyStorage, error) {
 	size := int64(len(data))
 	threshold := GetDiskCacheThresholdBytes()
@@ -307,11 +318,21 @@ func CreateBodyStorage(data []byte) (BodyStorage, error) {
 func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes int64) (BodyStorage, error) {
 	threshold := GetDiskCacheThresholdBytes()
 
-	// 如果启用了磁盘缓存且内容长度超过阈值，直接使用磁盘存储
-	if IsDiskCacheEnabled() &&
-		contentLength > 0 &&
-		contentLength >= threshold &&
-		IsDiskCacheAvailable(contentLength) {
+	disk := contentLength > 0 && contentLength >= threshold && IsDiskCacheAvailable(contentLength)
+	// 分块请求和解压后的请求长度未知。磁盘余量足够容纳上限时，只缓冲到落盘阈值。
+	if contentLength <= 0 && threshold >= 0 && threshold <= maxBytes && IsDiskCacheAvailable(maxBytes) {
+		prefix, err := io.ReadAll(io.LimitReader(reader, threshold))
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(prefix)) < threshold {
+			IncrementMemoryCacheHits()
+			return newMemoryStorage(prefix), nil
+		}
+		reader = io.MultiReader(bytes.NewReader(prefix), reader)
+		disk = true
+	}
+	if disk {
 		storage, err := newDiskStorageFromReader(reader, maxBytes, GetDiskCachePath())
 		if err != nil {
 			if IsRequestBodyTooLargeError(err) {
@@ -348,11 +369,8 @@ func CreateBodyStorageFromReader(reader io.Reader, contentLength int64, maxBytes
 }
 
 type replayableBodyReader struct {
+	io.Reader
 	storage BodyStorage
-}
-
-func (r replayableBodyReader) Read(p []byte) (int, error) {
-	return r.storage.Read(p)
 }
 
 func (r replayableBodyReader) Size() int64 {
@@ -363,11 +381,10 @@ func (r replayableBodyReader) NewReader() (io.ReadCloser, error) {
 	return r.storage.NewReader()
 }
 
-// NewReplayableBodyReader exposes the replay capabilities of storage without
-// exposing io.Closer. This keeps ownership of the storage lifecycle with the
-// caller instead of allowing net/http to close it as the request body.
+// NewReplayableBodyReader 即使由适配器直接读取也拥有独立位置，不转交存储关闭权。
+// HTTP 传输层仍通过 NewReader 持有可单独关闭的读取器。
 func NewReplayableBodyReader(storage BodyStorage) ReplayableBody {
-	return replayableBodyReader{storage: storage}
+	return replayableBodyReader{Reader: io.NewSectionReader(storage, 0, storage.Size()), storage: storage}
 }
 
 // CleanupOldCacheFiles 清理旧的缓存文件（用于启动时清理残留）

@@ -10,7 +10,6 @@ import (
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
-	"github.com/c1cadaBob/NexusTok/logger"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	"github.com/c1cadaBob/NexusTok/relay/helper"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
@@ -52,6 +51,11 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
+		if !strings.Contains(c.Request.Header.Get("Content-Type"), gin.MIMEMultipartPOSTForm) {
+			if err := validateOutboundImageCount(storage, nil, info.ApiType, imageReq.N); err != nil {
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
+		}
 		requestBody = common.NewReplayableBodyReader(storage)
 	} else {
 		convertedRequest, err := adaptor.ConvertImageRequest(c, info, *request)
@@ -81,7 +85,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 				}
 			}
 
-			logger.LogDebug(c, "image request body: %s", jsonData)
+			if err := validateOutboundImageCount(nil, jsonData, info.ApiType, imageReq.N); err != nil {
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			}
 			body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
 			if err != nil {
 				return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
@@ -155,5 +161,61 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	}
 
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), logContent)
+	return nil
+}
+
+// 请求入口将零值按一张处理。这里保留零值表示字段缺失，以识别重复的数量字段。
+type outboundImageCount uint
+
+func (n *outboundImageCount) UnmarshalJSON(data []byte) error {
+	if *n != 0 {
+		return errors.New("n must be provided once")
+	}
+	var value uint
+	if err := common.Unmarshal(data, &value); err != nil || value > dto.MaxImageN {
+		return fmt.Errorf("n must be an integer between 1 and %d", dto.MaxImageN)
+	}
+	*n = outboundImageCount(max(value, 1))
+	return nil
+}
+
+// 本站在渠道转换前按入口数量预扣，不能让透传或参数覆盖悄悄改变计费数量。
+func validateOutboundImageCount(storage common.BodyStorage, data []byte, apiType int, requested *uint) error {
+	type counts struct {
+		N outboundImageCount `json:"n"`
+	}
+	var outbound struct {
+		counts
+		Parameters counts `json:"parameters"`
+	}
+	var target any = &outbound.counts
+	if apiType == constant.APITypeAli {
+		target = &outbound
+	}
+	var err error
+	if storage != nil {
+		err = common.UnmarshalStoredJSON(storage, target, true)
+	} else {
+		err = common.UnmarshalNoCopy(data, target)
+	}
+	if err != nil {
+		return fmt.Errorf("invalid image billing parameters: %w", err)
+	}
+	expected := uint(1)
+	if requested != nil {
+		expected = max(*requested, 1)
+	}
+	// 只有明确使用 n 的协议才对缺失字段应用默认值，其他协议可能使用不同的数量字段。
+	if outbound.N == 0 && (apiType == constant.APITypeOpenAI || (storage != nil && apiType != constant.APITypeAli)) {
+		outbound.N = 1
+	}
+	if apiType == constant.APITypeAli && outbound.Parameters.N == 0 && outbound.N == 0 {
+		outbound.Parameters.N = 1
+	}
+	for _, count := range []outboundImageCount{outbound.N, outbound.Parameters.N} {
+		if count != 0 && uint(count) != expected {
+			return errors.New("outbound image count does not match the requested count")
+		}
+	}
 	return nil
 }

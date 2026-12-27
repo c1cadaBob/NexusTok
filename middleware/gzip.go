@@ -5,8 +5,8 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/andybalholm/brotli"
+	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/gin-gonic/gin"
 	"github.com/klauspost/compress/zstd"
 )
@@ -89,6 +89,9 @@ func DecompressRequestMiddleware() gin.HandlerFunc {
 
 		if decompressed {
 			c.Request.Header.Del("Content-Encoding")
+			// 原长度描述的是压缩包，不能用来决定解压后请求的存储方式。
+			c.Request.Header.Del("Content-Length")
+			c.Request.ContentLength = -1
 		}
 
 		// Continue processing the request

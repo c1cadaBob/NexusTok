@@ -2,19 +2,15 @@ package common
 
 import (
 	"bytes"
-	"encoding/json"
+	"errors"
 	"io"
 
+	"github.com/MoeForge/moego/json"
 	kitutil "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/kitutil"
 	"github.com/gin-gonic/gin/binding"
 )
 
-// hostJSONCodec is the single place where the host chooses its JSON engine.
-// Swap the implementation here (for example to sonic.ConfigStd) and every
-// common.* and kitutil.* JSON helper, including relaykit DTO (un)marshalling,
-// follows. Injected from init() rather than main() so tests run on the same
-// engine as production: common is imported by virtually every root package
-// and test binary, while main() never executes under `go test`.
+// 宿主通过 kitutil 一次注入编解码器，独立使用 relaykit 时仍默认使用标准库。
 type hostJSONCodec struct{}
 
 func (hostJSONCodec) Marshal(v any) ([]byte, error) {
@@ -23,6 +19,10 @@ func (hostJSONCodec) Marshal(v any) ([]byte, error) {
 
 func (hostJSONCodec) Unmarshal(data []byte, v any) error {
 	return json.Unmarshal(data, v)
+}
+
+func (hostJSONCodec) UnmarshalNoCopy(data []byte, v any) error {
+	return json.UnmarshalNoCopy(data, v)
 }
 
 func (hostJSONCodec) Decode(r io.Reader, v any) error {
@@ -41,12 +41,33 @@ func Unmarshal(data []byte, v any) error {
 	return kitutil.Unmarshal(data, v)
 }
 
+// UnmarshalNoCopy 允许字符串和原始 JSON 借用输入，使用期间不允许修改原字节。
+func UnmarshalNoCopy(data []byte, v any) error {
+	return kitutil.UnmarshalNoCopy(data, v)
+}
+
 func UnmarshalJsonStr(data string, v any) error {
 	return kitutil.UnmarshalJsonStr(data, v)
 }
 
 func DecodeJson(reader io.Reader, v any) error {
 	return kitutil.DecodeJson(reader, v)
+}
+
+// DecodeJsonBody 只接受一个完整的 JSON 值和可选的尾随空白。
+func DecodeJsonBody(reader io.Reader, v any) error {
+	decoder := json.NewDecoder(reader)
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	var extra struct{}
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return errors.New("multiple JSON values in request body")
+	}
+	return nil
 }
 
 // DecodeJsonWithValidation decodes JSON and applies Gin's configured binding-tag

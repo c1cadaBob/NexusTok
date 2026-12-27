@@ -259,7 +259,8 @@ func TestRequestDeepCopyOtherProtocols(t *testing.T) {
 func assertRequestCloneIsolation[T any](t *testing.T, body string, mutate func(*T)) {
 	t.Helper()
 	var src, want T
-	require.NoError(t, common.UnmarshalJsonStr(body, &src))
+	input := []byte(body)
+	require.NoError(t, common.UnmarshalNoCopy(input, &src))
 	require.NoError(t, common.UnmarshalJsonStr(body, &want))
 	clone, err := common.DeepCopy(&src)
 	require.NoError(t, err)
@@ -271,6 +272,7 @@ func assertRequestCloneIsolation[T any](t *testing.T, body string, mutate func(*
 	assert.Equal(t, string(wantJSON), string(cloneJSON), "preserve the outbound JSON")
 	mutate(clone)
 	assert.Equal(t, want, src, "a channel attempt must not mutate the original request")
+	assert.Equal(t, body, string(input), "请求转换不得修改借用的原始字节")
 	retry, err := common.DeepCopy(&src)
 	require.NoError(t, err)
 	assert.Equal(t, &want, retry)

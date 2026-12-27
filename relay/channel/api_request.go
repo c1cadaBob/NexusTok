@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/MoeForge/moego/regexp"
 	common2 "github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/logger"
 	"github.com/c1cadaBob/NexusTok/relay/common"

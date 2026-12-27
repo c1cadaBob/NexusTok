@@ -358,3 +358,14 @@ NewAPI 与 Sub2API 的管理地址和 Relay 地址分开保存：
 - Responses 的完成事件和终帧可能重复、缺少标识或使用不同的输出位置。对搜索、文件检索及计价函数，按类型和函数名分别核对逐项数、终帧数与已识别的不同调用数，取三者最大值。关联 `id`、`item_id` 和 `call_id`，匿名重复事件按位置去重。仅新增工具项不计费。
 - Gemini 单条和批量向量以请求 DTO 分流，OpenAI 向量转 Gemini 以转发模式分流。向量用量优先读取 `usageMetadata.promptTokenCount`，缺失时回退估算。
 - `controller/relay.go` 保留写出后禁止重试、错误脱敏和原路由规则。最终失败有真实用量时可独立结算，开关不修改响应体或状态码。读到上游错误帧即停止，后续帧无法参与结算。
+
+## 2026-12-27 请求体按需读取
+
+**变更前** 分发、渠道亲和与表单解析依赖整份正文。磁盘解码读取首个 JSON 值后就可能成功，适配器直接读取重放对象时仍共用存储游标。
+
+**变更后** 沿用现有中间件顺序和路由。模型分发在内存校验字节，在磁盘通过独立读取器完整校验 JSON，同时跨块统计顶层 `model`。大小写及转义等价的重复键会被拒绝，嵌套同名键不参与。仍按小写 `model`、`group` 取值并检查类型。
+
+- `common.ReadBodyJSONFields` 在磁盘使用 `ojson.GetManyReaderAt`。简单成员名与数组下标按窗口取值，复杂路径或遇到异常输入可能回读整包。取字段不能代替完整校验。
+- `relay/helper/valid_request.go` 用 `UnmarshalBodyReusableNoCopy` 允许借用只读内存。磁盘请求用独立文件读取器解码。两者只允许一个 JSON 值和尾随空白，常规流式 `DecodeJson` 保持单次读取一个值的语义。含自定义反序列化的 DTO 仍可能分配完整数据。
+- multipart 用原始 boundary 和独立读取器。通用表单转对象入口在缺少 boundary 时保留 JSON 回退。重放对象直接读取使用独立区间，HTTP 传输层由 `ApplyUpstreamBodyMetadata` 为每次发送打开独立读取器，仍由传输层负责关闭。重试先复制再修改请求。
+- 图片透传保留原文，发送前的数量检查见[能力矩阵](provider-capability-matrix.md#2026-12-27-图片出站数量检查)。

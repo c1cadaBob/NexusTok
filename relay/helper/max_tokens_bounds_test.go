@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/c1cadaBob/NexusTok/common"
 	relayconstant "github.com/c1cadaBob/NexusTok/relay/constant"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -69,4 +70,20 @@ func TestMaxTokensBounds(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "max_output_tokens is invalid")
 	})
+}
+
+func TestRejectNullRelayBody(t *testing.T) {
+	for _, embedding := range []bool{true, false} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/relay", bytes.NewBufferString("null"))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+		if embedding {
+			_, err := GetAndValidateEmbeddingRequest(c, relayconstant.RelayModeEmbeddings)
+			require.ErrorContains(t, err, "input is empty")
+		} else {
+			_, err := GetAndValidateRerankRequest(c)
+			require.ErrorContains(t, err, "query is empty")
+		}
+	}
 }

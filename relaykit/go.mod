@@ -3,6 +3,7 @@ module github.com/c1cadaBob/NexusTok/relaykit
 go 1.26.6
 
 require (
+	github.com/MoeForge/moego v0.1.0-alpha.6
 	github.com/google/uuid v1.6.0
 	github.com/samber/lo v1.53.0
 	github.com/stretchr/testify v1.11.1

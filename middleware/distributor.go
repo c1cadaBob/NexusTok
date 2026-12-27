@@ -22,8 +22,8 @@ import (
 	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/c1cadaBob/NexusTok/setting/ratio_setting"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 )
 
 type ModelRequest struct {
@@ -322,18 +322,37 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	if err != nil {
 		return nil, err
 	}
-	requestBody, err := storage.Bytes()
+	var keys jsonModelKeyCounter
+	if storage.IsDisk() {
+		reader, err := storage.NewReader()
+		if err != nil {
+			return nil, err
+		}
+		defer reader.Close()
+		valid, err := ojson.ValidReader(io.TeeReader(reader, &keys))
+		if err != nil {
+			return nil, err
+		}
+		if !valid {
+			return nil, errors.New("invalid JSON request body")
+		}
+	} else {
+		requestBody, err := storage.Bytes()
+		if err != nil {
+			return nil, err
+		}
+		if !ojson.ValidBytes(requestBody) {
+			return nil, errors.New("invalid JSON request body")
+		}
+		_, _ = keys.Write(requestBody)
+	}
+	if keys.count > 1 {
+		return nil, errors.New("model must be provided once")
+	}
+	values, err := common.ReadBodyJSONFields(storage, "model", "group")
 	if err != nil {
 		return nil, err
 	}
-	if !gjson.ValidBytes(requestBody) {
-		return nil, errors.New("invalid JSON request body")
-	}
-	if countTopLevelJSONKey(requestBody, "model") > 1 {
-		return nil, errors.New("model must be provided once")
-	}
-
-	values := gjson.GetManyBytes(requestBody, "model", "group")
 	model, err := getJSONStringValue(values[0], "model")
 	if err != nil {
 		return nil, err
@@ -354,69 +373,80 @@ func getModelFromJSONBody(c *gin.Context) (*ModelRequest, error) {
 	}, nil
 }
 
-func countTopLevelJSONKey(data []byte, target string) int {
-	depth := 0
-	inString := false
-	escaped := false
-	stringStart := 0
-	expectingKey := false
-	count := 0
-	for index, current := range data {
-		if inString {
-			if escaped {
-				escaped = false
+// 完整校验 JSON 时统计顶层 model。五个字符全部转义时，含引号最多占 32 字节。
+type jsonModelKeyCounter struct {
+	depth        int
+	rootObject   bool
+	inString     bool
+	escaped      bool
+	expectingKey bool
+	isKey        bool
+	key          [32]byte
+	keyLen       int
+	count        int
+}
+
+func (c *jsonModelKeyCounter) Write(data []byte) (int, error) {
+	for _, current := range data {
+		if c.inString {
+			if c.isKey {
+				if c.keyLen < len(c.key) {
+					c.key[c.keyLen] = current
+				}
+				c.keyLen++
+			}
+			if c.escaped {
+				c.escaped = false
 				continue
 			}
 			if current == '\\' {
-				escaped = true
+				c.escaped = true
 				continue
 			}
 			if current != '"' {
 				continue
 			}
-			inString = false
-			if depth == 1 && expectingKey {
-				key := string(data[stringStart:index])
-				var decodedKey string
-				if common.Unmarshal(data[stringStart-1:index+1], &decodedKey) == nil {
-					key = decodedKey
+			c.inString = false
+			if c.isKey {
+				var key string
+				if c.keyLen <= len(c.key) && common.Unmarshal(c.key[:c.keyLen], &key) == nil && strings.EqualFold(key, "model") {
+					c.count++
 				}
-				cursor := index + 1
-				for cursor < len(data) && (data[cursor] == ' ' || data[cursor] == '\t' || data[cursor] == '\r' || data[cursor] == '\n') {
-					cursor++
-				}
-				if cursor < len(data) && data[cursor] == ':' && key == target {
-					count++
-				}
-				expectingKey = false
+				c.expectingKey = false
+				c.isKey = false
 			}
 			continue
 		}
 		switch current {
 		case '"':
-			inString = true
-			stringStart = index + 1
-		case '{':
-			depth++
-			if depth == 1 {
-				expectingKey = true
+			c.inString = true
+			c.isKey = c.rootObject && c.depth == 1 && c.expectingKey
+			if c.isKey {
+				c.key[0], c.keyLen = '"', 1
 			}
-		case '}':
-			depth--
+		case '{':
+			c.depth++
+			if c.depth == 1 {
+				c.rootObject, c.expectingKey = true, true
+			}
+		case '[':
+			c.depth++
+		case '}', ']':
+			c.depth--
 		case ',':
-			if depth == 1 {
-				expectingKey = true
+			if c.depth == 1 {
+				c.expectingKey = true
 			}
 		}
 	}
-	return count
+	return len(data), nil
 }
 
-func getJSONStringValue(result gjson.Result, field string) (string, error) {
-	if !result.Exists() || result.Type == gjson.Null {
+func getJSONStringValue(result ojson.Result, field string) (string, error) {
+	if !result.Exists() || result.Type == ojson.Null {
 		return "", nil
 	}
-	if result.Type != gjson.String {
+	if result.Type != ojson.String {
 		return "", fmt.Errorf("field %s must be a string", field)
 	}
 	return result.String(), nil

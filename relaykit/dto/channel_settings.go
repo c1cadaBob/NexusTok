@@ -3,10 +3,10 @@ package dto
 import (
 	"fmt"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 
+	"github.com/MoeForge/moego/regexp"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 )
 

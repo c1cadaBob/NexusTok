@@ -5,7 +5,8 @@ import (
 	"errors"
 	"net"
 	"net/url"
-	"regexp"
+
+	"github.com/MoeForge/moego/regexp"
 )
 
 const NetworkErrorMessage = "Network connection failed or server not responding"

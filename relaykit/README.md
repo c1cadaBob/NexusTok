@@ -34,7 +34,7 @@ RelayKit 是从 [NexusTok](https://github.com/c1cadaBob/NexusTok) 中拆分出�
 
 ## 安装
 
-RelayKit 要求 Go 1.25.1 或更高版本。
+RelayKit 要求 Go 1.26.6 或更高版本。
 
 ```bash
 go get github.com/c1cadaBob/NexusTok/relaykit@latest
@@ -251,3 +251,9 @@ RelayKit 当前使用 `v0.x` 版本。公开 API 和 DTO 仍可能在小版本�
 ## 许可证
 
 RelayKit 是 NexusTok 项目的一部分，遵循项目根目录中的 [GNU Affero General Public License v3.0](../LICENSE)。
+
+## 2026-12-27 编解码器兼容与独立构建
+
+**变更前** 协议工具仅有常规解码入口，业务正则依赖标准库。安装说明中的最低 Go 版本落后于模块声明。
+
+**变更后** `kitutil.UnmarshalNoCopy` 优先调用宿主可选的同名方法，未提供时回退至常规解码。借用期间调用方必须保持输入字节只读。原 `Codec` 接口不变，独立使用时默认采用标准库 JSON。Go 正则使用 `github.com/MoeForge/moego/regexp`。最低 Go 版本说明已按 `go.mod` 校正，可在本目录用 `GOWORK=off go build ./...` 验证独立构建。

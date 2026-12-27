@@ -6,9 +6,9 @@ package model
 
 import (
 	"errors"
-	"regexp"
 	"strings"
 
+	"github.com/MoeForge/moego/regexp"
 	"github.com/c1cadaBob/NexusTok/common"
 
 	"gorm.io/gorm"

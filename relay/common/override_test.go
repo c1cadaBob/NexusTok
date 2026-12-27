@@ -182,6 +182,17 @@ func TestApplyParamOverrideRegexReplace(t *testing.T) {
 		t.Fatalf("ApplyParamOverride returned error: %v", err)
 	}
 	assertJSONEqual(t, `{"model":"openai/gpt-4o-mini","temperature":0.7}`, string(out))
+
+	for _, tc := range []struct{ input, from, to, want string }{
+		{`{"text":"用户 张三，用户 李四"}`, `用户 (?P<name>\p{Han}+)`, `${name} $$`, `{"text":"张三 $，李四 $"}`},
+		{`{"text":"first\n\nlast"}`, `(?m)^`, "> ", `{"text":"> first\n> \n> last"}`},
+	} {
+		out, err := ApplyParamOverride([]byte(tc.input), map[string]any{
+			"operations": []any{map[string]any{"path": "text", "mode": "regex_replace", "from": tc.from, "to": tc.to}},
+		}, nil)
+		require.NoError(t, err)
+		assert.JSONEq(t, tc.want, string(out))
+	}
 }
 
 func TestApplyParamOverrideReplaceRequiresFrom(t *testing.T) {

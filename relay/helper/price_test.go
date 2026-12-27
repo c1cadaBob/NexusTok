@@ -93,7 +93,8 @@ func TestFixedPricePreConsumeAndRealtimeRejection(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-			info := &relaycommon.RelayInfo{OriginModelName: "fixed-test", UserGroup: "default", UsingGroup: "default", RelayFormat: tc.format, BillingRequestInput: &billingexpr.RequestInput{}}
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			info := &relaycommon.RelayInfo{OriginModelName: "fixed-test", UserGroup: "default", UsingGroup: "default", RelayFormat: tc.format}
 			price, err := ModelPriceHelper(ctx, info, tc.prompt, &types.TokenCountMeta{})
 			if tc.wantError {
 				require.ErrorContains(t, err, "Realtime")
@@ -102,6 +103,10 @@ func TestFixedPricePreConsumeAndRealtimeRejection(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, 7500, price.QuotaToPreConsume)
+			_, stored := ctx.Get(common.KeyBodyStorage)
+			assert.False(t, stored)
+			require.NotNil(t, info.BillingRequestInput)
+			assert.Nil(t, info.BillingRequestInput.Body)
 			require.NotNil(t, info.TieredBillingSnapshot)
 			assert.Equal(t, billingexpr.BillingUnitRequest, info.TieredBillingSnapshot.EstimatedBillingUnit)
 			require.NotNil(t, info.TieredBillingSnapshot.EstimatedFixedPrice)

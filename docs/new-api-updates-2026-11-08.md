@@ -4,22 +4,22 @@
 
 ## 适配结论
 
-截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前八阶段共 68 个代码提交涉及 107 条上游记录**。其中 76 条已修复、27 条按本站接口适配、4 条仅修复部分内容。其余 56 条包括已具备、可选功能、不适用、维护及已撤回记录。数字按上游提交去重，同一问题可能涉及多次提交。
+截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前九阶段直接对应上游条目的 69 个代码提交涉及 110 条记录**，另有两次专项回归测试环境修正。其中 76 条已修复、31 条按本站接口适配、3 条仅修复部分内容。其余 53 条包括已具备、可选功能、不适用、维护及已撤回记录。数字按上游提交去重，同一问题可能涉及多次提交。
 
 | 处理结果 | 数量 | 如何阅读 |
 | --- | ---: | --- |
 | 已修复 | 76 | 本站对应路径已修改并验证，详情见下方本地提交 |
-| 已适配 | 27 | 按本站的接口、资金、插件及协议约束落地，涉及第 4、11、25、47、56、73、79、80、96、98、102、106、108、116、119、120、127、129、135、142、143、145、150、154、157、161、162 项 |
-| 部分修复 | 4 | 第 7、8、97、105 项只覆盖表中注明的部分 |
+| 已适配 | 31 | 按本站的接口、资金、插件及协议约束落地，涉及第 4、7、11、15、25、40、47、56、73、79、80、96、98、102、106、108、116、119、120、127、129、135、142、143、145、148、150、154、157、161、162 项 |
+| 部分修复 | 3 | 第 8、97、105 项只覆盖表中注明的部分 |
 | 已具备 | 2 | 第 23、74 项已由原有组件处理，无需重复修改 |
 | 后续优先 | 0 | 此前列出的第 62 项已完成，见第六阶段记录 |
 | 专项迁移 | 0 | 原 27 条专项都已核对，其中 26 条落地，1 条缺少对应接口 |
 | 可选功能 | 11 | 需要增加部署选项、模型、渠道或改变产品策略，未开启 |
-| 不适用 | 18 | 缺少前置模块、配置或界面，直接套用补丁没有对应入口 |
+| 不适用 | 15 | 缺少前置模块、配置或界面，直接套用补丁没有对应入口 |
 | 维护 | 23 | 上游自有文档、工作流、版本号或依赖组合，未同步 |
 | 已撤回 | 2 | 第 60、61 项相互抵消 |
 
-[查看第八阶段结果](#第八阶段失败请求收费策略) · [查看专项迁移结果](#2026-12-27-专项迁移顺序) · [查看第六阶段结果](#第六阶段模型路由状态码) · [查看第五阶段结果](#第五阶段任务媒体下载和错误诊断信息安全) · [查看第四阶段结果](#第四阶段账号安全和渠道管理权限) · [查看第三阶段结果](#第三阶段支付一致性和订单履约) · [查看第二阶段结果](#第二阶段资金一致性和流式请求异常) · [查看本站提交](#本站代码提交对照) · [查看尚未覆盖的范围](#尚未覆盖的范围) · [按版本查看全部记录](#逐项清单) · [查看测试和复现命令](#验证记录)
+[查看第九阶段结果](#第九阶段请求体存储与运行库) · [查看第八阶段结果](#第八阶段失败请求收费策略) · [查看专项迁移结果](#2026-12-27-专项迁移顺序) · [查看第六阶段结果](#第六阶段模型路由状态码) · [查看第五阶段结果](#第五阶段任务媒体下载和错误诊断信息安全) · [查看第四阶段结果](#第四阶段账号安全和渠道管理权限) · [查看第三阶段结果](#第三阶段支付一致性和订单履约) · [查看第二阶段结果](#第二阶段资金一致性和流式请求异常) · [查看本站提交](#本站代码提交对照) · [查看尚未覆盖的范围](#尚未覆盖的范围) · [按版本查看全部记录](#逐项清单) · [查看测试和复现命令](#验证记录)
 
 ## 范围与复核方法
 
@@ -47,7 +47,7 @@
 | 额度 | `model/subscription.go` 退款从事务内另开连接。`service/quota.go` 固定单价未传给音频计算 | 优先修复可独立验证的资金一致性和计价缺口。钱包缓存、批量账务和支付回调需核对整条资金链 |
 | Relay | 本站沿用独立 `relaykit`、现有 Adaptor 和任务协议 | 从可复现的转换缺口入手。改变失败是否收费、重试或归因需同时验证流交付、健康样本、预扣和日志 |
 | 前端 | `web/src/features/` 有本站独立的渠道编辑、模型自动同步、价格保护与成本显示 | 对照实际组件定位交互问题，保留本站入口和多语言设置 |
-| 插件与发布 | 本站 `pkg/jsplugin` 采用 Sobek，模块中没有上游新引入的 moego、moejs 和独立 pluginkit | 跳过专属于这些依赖的崩溃修补。切换引擎、清除旧敏感词设置、自动清理历史任务、扩展外部插件授权均需独立设计 |
+| 插件与发布 | 本站 `pkg/jsplugin` 采用 Sobek，未使用 moejs 和独立 pluginkit | 第九阶段引入 moego 处理宿主 JSON 和两模块的正则。切换引擎、清除旧敏感词设置、自动清理历史任务、扩展外部插件授权均需独立设计 |
 
 ## 本站代码提交对照
 
@@ -362,14 +362,27 @@ GOMAXPROCS=4 go test -p 2 ./... -count=1
 
 **验证边界** 日志与主库同库，未单独验证 ClickHouse。未连接真实供应商。本站在错误帧结束读取，无法采用错误帧之后追加的用量。本站没有独立 Responses WebSocket 入口，Realtime 仍按会话结算。
 
+### 第九阶段请求体存储与运行库
+
+2026-12-27 在「适配第九阶段请求体按需读取与 JSON 和正则运行库」中完成第 7 项，合并核对第 15、40、148 项。第一阶段的 [d0925cb4](https://github.com/c1cadaBob/NexusTok/commit/d0925cb4d0b9d49169b8c85a8a8790cf8c0db04a) 已隔离 HTTP 上传和重试的读取位置。
+
+**变更前** 模型分发、亲和、任务协议判断和表单解析会把已落盘的正文重新读入内存。磁盘解码可能忽略首个 JSON 值后的内容。表达式计费总是保留原 JSON，渠道参数覆盖还可能使图片提交张数与入口预扣依据不一致。
+
+**变更后** 复用 `BodyStorage` 和 `kitutil`，将宿主 JSON、按路径取值、主模块与 relaykit 的 Go 业务正则分别接入 `moego/json`、`moego/ojson`、`moego/regexp`。采用上游快照的 `v0.1.0-alpha.6`，包含第 7 项最初预览版之后的 CPU 兼容修复。独立 relaykit 保留标准库 JSON 默认值，本站插件继续使用 Sobek。没有引入 moejs、WebP 编码器或调整发布流水线。
+
+- [请求体与转发](architecture/relay-routing-and-conversion.md#2026-12-27-请求体按需读取)中区分只读借用、分段取值、完整校验和独立重放。磁盘缓存按原设置生效。分块或解压后长度未知时，缓存余量允许才在达到阈值时转存。已有模型及亲和配置无需迁移。
+- [表达式计费](architecture/billing-and-quota.md#2026-12-27-按需保留请求体与图片数量复核)仅在使用 `param()` 时保留原始 JSON。复杂路径、完整插件输入、自定义 DTO 解码和部分适配器仍可能读取或分配整份正文。没有测量生产吞吐量或峰值内存。
+- **升级注意** 磁盘 JSON 尾随第二个值或垃圾字符、重复顶层 `model`（含大小写及转义变体）会被拒绝。图片透传或覆盖后的 JSON 复核 `n`，阿里另查 `parameters.n`。本站在转换前按入口数量预扣，改变计费张数的覆盖会返回本地 400，跳过上游和重试。等量覆盖仍可用。未改变第八阶段失败结算规则。
+
+[第九阶段验证记录](#第九阶段验证记录)列出三库、独立日志库、竞态和无 AVX 模拟环境的复现命令。
+
 ### 尚未覆盖的范围
 
-截至 2026-12-27，专项队列已处理完毕。以下四条仍保留部分修复状态，详细范围可按序号查阅[逐项清单](#逐项清单)。
+截至 2026-12-27，专项队列已处理完毕。以下三条仍保留部分修复状态，详细范围可按序号查阅[逐项清单](#逐项清单)。
 
 | 优先核对的影响 | 上游序号 | 本站保留的行为 |
 | --- | --- | --- |
 | 插件与部署 | 8 | 未引入上游插件市场、跨节点刷新、自动清理任务或整套图片计费框架。本次按张计费的范围见第 119、121、140 项 |
-| 请求体与运行库 | 7 | 保留现有请求体存储、JSON 和正则库 |
 | 百炼图片任务 | 105 | 本站百炼任务插件只提供视频，没有图片任务映射入口 |
 | 控制台布局 | 97 | 已保留价格同步分页，本轮只更新缓存价格展示与编辑，未迁移上游控制台布局 |
 
@@ -389,7 +402,7 @@ GOMAXPROCS=4 go test -p 2 ./... -count=1
 | 4 | 11-11 | [579573ac](https://github.com/QuantumNous/new-api/commit/579573ac74513736e83842b6ed243c261de16dd4) | 支付 | 易支付新增 RSA 签名方式 | 已适配（保留 MD5 默认值，增加 RSA 订单签名、私钥加密与整组保存） |
 | 5 | 11-11 | [be5e3153](https://github.com/QuantumNous/new-api/commit/be5e3153d9734ac0a24220d0694fc3fad2f208d3) | 界面 | 切换渠道时清空模型重定向的同步状态 | 不适用（本站无该批量重定向面板和同步引用） |
 | 6 | 11-12 | [a9932d1f](https://github.com/QuantumNous/new-api/commit/a9932d1f98276d93ff4f61e04cddfbd04de01467) | 界面 | 风险确认框在输入法组合结束和失焦时同步文字 | 已修复 |
-| 7 | 11-12 | [f3d8b737](https://github.com/QuantumNous/new-api/commit/f3d8b737b64842df0365c2a6696c276fbc409193) | 部分 | 按需读取请求体、独立透传重试读游标，切换 JSON 和正则运行库 | 部分修复（独立发送和重试读游标，保留现有请求体存储、JSON 和正则库） |
+| 7 | 11-12 | [f3d8b737](https://github.com/QuantumNous/new-api/commit/f3d8b737b64842df0365c2a6696c276fbc409193) | 请求体 | 按需读取请求体、独立透传重试读游标，切换 JSON 和正则运行库 | 已适配（第一阶段隔离上传重试，第九阶段按需读取、严格解码、复核图片数量并切换运行库） |
 | 8 | 11-12 | [7b857f5a](https://github.com/QuantumNous/new-api/commit/7b857f5a1e91a1109189d06f1fc1abca50d53f96) | 部分 | 引入提供商及请求插件、市场、跨节点刷新、任务清理、余额后台更新和图像计费改造 | 部分修复（校准渠道余额刷新间隔。未引入跨节点刷新、插件市场、自动任务清理或整套图片计费框架。按张计费见第 119、121、140 项） |
 | 9 | 11-12 | [f2aa9123](https://github.com/QuantumNous/new-api/commit/f2aa91232ed3e5878a614762ace6736a2b74257f) | 插件 | Vertex AI 插件仅将版本号从 1.3.0 改为 1.3.1 | 维护（仅上游版本号变化。本站 Vertex AI 1.0.2 已用 region 读取地区，未重标版本） |
 
@@ -402,7 +415,7 @@ GOMAXPROCS=4 go test -p 2 ./... -count=1
 | 12 | 11-13 | [87c8848f](https://github.com/QuantumNous/new-api/commit/87c8848f3c441c72553eefa3fa0f4963c6c8d632) | 界面 | 合规锁定提示指明超级管理员 | 已修复 |
 | 13 | 11-13 | [b20e0566](https://github.com/QuantumNous/new-api/commit/b20e0566b235716383da42450c6c536689de9b43) | 依赖 | 对齐 TanStack 路由开发工具与核心版本 | 维护（需配套核对本站路由生成和开发工具依赖，生产页面无对应改动） |
 | 14 | 11-13 | [1122e0f7](https://github.com/QuantumNous/new-api/commit/1122e0f78371ed6b98752ea0ed92cf80eaf75d23) | 插件 | 渠道插件设置限制在抽屉内 | 不适用（本站没有第 8 项的渠道提供商插件设置抽屉） |
-| 15 | 11-13 | [c9c6da27](https://github.com/QuantumNous/new-api/commit/c9c6da2786b6a0912215127e78e28fbc6650c85f) | 异构 | moego 修复无 AVX 处理器的 SIGILL | 不适用（本站未引入发生该指令集问题的 moego） |
+| 15 | 11-13 | [c9c6da27](https://github.com/QuantumNous/new-api/commit/c9c6da2786b6a0912215127e78e28fbc6650c85f) | 运行库 | moego 修复无 AVX 处理器的 SIGILL | 已适配（采用含后续修复的 alpha.6，QEMU 模拟无 AVX 启动与定向测试通过） |
 
 ### v1.0.0-rc.52（50 项）
 
@@ -432,7 +445,7 @@ GOMAXPROCS=4 go test -p 2 ./... -count=1
 | 37 | 11-20 | [a85f7e84](https://github.com/QuantumNous/new-api/commit/a85f7e844d79e705d63d8a3ae38e05624861995e) | 转发 | Gemini 4 按模型家族前缀匹配 | 已修复 |
 | 38 | 11-20 | [ac1330c5](https://github.com/QuantumNous/new-api/commit/ac1330c5c86c3dccd560068706321050de15ea16) | 选配 | 可灵 4.0 增加横竖 4 比 3 尺寸 | 可选功能（本站可灵插件不含 4.0，独立增加尺寸会误报能力） |
 | 39 | 11-20 | [8542c9d6](https://github.com/QuantumNous/new-api/commit/8542c9d6490b4330fe18160930f81ae7428bc777) | 渠道 | 模型广场只显示当前可用分组 | 已修复 |
-| 40 | 11-22 | [185e1e51](https://github.com/QuantumNous/new-api/commit/185e1e51a0110b09098f466cebbdf4633cea2855) | 异构 | 升级 moego 并统一正则引擎 | 不适用（本站未采用 moego 解析器及其正则实现） |
+| 40 | 11-22 | [185e1e51](https://github.com/QuantumNous/new-api/commit/185e1e51a0110b09098f466cebbdf4633cea2855) | 运行库 | 升级 moego 并统一正则引擎 | 已适配（主模块与独立 relaykit 的 Go 业务正则统一使用 moego/regexp） |
 | 41 | 11-22 | [1a395c76](https://github.com/QuantumNous/new-api/commit/1a395c76a9c4111fe83080297b9fd0dfe6600025) | 支付 | 易支付 RSA 回调校验商户编号 | 已修复（充值通知、订阅通知与返回页统一验签，RSA 严格核对商户及时间） |
 | 42 | 11-22 | [51a1ceea](https://github.com/QuantumNous/new-api/commit/51a1ceeaec14ede2130ade924dcc46a6316a49a5) | 转发 | 补全 DeepSeek 支持的端点元数据 | 已修复 |
 | 43 | 11-23 | [ede88eb1](https://github.com/QuantumNous/new-api/commit/ede88eb1cc8383131d28b60dc86cdbe9194a84a9) | 插件 | 支持批量更新市场插件 | 不适用（本站没有上游插件市场的批量更新协议） |
@@ -517,7 +530,7 @@ GOMAXPROCS=4 go test -p 2 ./... -count=1
 | 112 | 12-22 | [74c0c729](https://github.com/QuantumNous/new-api/commit/74c0c729fb9bd1998ea554d4f953ade3fac6b363) | 任务 | 更新 Vidu 并补水印用例 | 已修复 |
 | 113 | 12-22 | [820c4e6b](https://github.com/QuantumNous/new-api/commit/820c4e6bca6cf0418627a114f1bf3b268f71d1b0) | 维护 | 发布前核对插件市场同步 | 维护（本站无对应市场同步发布流程） |
 | 114 | 12-22 | [caedc72f](https://github.com/QuantumNous/new-api/commit/caedc72f93b9e2f1fd711b211d8c9215d8ad519d) | 计费 | 订阅额度退款与预扣记录同事务提交 | 已修复 |
-| 115 | 12-22 | [0fb8bc03](https://github.com/QuantumNous/new-api/commit/0fb8bc0336a1b4cf98d40c590344d311e7daffd1) | 维护 | Linux amd64 发布构建关闭 CGO 并在无 AVX 环境验证启动 | 维护（本站 Linux amd64 已关闭 CGO，本次未变更发布流水线，也未用无 AVX 环境实测） |
+| 115 | 12-22 | [0fb8bc03](https://github.com/QuantumNous/new-api/commit/0fb8bc0336a1b4cf98d40c590344d311e7daffd1) | 维护 | Linux amd64 发布构建关闭 CGO 并在无 AVX 环境验证启动 | 维护（本站 Linux amd64 已关闭 CGO，第九阶段在本地用 QEMU Nehalem 模拟启动，未改发布流水线） |
 | 116 | 12-22 | [ecb04dee](https://github.com/QuantumNous/new-api/commit/ecb04deef2f03522ab460b5032e616d54710f916) | 计费 | 直接写库时资金与令牌差额共同结算 | 已适配（钱包或订阅和令牌同事务提交。资金始终直写，统计可批量。实时语音按累计目标追加预留，断开只结算差额） |
 | 117 | 12-22 | [e1f6cc41](https://github.com/QuantumNous/new-api/commit/e1f6cc414f2c70d138d646f9028116e491ada1d9) | 渠道 | 重建渠道缓存时补齐缺失分组映射 | 已修复 |
 | 118 | 12-22 | [7ff301fb](https://github.com/QuantumNous/new-api/commit/7ff301fbe98042020ad0b8b62dee51c45b5eed38) | 账号 | 验证器启用、登录和敏感操作共用一次性动态码逻辑 | 已修复（仅接受服务器当前 30 秒时间段，启用和验证原子消费，同一时间段并发仅一次成功） |
@@ -550,7 +563,7 @@ GOMAXPROCS=4 go test -p 2 ./... -count=1
 | 145 | 12-24 | [d59561fd](https://github.com/QuantumNous/new-api/commit/d59561fd6c62ca09f014fd2ac44639be5fe28762) | 计费 | 结合上游用量与输出结果结算失败请求 | 已适配（在转换前保留实际用量、输出与工具信息，最终失败沿用本站重试和结算流程。无独立 Responses WebSocket 入口） |
 | 146 | 12-25 | [cf85b18b](https://github.com/QuantumNous/new-api/commit/cf85b18b46a8a1316c51649bc331fa8ec76d8700) | 运维 | 限制看板关闭等待时间并取消未完成写入 | 已修复（统计与看板共享 30 秒退出写入预算，取消周期写入，超时停止等待并报告） |
 | 147 | 12-25 | [370cdc90](https://github.com/QuantumNous/new-api/commit/370cdc90939cbd6b2e4d30fd525c33a4abb0cba5) | 转发 | OpenAI 转 Claude 流只发一次 message_start | 已修复 |
-| 148 | 12-25 | [26f9a1c8](https://github.com/QuantumNous/new-api/commit/26f9a1c801bee66defd49d7085f7bb24003088f1) | 异构 | 升级 moejs 和 moego 到新预览版 | 不适用（本站未依赖 moejs 和 moego） |
+| 148 | 12-25 | [26f9a1c8](https://github.com/QuantumNous/new-api/commit/26f9a1c801bee66defd49d7085f7bb24003088f1) | 运行库 | 升级 moejs 和 moego 到新预览版 | 已适配（采用快照中的 moego v0.1.0-alpha.6，本站插件保留 Sobek） |
 | 149 | 12-25 | [4ad62ad8](https://github.com/QuantumNous/new-api/commit/4ad62ad84f00b8cefd7634b31d5367b698616291) | 转发 | 修复 Chat 转 Messages 流事件和历史工具调用 | 已修复（多内容块、工具历史与并行流顺序） |
 | 150 | 12-25 | [faad5a13](https://github.com/QuantumNous/new-api/commit/faad5a136a8d7a7dbc425486b8252326f62d52d2) | 转发 | Responses 流正确传播上游错误 | 已适配（Responses 流式与缓冲、Chat 互转识别失败和取消。保留可用用量，过滤原始错误，不伪造成功终帧） |
 | 151 | 12-25 | [dea1ad31](https://github.com/QuantumNous/new-api/commit/dea1ad3149ca7293d65166fe16627d4d20762059) | 转发 | Responses 推理内容避免重复写入 Chat 正文 | 已修复 |
@@ -568,6 +581,55 @@ GOMAXPROCS=4 go test -p 2 ./... -count=1
 | 163 | 12-26 | [6a39352e](https://github.com/QuantumNous/new-api/commit/6a39352e3877376fc2b833503d34a0217c18b3e4) | 选配 | 从 Claude 会话派生 OpenAI 提示缓存键，可选启用 | 可选功能（从会话派生提示缓存键会改变跨请求关联，未启用，需独立验证用户与渠道隔离） |
 
 ## 验证记录
+
+### 第九阶段验证记录
+
+2026-12-27 使用 Go 1.26.6。主模块构建和 43 个有测试的包、独立 relaykit 构建和 10 个有测试的包、9 个包的定向竞态检查全部通过。模拟上游核对图片透传原始字节和不合规请求零发送，未访问真实供应商。
+
+```sh
+export GOMAXPROCS=4
+go build -p 2 ./...
+go test -p 2 ./... -count=1
+(cd relaykit && GOWORK=off go build ./... && GOWORK=off go test -p 3 ./... -count=1)
+go test -race -p 2 ./common ./middleware ./relay ./relay/helper ./relay/common ./relay/channel ./service ./oauth ./pkg/billingexpr -run 'Body|Multipart|JSONModel|Borrowed|ChannelAffinity|RequestDeepCopy|GetAndValid|ImageCount|BillingExpr|RegexReplace|Upstream|AccessDeniedMessage|BillingRequestDependencies' -count=1
+```
+
+真实 SQLite 3.50.4、MySQL 8.2.0、PostgreSQL 15.19 的新旧 JSON、空值、健康样本、固定价结算和系统任务用例均通过。三库同库与分库日志及独立 ClickHouse 24.8.14.39 的管理员成本统计共七组通过。审计库矩阵通过。JSON 往返用例在隔离表上两次运行 AutoMigrate，生产表结构与迁移代码无改动。以下命令仅用于隔离测试库，预先设置 `TEST_MYSQL_DSN`、`TEST_POSTGRES_DSN`、`TEST_CLICKHOUSE_DSN`。
+
+```sh
+export GOMAXPROCS=4
+export TEST_FIXED_MYSQL_DSN="$TEST_MYSQL_DSN" TEST_FIXED_POSTGRES_DSN="$TEST_POSTGRES_DSN"
+go test -p 1 ./model ./controller ./service -run '^(TestJSONColumn.*|TestChannelErrorHealthDatabaseMatrix|TestFixedPriceBillingDatabaseMatrix|TestSystemTaskDatabaseCompatibility|TestRoutingKeyHealthSamplePersistenceDatabaseMatrix)$' -count=1 -v
+export AUDIT_MYSQL_DSN="$TEST_MYSQL_DSN" AUDIT_POSTGRES_DSN="$TEST_POSTGRES_DSN" AUDIT_CLICKHOUSE_DSN="$TEST_CLICKHOUSE_DSN"
+d=$(mktemp -d)
+go test -c -o "$d/controller.test" ./controller
+(
+  cd controller || exit 1
+  for dialect in sqlite mysql postgres
+  do
+    for separate in 0 1
+    do
+      TEST_MANAGE_USER_DIALECT=$dialect TEST_MANAGE_USER_SEPARATE_LOG_DB=$separate "$d/controller.test" -test.run '^TestAdminUpstreamCostStats$' -test.v
+    done
+  done
+  TEST_MANAGE_USER_CLICKHOUSE=1 "$d/controller.test" -test.run '^TestAdminUpstreamCostStats$' -test.v
+  "$d/controller.test" -test.run '^TestAuditDatabaseMatrix$' -test.v
+)
+```
+
+Linux amd64 无 CGO 构建在 QEMU 10.2.1 的 Nehalem CPU 模型下启动、JSON 与正则定向用例及本机 purego 用例均通过。未使用无 AVX 物理主机。复现时将 `qemu` 指向本机的 qemu-x86_64。
+
+```sh
+(
+  export CGO_ENABLED=0 GOAMD64=v1 GOMAXPROCS=3
+  d=$(mktemp -d)
+  qemu=$(command -v qemu-x86_64)
+  go build -p 3 -o "$d/nexustok" .
+  "$qemu" -cpu Nehalem "$d/nexustok" --version
+  go test -p 2 -exec "$qemu -cpu Nehalem" ./common ./relay/common ./middleware -run 'HostJSONCodecConformance|JSONModelRouting|ReusableJSONBody|RegexReplace' -count=1
+  go test -tags purego -p 2 ./common ./relay/common -run 'HostJSONCodecConformance|RegexReplace' -count=1
+)
+```
 
 ### 2026-12-27 专项回归环境
 

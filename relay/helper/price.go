@@ -333,14 +333,15 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, billing
 		estimatedCompletionTokens = defaultTieredPreConsumeMaxTokens
 	}
 
-	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info)
+	usedVars := billingexpr.UsedVars(exprStr)
+	requestInput, err := ResolveIncomingBillingExprRequestInput(c, info, usedVars["param"])
 	if err != nil {
 		return hosttypes.PriceData{}, err
 	}
 
 	// 只在表达式显式使用图片数量时预留，普通按次价仍然只收一次。
 	imageCount := 0
-	if billingexpr.UsedVars(exprStr)["image_count"] {
+	if usedVars["image_count"] {
 		imageCount = 1
 		switch req := info.Request.(type) {
 		case *dto.ImageRequest:

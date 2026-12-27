@@ -2,10 +2,10 @@ package model
 
 import (
 	"errors"
-	"regexp"
 	"strings"
 	"time"
 
+	"github.com/MoeForge/moego/regexp"
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/kitutil"
 	"github.com/c1cadaBob/NexusTok/setting/ratio_setting"

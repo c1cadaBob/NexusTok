@@ -1,9 +1,9 @@
 package service
 
 import (
-	"regexp"
 	"sync"
 
+	"github.com/MoeForge/moego/regexp"
 	"github.com/c1cadaBob/NexusTok/setting/model_setting"
 )
 

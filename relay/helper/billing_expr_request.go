@@ -11,25 +11,28 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.RelayInfo) (billingexpr.RequestInput, error) {
-	if info != nil && info.BillingRequestInput != nil {
-		input := cloneRequestInput(*info.BillingRequestInput)
-		merged := cloneStringMap(info.RequestHeaders)
-		maps.Copy(merged, input.Headers)
-		input.Headers = merged
+// ResolveIncomingBillingExprRequestInput 只为调用 param() 的表达式冻结请求体。
+func ResolveIncomingBillingExprRequestInput(c *gin.Context, info *relaycommon.RelayInfo, readsBody bool) (billingexpr.RequestInput, error) {
+	var input billingexpr.RequestInput
+	if info != nil {
+		input.Headers = cloneStringMap(info.RequestHeaders)
+		if frozen := info.BillingRequestInput; frozen != nil {
+			maps.Copy(input.Headers, frozen.Headers)
+			if readsBody && len(frozen.Body) > 0 {
+				input.Body = append([]byte(nil), frozen.Body...)
+			}
+		}
+	}
+	if !readsBody || input.Body != nil {
 		return input, nil
 	}
 
-	input := billingexpr.RequestInput{}
-	if info != nil {
-		input.Headers = cloneStringMap(info.RequestHeaders)
-	}
-
-	bodyBytes, err := readIncomingBillingExprBody(c)
+	// Responses 压缩请求可能在重新计价时才首次需要原始请求体。
+	body, err := readIncomingBillingExprBody(c)
 	if err != nil {
 		return billingexpr.RequestInput{}, err
 	}
-	input.Body = bodyBytes
+	input.Body = body
 	return input, nil
 }
 
@@ -58,16 +61,6 @@ func readIncomingBillingExprBody(c *gin.Context) ([]byte, error) {
 		return nil, err
 	}
 	return storage.Bytes()
-}
-
-func cloneRequestInput(src billingexpr.RequestInput) billingexpr.RequestInput {
-	input := billingexpr.RequestInput{
-		Headers: cloneStringMap(src.Headers),
-	}
-	if len(src.Body) > 0 {
-		input.Body = append([]byte(nil), src.Body...)
-	}
-	return input
 }
 
 func isJSONContentType(contentType string) bool {

@@ -141,20 +141,41 @@ func TestGetAndValidOpenAIImageRequestNBounds(t *testing.T) {
 		})
 	}
 
-	t.Run("negative multipart n is rejected", func(t *testing.T) {
-		var body bytes.Buffer
-		writer := multipart.NewWriter(&body)
-		require.NoError(t, writer.WriteField("model", "gpt-image-1"))
-		require.NoError(t, writer.WriteField("prompt", "edit this image"))
-		require.NoError(t, writer.WriteField("n", "-22904832"))
-		require.NoError(t, writer.Close())
+	for _, tc := range []struct {
+		name    string
+		values  []string
+		wantErr string
+	}{
+		{"负数", []string{"-22904832"}, boundErr},
+		{"重复字段", []string{"1", "999"}, "n must be a single form field"},
+		{"文件型数量", nil, "n must be a single form field"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body bytes.Buffer
+			writer := multipart.NewWriter(&body)
+			require.NoError(t, writer.WriteField("model", "gpt-image-1"))
+			require.NoError(t, writer.WriteField("prompt", "edit this image"))
+			if tc.values == nil {
+				_, err := writer.CreateFormFile("n", "count.txt")
+				require.NoError(t, err)
+			}
+			for _, value := range tc.values {
+				require.NoError(t, writer.WriteField("n", value))
+			}
+			require.NoError(t, writer.Close())
 
-		c, _ := gin.CreateTestContext(httptest.NewRecorder())
-		c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", &body)
-		c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", &body)
+			c.Request.Header.Set("Content-Type", writer.FormDataContentType())
 
-		_, err := GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesEdits)
-		require.Error(t, err)
-		require.Contains(t, err.Error(), boundErr)
-	})
+			_, err := GetAndValidOpenAIImageRequest(c, relayconstant.RelayModeImagesEdits)
+			t.Cleanup(func() {
+				common.CleanupBodyStorage(c)
+				if c.Request.MultipartForm != nil {
+					require.NoError(t, c.Request.MultipartForm.RemoveAll())
+				}
+			})
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
 }

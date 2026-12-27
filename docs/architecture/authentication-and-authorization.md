@@ -563,3 +563,11 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 **变更前** 控制器隔离测试库使用裸 SQLite 路径，同一验证凭据的两次并发注销可能同时失败，重跑十次中两次出现 SQLITE_BUSY。
 
 **变更后** 测试库沿用 common.SQLitePath 的 30 秒 busy_timeout、WAL、立即写事务。SQLite 连续十次、MySQL 和 PostgreSQL 各一次均只有一次注销成功，并验证删除标记和会话版本。生产连接配置、身份验证和注销逻辑未修改。
+
+## 2026-12-27 自定义 OAuth 拒绝提示的正则兼容
+
+**变更前** 自定义 OAuth 拒绝提示用标准库正则匹配模板变量。
+
+**变更后** `oauth/generic.go` 使用 `moego/regexp` 匹配原有变量。回归用例验证拒绝决定、中文期望值与当前值、未配置条件的期望值不泄露其他资料。未调整认证流程、会话、权限判定或审计字段。
+
+核对 [OWASP ASVS 5.0.0](https://owasp.org/www-project-application-security-verification-standard/) V16.2.5、V16.5.1 和 [Authentication](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[Session Management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)、[OAuth2](https://cheatsheetseries.owasp.org/cheatsheets/OAuth2_Cheat_Sheet.html) 指南。本次核对范围为错误提示和日志中的敏感数据，未开展完整认证合规审计。

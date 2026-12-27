@@ -221,3 +221,9 @@ Capability URL 不是上游 URL。读取时 Host 仍要加载任务、用户和�
 **变更前** 动态查询缺少任意任务即返回 404。插件无法区分部分上游拒绝原因。执行槽默认 8，排队数和空闲池没有独立上限，宿主无限制读取提交和轮询响应。
 
 **变更后** 动态路由可选 missing=collect，按原顺序保留可见任务及重复项，ctx.missedTaskIds 按首次出现去重，未找到、其他用户和其他平台统一处理，全部未命中时传空任务数组。默认仍为 404。提交路由可选 upstreamError=structured，要求 native.error，当前尝试的 error.upstream 仅含 status、合法 retryAfter 及 400/422 的受限 code。每个引擎的 PLUGIN_CONCURRENCY 默认 8、最高 128，PLUGIN_MAX_PARKED 控制等待数量，默认取 64 与并发数四倍的较大值，最高 4096。PLUGIN_IDLE_POOL_SIZE 默认 2，负数禁用，上限为并发数。空闲实例使用弱引用，超时与取消中断的实例不复用。提交成功和轮询响应受 MAX_FILE_DOWNLOAD_MB 限制，默认 64 MiB，提交错误响应最多读取 64 KiB。超限的成功提交返回 502 且不重投。轮询读取超限按传输错误处理。等待满时沿用已有准入失败路径，协议观察者按过载处理。
+
+## 2026-12-27 任务协议字段与表单读取
+
+**变更前** 任务协议判断 `stream`、`background` 和读取 multipart 前均会将磁盘缓存还原成整份字节。
+
+**变更后** 协议标志通过 `ReadBodyJSONFields` 读取，仅 JSON 布尔真值生效。multipart 从独立读取器分段解析，保留原有文件、字段、分段及大小限制。插件确实需要完整 JSON 时仍读取整包、校验 UTF-8 并允许借用只读字节。插件注册、路由和适配器的 Go 正则采用 `moego/regexp`，JavaScript 引擎继续使用 Sobek，插件协议、授权与资源上限未改。

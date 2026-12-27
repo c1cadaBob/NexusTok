@@ -1,8 +1,7 @@
 package mistral
 
 import (
-	"regexp"
-
+	"github.com/MoeForge/moego/regexp"
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 )

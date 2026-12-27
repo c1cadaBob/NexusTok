@@ -415,3 +415,78 @@ func TestInvalidInlineMediaIsNotChannelFailure(t *testing.T) {
 	}
 	assert.False(t, service.IsMediaInputError(newConvertRequestFailedError(c, &relaycommon.RelayInfo{}, io.ErrUnexpectedEOF)))
 }
+
+func TestOutboundImageCountBeforeSending(t *testing.T) {
+	service.InitHttpClient()
+	previous := common.GetDiskCacheConfig()
+	settings := model_setting.GetGlobalSettings()
+	original := settings.PassThroughRequestEnabled
+	settings.PassThroughRequestEnabled = false
+	t.Cleanup(func() { common.SetDiskCacheConfig(previous); settings.PassThroughRequestEnabled = original })
+	const valid = `{"model":"gpt-image-1","prompt":"图片","n":2}`
+	for _, tc := range []struct {
+		name                   string
+		body                   string
+		disk, passthrough, ali bool
+		override               map[string]any
+		send                   bool
+	}{
+		{name: "完整回放磁盘请求", body: valid, disk: true, passthrough: true, send: true},
+		{name: "透传重复数量", body: `{"model":"gpt-image-1","n":129,"n":2}`, passthrough: true},
+		{name: "磁盘转义重复数量", body: `{"model":"gpt-image-1","n":3,"\u006e":2}`, disk: true, passthrough: true},
+		{name: "保留入口零值", body: `{"model":"gpt-image-1","n":0}`, passthrough: true, send: true},
+		{name: "允许等量覆盖", body: valid, override: map[string]any{"n": 2}, send: true},
+		{name: "覆盖数量不匹配", body: valid, override: map[string]any{"n": 3}},
+		{name: "覆盖超出上限", body: valid, override: map[string]any{"n": dto.MaxImageN + 1}},
+		{name: "覆盖超大无符号整数", body: valid, override: map[string]any{"n": uint64(18446744073686646784)}},
+		{name: "覆盖非法类型", body: valid, override: map[string]any{"n": "2"}},
+		{name: "阿里嵌套数量冲突", body: `{"model":"gpt-image-1","n":2,"parameters":{"n":3}}`, disk: true, passthrough: true, ali: true},
+		{name: "阿里转换后参数越界", body: valid, ali: true, override: map[string]any{"parameters": map[string]any{"n": dto.MaxImageN + 1}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			common.SetDiskCacheConfig(common.DiskCacheConfig{Enabled: tc.disk, ThresholdMB: 0, MaxSizeMB: 16, Path: t.TempDir()})
+			received := make(chan []byte, 1)
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				received <- data
+				w.WriteHeader(http.StatusBadGateway)
+				_, _ = io.WriteString(w, `{"error":{"message":"fixture upstream failure"}}`)
+			}))
+			t.Cleanup(upstream.Close)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			channelType := constant.ChannelTypeOpenAI
+			if tc.ali {
+				channelType = constant.ChannelTypeAli
+			}
+			common.SetContextKey(c, constant.ContextKeyChannelType, channelType)
+			common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, upstream.URL)
+			common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-image-1")
+			common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{PassThroughBodyEnabled: tc.passthrough})
+			common.SetContextKey(c, constant.ContextKeyChannelParamOverride, tc.override)
+			request, err := helper.GetAndValidOpenAIImageRequest(c, relaymode.RelayModeImagesGenerations)
+			require.NoError(t, err)
+			info := &relaycommon.RelayInfo{Request: request, OriginModelName: request.Model, RelayFormat: types.RelayFormatOpenAIImage, RelayMode: relaymode.RelayModeImagesGenerations, RequestURLPath: c.Request.URL.Path}
+			apiErr := ImageHelper(c, info)
+			require.NotNil(t, apiErr)
+			if !tc.send {
+				assert.Equal(t, http.StatusBadRequest, apiErr.StatusCode, apiErr.Error())
+				assert.Equal(t, types.ErrorCodeInvalidRequest, apiErr.GetErrorCode())
+				assert.True(t, types.IsSkipRetryError(apiErr))
+				assert.Empty(t, received)
+				return
+			}
+			require.Equal(t, http.StatusBadGateway, apiErr.StatusCode, apiErr.Error())
+			require.Len(t, received, 1)
+			data := <-received
+			if tc.passthrough {
+				assert.Equal(t, tc.body, string(data))
+			} else {
+				assert.Equal(t, int64(2), gjson.GetBytes(data, "n").Int())
+			}
+		})
+	}
+}

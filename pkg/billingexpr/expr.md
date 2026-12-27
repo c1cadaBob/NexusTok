@@ -306,7 +306,7 @@ On save, the expression is validated:
 
 When a request arrives and the model uses `tiered_expr` billing:
 1. Loads expression from `billing_setting.GetBillingExpr()`
-2. Builds `RequestInput` (headers + body) for `param()` / `header()` functions
+2. 2026-12-27 调整 `RequestInput`。变更前，所有表达式都读取并保留 JSON 请求体。变更后，按编译后语法树的 `UsedVars` 冻结请求头，仅引用 `param()` 时才读取并保留原始 JSON。仅用 `header()`、`image_count` 或 Token 变量时无需读取请求体。已有快照的同名请求头优先，压缩请求二次计价首次需要 `param()` 时从原始存储补读。渠道测试可继续提供合成请求快照。
 3. Runs expression with estimated tokens: `RunExprWithRequest(expr, {P, C}, requestInput)`
 4. Converts output to quota: `rawCost / 1,000,000 * QuotaPerUnit`
 5. Creates `BillingSnapshot` and stores it on `RelayInfo`. Expression and request state stay frozen for settlement. An auto-group retry refreshes group-dependent fields from the selected group before the next upstream attempt. If a free initial group skipped pre-consume and the retry selects a paid group, the billing session is created before that attempt. If an existing session moves to a more expensive group, its reservation is raised to that group's estimate before sending; cheaper groups are refunded only after actual usage is settled.

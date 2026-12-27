@@ -1,7 +1,6 @@
 package middleware
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -16,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/c1cadaBob/NexusTok/dto"
@@ -26,7 +26,6 @@ import (
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 )
 
 const contextKeyTaskPluginEndpointModel = "task_plugin_endpoint_model_request"
@@ -447,12 +446,11 @@ func jsonBodyBoolFlags(c *gin.Context) (stream, background bool) {
 	if err != nil {
 		return false, false
 	}
-	requestBody, err := storage.Bytes()
+	values, err := common.ReadBodyJSONFields(storage, "stream", "background")
 	if err != nil {
 		return false, false
 	}
-	values := gjson.GetManyBytes(requestBody, "stream", "background")
-	return values[0].Type == gjson.True, values[1].Type == gjson.True
+	return values[0].Type == ojson.True, values[1].Type == ojson.True
 }
 
 func unsupportedProtocolFormMessage(candidates []pluginruntime.ProtocolBinding, protocol string, stream, background bool) string {
@@ -789,7 +787,7 @@ func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestCont
 			return requestContext, fmt.Errorf("JSON body must be valid UTF-8")
 		}
 		var value any
-		if err = common.Unmarshal(raw, &value); err != nil {
+		if err = common.UnmarshalNoCopy(raw, &value); err != nil {
 			return requestContext, err
 		}
 		requestContext.Body = map[string]any{"kind": string(pluginruntime.BodyJSON), "value": value}
@@ -826,11 +824,12 @@ func buildTaskPluginRouteRequest(c *gin.Context) (pluginruntime.RouteRequestCont
 		if storageErr != nil {
 			return requestContext, storageErr
 		}
-		raw, bytesErr := storage.Bytes()
-		if bytesErr != nil {
-			return requestContext, bytesErr
+		body, readErr := storage.NewReader()
+		if readErr != nil {
+			return requestContext, readErr
 		}
-		reader := multipart.NewReader(bytes.NewReader(raw), boundary)
+		defer body.Close()
+		reader := multipart.NewReader(body, boundary)
 		partCount := 0
 		fileCount := 0
 		fieldCount := 0
