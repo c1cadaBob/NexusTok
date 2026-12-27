@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
+	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/internal/oaicache"
 	sharedopenai "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/kitutil"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/reasoning"
@@ -75,12 +77,38 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 		return nil, fmt.Errorf("n>1 is not supported in responses compatibility mode")
 	}
 
+	promptCacheOptions, err := oaicache.OptionsToResponses(req.PromptCacheOptions)
+	if err != nil {
+		return nil, err
+	}
+
+	if kitutil.GetJsonType(req.Prediction) == "object" {
+		var prediction struct {
+			Content any `json:"content"`
+		}
+		if err := kitutil.Unmarshal(req.Prediction, &prediction); err == nil {
+			if index := oaicache.BreakpointIndex(prediction.Content); index >= 0 {
+				return nil, fmt.Errorf("conversion to responses does not support prediction.content[%d].prompt_cache_breakpoint", index)
+			}
+		}
+	}
+
 	var instructionsParts []string
 	inputItems := make([]map[string]any, 0, len(req.Messages))
 	customCallIDs := make(map[string]struct{})
 
-	for _, msg := range req.Messages {
+	// 有缓存边界时，后置的系统指令不能提前到已标记前缀之内。
+	keepInstructions := slices.ContainsFunc(req.Messages, func(msg dto.Message) bool {
+		return oaicache.BreakpointIndex(msg.Content) >= 0
+	})
+	for index, msg := range req.Messages {
 		role := strings.TrimSpace(msg.Role)
+		marked := oaicache.BreakpointIndex(msg.Content)
+		if marked >= 0 {
+			if err := validateChatBreakpoints(&msg, role, index); err != nil {
+				return nil, err
+			}
+		}
 		if role == "" {
 			continue
 		}
@@ -89,7 +117,19 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 			callID := strings.TrimSpace(msg.ToolCallId)
 
 			var output any
-			if msg.Content == nil {
+			if marked >= 0 {
+				if callID == "" {
+					return nil, fmt.Errorf("messages[%d] requires a tool_call_id for prompt_cache_breakpoint", index)
+				}
+				var content []map[string]any
+				for _, part := range msg.ParseContent() {
+					if part.Type != dto.ContentTypeText {
+						return nil, fmt.Errorf("messages[%d]: marked tool output must contain text only", index)
+					}
+					content = append(content, responsesTextPart(part, "input_text"))
+				}
+				output = content
+			} else if msg.Content == nil {
 				output = ""
 			} else if msg.IsStringContent() {
 				output = msg.StringContent()
@@ -122,7 +162,7 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 		}
 
 		// Prefer mapping system/developer messages into `instructions`.
-		if role == "system" || role == "developer" {
+		if !keepInstructions && (role == "system" || role == "developer") {
 			if msg.Content == nil {
 				continue
 			}
@@ -166,12 +206,13 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 					if role == "assistant" {
 						textType = "output_text"
 					}
-					contentParts = append(contentParts, map[string]any{
-						"type": textType,
-						"text": part.Text,
-					})
+					contentParts = append(contentParts, responsesTextPart(part, textType))
 				case dto.ContentTypeImageURL:
-					contentParts = append(contentParts, map[string]any{"type": "input_image", "image_url": normalizeChatImageURLToString(part.ImageUrl)})
+					image := map[string]any{"type": "input_image", "image_url": normalizeChatImageURLToString(part.ImageUrl)}
+					if detail := part.GetImageMedia(); keepInstructions && detail != nil && detail.Detail != "" {
+						image["detail"] = detail.Detail
+					}
+					contentParts = append(contentParts, image)
 				case dto.ContentTypeInputAudio:
 					contentParts = append(contentParts, map[string]any{
 						"type":        "input_audio",
@@ -188,6 +229,9 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 					contentParts = append(contentParts, map[string]any{
 						"type": part.Type,
 					})
+				}
+				if part.Type != dto.ContentTypeText && len(part.PromptCacheBreakpoint) > 0 {
+					contentParts[len(contentParts)-1]["prompt_cache_breakpoint"] = part.PromptCacheBreakpoint
 				}
 			}
 			item["content"] = contentParts
@@ -401,24 +445,26 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 	}
 
 	out := &dto.OpenAIResponsesRequest{
-		Model:             req.Model,
-		Input:             inputRaw,
-		Instructions:      instructionsRaw,
-		Stream:            req.Stream,
-		Temperature:       req.Temperature,
-		Text:              textRaw,
-		ToolChoice:        toolChoiceRaw,
-		Tools:             toolsRaw,
-		TopP:              topP,
-		FrequencyPenalty:  frequencyPenaltyRaw,
-		PresencePenalty:   presencePenaltyRaw,
-		User:              req.User,
-		ParallelToolCalls: parallelToolCallsRaw,
-		Store:             req.Store,
-		Metadata:          req.Metadata,
-		PromptCacheKey:    promptCacheKeyRaw,
-		EnableThinking:    req.EnableThinking,
-		ThinkingBudget:    req.ThinkingBudget,
+		Model:                req.Model,
+		Input:                inputRaw,
+		Instructions:         instructionsRaw,
+		Stream:               req.Stream,
+		Temperature:          req.Temperature,
+		Text:                 textRaw,
+		ToolChoice:           toolChoiceRaw,
+		Tools:                toolsRaw,
+		TopP:                 topP,
+		FrequencyPenalty:     frequencyPenaltyRaw,
+		PresencePenalty:      presencePenaltyRaw,
+		User:                 req.User,
+		ParallelToolCalls:    parallelToolCallsRaw,
+		Store:                req.Store,
+		Metadata:             req.Metadata,
+		PromptCacheKey:       promptCacheKeyRaw,
+		PromptCacheOptions:   promptCacheOptions,
+		PromptCacheRetention: req.PromptCacheRetention,
+		EnableThinking:       req.EnableThinking,
+		ThinkingBudget:       req.ThinkingBudget,
 	}
 	if req.MaxTokens != nil || req.MaxCompletionTokens != nil {
 		out.MaxOutputTokens = lo.ToPtr(maxOutputTokens)
@@ -433,4 +479,41 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 	}
 
 	return out, nil
+}
+
+func responsesTextPart(part dto.MediaContent, kind string) map[string]any {
+	out := map[string]any{"type": kind, "text": part.Text}
+	if len(part.PromptCacheBreakpoint) > 0 {
+		out["prompt_cache_breakpoint"] = part.PromptCacheBreakpoint
+	}
+	return out
+}
+
+func validateChatBreakpoints(msg *dto.Message, role string, index int) error {
+	if blocks, ok := msg.Content.([]map[string]any); ok {
+		parts := make([]any, len(blocks))
+		for i := range blocks {
+			parts[i] = blocks[i]
+		}
+		msg.Content = parts
+	}
+	parts := msg.ParseContent()
+	if raw, ok := msg.Content.([]any); ok && len(raw) != len(parts) {
+		return fmt.Errorf("cannot convert messages[%d].content with prompt_cache_breakpoint: unrecognized part", index)
+	}
+	for i, part := range parts {
+		if len(part.PromptCacheBreakpoint) == 0 {
+			continue
+		}
+		path := fmt.Sprintf("messages[%d].content[%d]", index, i)
+		if err := oaicache.ValidateBreakpoint(part.PromptCacheBreakpoint, path); err != nil {
+			return err
+		}
+		text := part.Type == dto.ContentTypeText && slices.Contains([]string{"system", "developer", "tool", "function", "user"}, role)
+		media := role == "user" && (part.Type == dto.ContentTypeImageURL || part.Type == dto.ContentTypeFile)
+		if !text && !media {
+			return fmt.Errorf("conversion to responses does not support %s.prompt_cache_breakpoint", path)
+		}
+	}
+	return nil
 }

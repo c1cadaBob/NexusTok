@@ -10,6 +10,7 @@ import (
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/convmeta"
 	kitutil "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/kitutil"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/reasoning"
+	"github.com/c1cadaBob/NexusTok/relaykit/types"
 )
 
 func ClaudeMessagesRequestToOpenAIResponses(claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.OpenAIResponsesRequest, error) {
@@ -17,11 +18,12 @@ func ClaudeMessagesRequestToOpenAIResponses(claudeRequest dto.ClaudeRequest, inf
 		return nil, errors.New("model is required")
 	}
 
-	input, err := claudeMessagesToResponsesInput(claudeRequest.Messages)
+	breakpoints := openAIBreakpoints(info, types.RelayFormatOpenAIResponses)
+	instructions, err := claudeSystemToResponsesInstructions(&claudeRequest, breakpoints)
 	if err != nil {
 		return nil, err
 	}
-	instructions, err := claudeSystemToResponsesInstructions(&claudeRequest)
+	input, err := claudeMessagesToResponsesInput(claudeRequest.Messages, breakpoints)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +102,7 @@ func claudeRequestReasoningIntent(claudeRequest *dto.ClaudeRequest, info convmet
 	return reasoningIntent, reasoning.EffectiveEffort(reasoningIntent), nil
 }
 
-func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest) (json.RawMessage, error) {
+func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest, breakpoints breakpointTarget) (json.RawMessage, error) {
 	if request == nil || request.System == nil {
 		return nil, nil
 	}
@@ -113,6 +115,15 @@ func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest) (json.RawMe
 	if err != nil {
 		return nil, fmt.Errorf("invalid Claude system content: %w", err)
 	}
+	if breakpoints.markedSystem(systemBlocks) {
+		for i := range systemBlocks {
+			if systemBlocks[i].Type == "" {
+				systemBlocks[i].Type = "text"
+			}
+		}
+		request.Messages = append([]dto.ClaudeMessage{{Role: "developer", Content: systemBlocks}}, request.Messages...)
+		return nil, nil
+	}
 	for _, block := range systemBlocks {
 		if block.Type == "text" || block.Type == "input_text" || block.Type == "" {
 			instructions.WriteString(block.GetText())
@@ -124,7 +135,7 @@ func claudeSystemToResponsesInstructions(request *dto.ClaudeRequest) (json.RawMe
 	return kitutil.Marshal(instructions.String())
 }
 
-func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessage, error) {
+func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage, breakpoints breakpointTarget) (json.RawMessage, error) {
 	input := make([]map[string]any, 0, len(messages))
 	for messageIndex := range messages {
 		message := messages[messageIndex]
@@ -158,6 +169,7 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 
 		for blockIndex := range blocks {
 			block := blocks[blockIndex]
+			start := len(contentParts)
 			switch block.Type {
 			case "text", "input_text":
 				partType := "input_text"
@@ -203,11 +215,31 @@ func claudeMessagesToResponsesInput(messages []dto.ClaudeMessage) (json.RawMessa
 				if err != nil {
 					return nil, fmt.Errorf("messages[%d].content[%d].content: %w", messageIndex, blockIndex, err)
 				}
+				if marker := breakpoints.marker(block); len(marker) > 0 {
+					switch v := output.(type) {
+					case string:
+						if v != "" {
+							output = []map[string]any{{"type": "input_text", "text": v, "prompt_cache_breakpoint": marker}}
+						}
+					case []map[string]any:
+						if len(v) > 0 {
+							last := v[len(v)-1]
+							if breakpoints == nativeBreakpoints || last["type"] == "input_text" {
+								last["prompt_cache_breakpoint"] = marker
+							}
+						}
+					}
+				}
 				input = append(input, map[string]any{
 					"type":    "function_call_output",
 					"call_id": block.ToolUseId,
 					"output":  output,
 				})
+			}
+			if role != "assistant" && len(contentParts) > start {
+				if marker := breakpoints.marker(block); len(marker) > 0 {
+					contentParts[start]["prompt_cache_breakpoint"] = marker
+				}
 			}
 		}
 		flushContent()

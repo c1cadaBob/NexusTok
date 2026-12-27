@@ -3,6 +3,8 @@ package oairesponses
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
@@ -32,6 +34,7 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		return nil, err
 	}
 
+	promptCaching := convmeta.OptionsOf(info).Claude.ResponsesPromptCaching
 	claudeRequest := &dto.ClaudeRequest{
 		Model:       req.Model,
 		Temperature: req.Temperature,
@@ -96,11 +99,21 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		case ResponsesInputTypeCustomToolCall:
 			claudeRequest.Messages = appendClaudeToolUse(claudeRequest.Messages, responsesFunctionCallItemToClaudeToolUse(item, "input"))
 		case ResponsesInputTypeFunctionCallOutput, ResponsesInputTypeCustomToolOutput:
-			claudeRequest.Messages = appendClaudeToolResult(claudeRequest.Messages, responsesFunctionOutputItemToClaudeToolResult(item))
+			result := dto.ClaudeMediaMessage{Type: "tool_result", ToolUseId: CallID(item)}
+			result.Content = responsesToolOutputToClaude(c, item["output"], promptCaching)
+			if parts, ok := result.Content.([]dto.ClaudeMediaMessage); ok {
+				for i := range parts {
+					if len(parts[i].CacheControl) > 0 {
+						result.CacheControl = parts[i].CacheControl
+						parts[i].CacheControl = nil
+					}
+				}
+			}
+			claudeRequest.Messages = appendClaudeToolResult(claudeRequest.Messages, result)
 		default:
 			sourceRole := strings.TrimSpace(kitutil.Interface2String(item["role"]))
 			role := responsesClaudeRole(sourceRole)
-			parts, err := responsesInputContentToClaudeMediaMessages(c, item["content"])
+			parts, err := responsesInputContentToClaudeMediaMessages(c, item["content"], promptCaching)
 			if err != nil {
 				return nil, err
 			}
@@ -156,7 +169,7 @@ func responsesFunctionDeclarationsToClaudeTools(functions []dto.FunctionRequest)
 	return tools
 }
 
-func responsesInputContentToClaudeMediaMessages(c context.Context, content any) ([]dto.ClaudeMediaMessage, error) {
+func responsesInputContentToClaudeMediaMessages(c context.Context, content any, promptCaching bool) ([]dto.ClaudeMediaMessage, error) {
 	contentParts, err := ContentParts(content)
 	if err != nil {
 		return nil, err
@@ -164,14 +177,19 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any) 
 
 	parts := make([]dto.ClaudeMediaMessage, 0, len(contentParts))
 	for _, contentPart := range contentParts {
+		var cacheControl []byte
+		if promptCaching {
+			cacheControl = sharedclaude.BlockCacheControl(contentPart)
+		}
 		partType := strings.TrimSpace(kitutil.Interface2String(contentPart["type"]))
 		switch partType {
 		case "input_text", "output_text", "text":
 			text := kitutil.Interface2String(contentPart["text"])
 			if text != "" {
 				parts = append(parts, dto.ClaudeMediaMessage{
-					Type: "text",
-					Text: kitutil.GetPointer(text),
+					Type:         "text",
+					Text:         kitutil.GetPointer(text),
+					CacheControl: cacheControl,
 				})
 			}
 		case "input_image", "input_file", "input_audio", "input_video":
@@ -190,6 +208,7 @@ func responsesInputContentToClaudeMediaMessages(c context.Context, content any) 
 					Data:      base64Data,
 				},
 			}
+			claudePart.CacheControl = cacheControl
 			if strings.HasPrefix(mimeType, "application/pdf") {
 				claudePart.Type = "document"
 			} else {
@@ -210,12 +229,47 @@ func responsesFunctionCallItemToClaudeToolUse(item map[string]any, inputKey stri
 	}
 }
 
-func responsesFunctionOutputItemToClaudeToolResult(item map[string]any) dto.ClaudeMediaMessage {
-	return dto.ClaudeMediaMessage{
-		Type:      "tool_result",
-		ToolUseId: CallID(item),
-		Content:   responsesToolOutputValue(item["output"]),
+// 工具结果只处理既有文本块的标记，不新增媒体读取。保留原始请求以便跨渠道重试。
+func responsesToolOutputToClaude(c context.Context, value any, promptCaching bool) any {
+	raw, ok := value.([]any)
+	if !ok {
+		return responsesToolOutputValue(value)
 	}
+	var cleaned []any
+	onlyText := true
+	for i, v := range raw {
+		part, _ := v.(map[string]any)
+		switch part["type"] {
+		case "text", "input_text", "output_text":
+		case "input_file", "input_image", "input_audio", "input_video", "refusal":
+			onlyText = false
+		default:
+			// 普通业务 JSON 中同名字段属于工具返回值。
+			onlyText = false
+			continue
+		}
+		_, hasNative := part["cache_control"]
+		_, hasPoint := part["prompt_cache_breakpoint"]
+		if !hasNative && !hasPoint {
+			continue
+		}
+		if cleaned == nil {
+			cleaned = slices.Clone(raw)
+		}
+		clone := maps.Clone(part)
+		delete(clone, "cache_control")
+		delete(clone, "prompt_cache_breakpoint")
+		cleaned[i] = clone
+	}
+	if cleaned == nil {
+		return value
+	}
+	if promptCaching && onlyText {
+		if blocks, err := responsesInputContentToClaudeMediaMessages(c, raw, true); err == nil && len(blocks) == len(raw) {
+			return blocks
+		}
+	}
+	return cleaned
 }
 
 func responsesToolOutputValue(value any) any {

@@ -616,3 +616,9 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 **变更前** 动态查询缺少任意任务即返回 404。插件无法区分部分上游拒绝原因。执行槽默认 8，排队数和空闲池没有独立上限，宿主无限制读取提交和轮询响应。
 
 **变更后** 动态路由可选 missing=collect，按原顺序保留可见任务及重复项，ctx.missedTaskIds 按首次出现去重，未找到、其他用户和其他平台统一处理，全部未命中时传空任务数组。默认仍为 404。提交路由可选 upstreamError=structured，要求 native.error，当前尝试的 error.upstream 仅含 status、合法 retryAfter 及 400/422 的受限 code。仅影响任务插件路由，未扩展脚本网络权限。
+
+## 2026-12-27 跨协议提示缓存边界与端点限制
+
+**变更前** 协议转换可能丢失缓存位置、提前系统指令，或将预热请求改为生成。兼容地址和原生地址缺少区分。
+
+**变更后** Messages 转 OpenRouter Chat 保留系统和消息文本的 cache_control，转 OpenRouter Responses 只标记输入文本。转原生 OpenAI 仅对映射命中 GPT-5.6 支持变体及已识别的 GPT-6 系列和日期快照生成显式标记。兼容地址不因模型同名而启用。Chat 转 Claude 支持原生 5m/1h 提示和显式边界。Responses 仅向原生 Anthropic 地址转换显式标记。无新增端点。

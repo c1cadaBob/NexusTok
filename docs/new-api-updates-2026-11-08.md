@@ -4,16 +4,16 @@
 
 ## 适配结论
 
-截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前六阶段与专项迁移共 65 个代码提交涉及 99 条上游记录**。其中 73 条已修复、21 条按本站接口适配、5 条仅修复部分内容。其余 64 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
+截至 2026-12-27，在 NexusTok 分支 `c1cadaBob/pearlside` 上，**前六阶段与专项迁移共 66 个代码提交涉及 105 条上游记录**。其中 76 条已修复、24 条按本站接口适配、5 条仅修复部分内容。其余 58 条保留原有处理结论。数字按上游提交去重，同一问题可能涉及多次提交。
 
 | 处理结果 | 数量 | 如何阅读 |
 | --- | ---: | --- |
-| 已修复 | 73 | 本站对应路径已修改并验证，详情见下方本地提交 |
-| 已适配 | 21 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 4、11、47、56、73、79、80、96、102、106、108、116、119、120、127、129、135、142、143、150、157 项 |
+| 已修复 | 76 | 本站对应路径已修改并验证，详情见下方本地提交 |
+| 已适配 | 24 | 按本站的账号、渠道、资金与错误处理规则落地，涉及第 4、11、47、56、73、79、80、96、102、106、108、116、119、120、127、129、135、142、143、150、154、157、161、162 项 |
 | 部分修复 | 5 | 第 7、8、97、105、145 项只覆盖表中注明的部分 |
 | 已具备 | 2 | 第 23、74 项已由原有组件处理，无需重复修改 |
 | 后续优先 | 0 | 此前列出的第 62 项已完成，见第六阶段记录 |
-| 专项迁移 | 7 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
+| 专项迁移 | 1 | 涉及相互依赖的协议、运行时或计费改造，保留当前实现 |
 | 可选功能 | 12 | 需要增加部署选项、模型、渠道或改变产品策略，未开启 |
 | 不适用 | 18 | 缺少前置模块、配置或界面，直接套用补丁没有对应入口 |
 | 维护 | 23 | 上游自有文档、工作流、版本号或依赖组合，未同步 |
@@ -241,7 +241,7 @@
 | P1-2 | 149、152、153、157 | 多内容块和工具历史保序，终帧补全且不重复，异常流不伪造成功 | 已完成 |
 | P1-3 | 56、90、107 | Claude 工具约束及 Chat、Responses 自定义工具往返，覆盖扁平与嵌套参数 | 已完成 |
 | P2-1 | 106、108、47 | 任务批量查询缺失项和错误，验证 Sobek 排队、取消、回收与内存预算 | 已完成 |
-| P2-2 | 154、158、159、160、161、162 | 按实际端点保留缓存边界，核对数量、位置、时长和不支持时的行为 | 待处理 |
+| P2-2 | 154、158、159、160、161、162 | 按实际端点保留缓存边界，核对数量、位置、时长和不支持时的行为 | 已完成 |
 | P2-3 | 25 | 对齐缓存计费变量、编辑器、用量日志和多语言时长 | 待处理 |
 
 #### P0-1 易支付签名与商户校验
@@ -307,6 +307,12 @@
 2026-12-27 变更前动态查询缺少任意任务即返回 404。插件无法区分部分上游拒绝原因。执行槽默认 8，排队数和空闲池没有独立上限，宿主无限制读取提交和轮询响应。变更后动态路由可选 missing=collect，按原顺序保留可见任务及重复项，ctx.missedTaskIds 按首次出现去重，未找到、其他用户和其他平台统一处理，全部未命中时传空任务数组。默认仍为 404。提交路由可选 upstreamError=structured，要求 native.error，当前尝试的 error.upstream 仅含 status、合法 retryAfter 及 400/422 的受限 code。每个引擎的 PLUGIN_CONCURRENCY 默认 8、最高 128，PLUGIN_MAX_PARKED 控制等待数量，默认取 64 与并发数四倍的较大值，最高 4096。PLUGIN_IDLE_POOL_SIZE 默认 2，负数禁用，上限为并发数。空闲实例使用弱引用，超时与取消中断的实例不复用。提交成功和轮询响应受 MAX_FILE_DOWNLOAD_MB 限制，默认 64 MiB，提交错误响应最多读取 64 KiB。
 
 使用隔离库测试查询可见性。验证错误白名单、重复与全部未命中、触及响应上限和超出一字节、排队取消、满队列及竞态。未改变任务租约、状态 CAS、计费和查询 SQL。
+
+#### P2-2 跨协议提示缓存边界与端点限制
+
+2026-12-27 变更前协议转换可能丢失缓存位置、提前系统指令，或将预热请求改为生成。兼容地址和原生地址缺少区分。变更后Chat 与 Responses 保留可表达的显式位置、键和保留策略。请求级时长仅转换 30 分钟，内容块允许 30 分钟或 12 小时。转出 Responses 时拒绝预热、比较请求和无法表达的请求级时长。转入 Claude 后按工具、系统、消息、请求的顺序合计最多四个位置。跨供应商只映射边界，不扩大时长。
+
+relaykit 独立构建和全部测试、根模块 relay、relay/common、service、OpenAI、Claude 和 Gemini 测试通过。覆盖原生与兼容地址、快照模型、并行工具图片、超限和严格策略。使用本地转换结果验证，未向供应商发起计费请求。
 
 ## 逐项清单
 
@@ -489,15 +495,15 @@
 | 151 | 12-25 | [dea1ad31](https://github.com/QuantumNous/new-api/commit/dea1ad3149ca7293d65166fe16627d4d20762059) | 转发 | Responses 推理内容避免重复写入 Chat 正文 | 已修复 |
 | 152 | 12-25 | [9cf7a50d](https://github.com/QuantumNous/new-api/commit/9cf7a50d0db5fb53acb5bd87df279ebe0ba239b5) | 转发 | 补齐 Responses 缓冲终帧的正文与工具调用 | 已修复（终帧补全与重复、冲突和取消处理） |
 | 153 | 12-25 | [2f085577](https://github.com/QuantumNous/new-api/commit/2f085577c1ce238fc66c837964a69154418e0e8f) | 转发 | 保留 Claude 多段思考并在明确结束时补停止原因 | 已修复（思考保序与明确停止信号） |
-| 154 | 12-25 | [6190ceaf](https://github.com/QuantumNous/new-api/commit/6190ceaf7a416f2cec75080843810af9d0e629f8) | 转发 | 限制 OpenRouter 上的 Claude 缓存标记 | 专项迁移（需按 OpenRouter 实际目标模型过滤缓存标记，配合第 158 项） |
+| 154 | 12-25 | [6190ceaf](https://github.com/QuantumNous/new-api/commit/6190ceaf7a416f2cec75080843810af9d0e629f8) | 转发 | 限制 OpenRouter 上的 Claude 缓存标记 | 已适配（结合第 158 项按 OpenRouter 方言处理） |
 | 155 | 12-25 | [7c2758ea](https://github.com/QuantumNous/new-api/commit/7c2758eadae0e335c3aa88d21e9cdff81a80393e) | 转发 | 修正 Responses 转 Chat 的 JSON Schema 层级 | 已修复 |
 | 156 | 12-25 | [9f90e336](https://github.com/QuantumNous/new-api/commit/9f90e336892c37fa7b7db89b0f1fdad48eb3a207) | 维护 | 跳过不相关前端检查并行分片测试 | 维护（未改变本站 CI 的触发条件和分片策略） |
 | 157 | 12-26 | [39be81d5](https://github.com/QuantumNous/new-api/commit/39be81d536131002a69e21e3aba77058f9eaa34a) | 转发 | 校验 Claude 工具结束并保留 Responses 流结果 | 已适配（工具完整性、HTTP 流终态与用量，本站无独立 Responses WebSocket） |
-| 158 | 12-26 | [d95323c2](https://github.com/QuantumNous/new-api/commit/d95323c269f022b0a9c054d28b8560ac601783b4) | 转发 | OpenRouter Chat 保留 Messages 缓存提示 | 专项迁移（需与第 154 项一起区分 OpenRouter 的模型能力与显式缓存提示） |
-| 159 | 12-26 | [6dc37c48](https://github.com/QuantumNous/new-api/commit/6dc37c4824eac38c146e287104517a61d866a8a5) | 转发 | OpenAI Chat 转换保留 Claude 缓存控制 | 专项迁移（需先明确本站 DTO 的缓存字段与供应商允许的位置） |
-| 160 | 12-26 | [d95c0565](https://github.com/QuantumNous/new-api/commit/d95c05659af6cd1e4d568bc73cccc5dbe80a85f3) | 转发 | 跨 OpenAI 协议保留缓存控制 | 专项迁移（依赖第 159 项，需验证多次协议转换后缓存边界数量与顺序） |
-| 161 | 12-26 | [78a63db1](https://github.com/QuantumNous/new-api/commit/78a63db1d35e0cbd31213652ad813648042a7f81) | 转发 | Responses 显式缓存边界映射到原生 Claude | 专项迁移（映射到原生 Claude 时需校验允许的位置、数量、时长与降级处理） |
-| 162 | 12-26 | [b0bd33ed](https://github.com/QuantumNous/new-api/commit/b0bd33edb82056855be8c22e3ff70795498cbc51) | 转发 | Messages 缓存边界映射到支持的 OpenAI 端点 | 专项迁移（需按 OpenAI 端点能力决定映射并保留不支持时的原请求语义） |
+| 158 | 12-26 | [d95323c2](https://github.com/QuantumNous/new-api/commit/d95323c269f022b0a9c054d28b8560ac601783b4) | 转发 | OpenRouter Chat 保留 Messages 缓存提示 | 已修复（多模型显式提示保留，未标记的系统文本沿用原形态） |
+| 159 | 12-26 | [6dc37c48](https://github.com/QuantumNous/new-api/commit/6dc37c4824eac38c146e287104517a61d866a8a5) | 转发 | OpenAI Chat 转换保留 Claude 缓存控制 | 已修复（工具、系统与消息共享四个位置） |
+| 160 | 12-26 | [d95c0565](https://github.com/QuantumNous/new-api/commit/d95c05659af6cd1e4d568bc73cccc5dbe80a85f3) | 转发 | 跨 OpenAI 协议保留缓存控制 | 已修复（双向转换、前缀顺序和不可转换请求校验） |
+| 161 | 12-26 | [78a63db1](https://github.com/QuantumNous/new-api/commit/78a63db1d35e0cbd31213652ad813648042a7f81) | 转发 | Responses 显式缓存边界映射到原生 Claude | 已适配（仅原生 Claude，工具文本上提，不扩展工具媒体读取） |
+| 162 | 12-26 | [b0bd33ed](https://github.com/QuantumNous/new-api/commit/b0bd33edb82056855be8c22e3ff70795498cbc51) | 转发 | Messages 缓存边界映射到支持的 OpenAI 端点 | 已适配（按映射后模型与端点转换，工具图片重排诊断） |
 | 163 | 12-26 | [6a39352e](https://github.com/QuantumNous/new-api/commit/6a39352e3877376fc2b833503d34a0217c18b3e4) | 选配 | 从 Claude 会话派生 OpenAI 提示缓存键，可选启用 | 可选功能（从会话派生提示缓存键会改变跨请求关联，未启用，需独立验证用户与渠道隔离） |
 
 ## 验证记录

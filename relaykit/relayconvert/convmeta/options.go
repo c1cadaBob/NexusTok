@@ -23,6 +23,8 @@ type Options struct {
 	// it from the channel type.
 	OpenRouterDialect bool
 
+	// 仅官方 OpenAI 端点允许按模型能力转换显式缓存边界。
+	NativeOpenAI bool
 	// PreserveThinkingSuffix reports models whose -thinking/-nothinking/effort
 	// suffix must be kept on the outgoing model name (host blacklist lookup).
 	// Nil means "never preserve".
@@ -34,6 +36,7 @@ type Options struct {
 }
 
 type ClaudeOptions struct {
+	ResponsesPromptCaching bool
 	// ThinkingAdapterEnabled controls whether suffix-derived reasoning intent
 	// is rendered onto Claude thinking / output_config. Suffix parsing itself
 	// is the host entry layer's job (standalone users call Parse* themselves).

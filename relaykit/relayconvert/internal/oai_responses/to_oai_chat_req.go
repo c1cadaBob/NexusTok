@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
+	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/internal/oaicache"
 	sharedopenai "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/internal/shared/openai"
 	kitutil "github.com/c1cadaBob/NexusTok/relaykit/relayconvert/kitutil"
 	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/reasoning"
@@ -35,6 +37,11 @@ func ResponsesRequestToChatCompletionsRequest(req *dto.OpenAIResponsesRequest) (
 		return nil, errors.New("model is required")
 	}
 	if err := validateResponsesRequestChatUnsupportedFields(req); err != nil {
+		return nil, err
+	}
+
+	promptCacheOptions, err := oaicache.OptionsFromResponses(req.PromptCacheOptions)
+	if err != nil {
 		return nil, err
 	}
 
@@ -74,6 +81,7 @@ func ResponsesRequestToChatCompletionsRequest(req *dto.OpenAIResponsesRequest) (
 		Store:                req.Store,
 		Metadata:             req.Metadata,
 		SafetyIdentifier:     req.SafetyIdentifier,
+		PromptCacheOptions:   promptCacheOptions,
 		PromptCacheRetention: req.PromptCacheRetention,
 		EnableThinking:       req.EnableThinking,
 		ThinkingBudget:       req.ThinkingBudget,
@@ -133,12 +141,28 @@ func validateResponsesRequestChatUnsupportedFields(req *dto.OpenAIResponsesReque
 }
 
 func ValidateRequestChatUnsupportedFields(req *dto.OpenAIResponsesRequest) error {
-	return validateResponsesRequestChatUnsupportedFields(req)
+	if err := validateResponsesRequestChatUnsupportedFields(req); err != nil {
+		return err
+	}
+	_, err := oaicache.OptionsFromResponses(req.PromptCacheOptions)
+	return err
 }
 
 func responsesRequestMessagesToChat(req *dto.OpenAIResponsesRequest) ([]dto.Message, error) {
 	messages := make([]dto.Message, 0)
 	if rawJSONPresent(req.Instructions) {
+		if kitutil.GetJsonType(req.Instructions) == "array" {
+			var items []any
+			if err := kitutil.Unmarshal(req.Instructions, &items); err != nil {
+				return nil, fmt.Errorf("invalid instructions array: %w", err)
+			}
+			for index, value := range items {
+				item, _ := value.(map[string]any)
+				if err := validateResponsesItemBreakpoints(item, "instructions", index); err != nil {
+					return nil, err
+				}
+			}
+		}
 		instructions, err := responsesJSONString(req.Instructions)
 		if err != nil {
 			return nil, fmt.Errorf("invalid instructions: %w", err)
@@ -166,8 +190,31 @@ func responsesRequestMessagesToChat(req *dto.OpenAIResponsesRequest) ([]dto.Mess
 			return nil, fmt.Errorf("invalid input array: %w", err)
 		}
 		var pendingReasoning, assistantReasoning strings.Builder
-		for _, item := range items {
+		var changedPrefix bool
+		for index, item := range items {
+			if err := validateResponsesItemBreakpoints(item, "input", index); err != nil {
+				return nil, err
+			}
 			itemType := strings.TrimSpace(kitutil.Interface2String(item["type"]))
+			// 本站会将非文本工具结果编码成字符串，不能把后续边界移动到改变过的媒体前缀上。
+			isToolOutput := itemType == responsesInputTypeFunctionCallOutput || itemType == responsesInputTypeCustomToolOutput
+			key := "content"
+			if isToolOutput {
+				key = "output"
+			}
+			parts, _ := item[key].([]any)
+			for _, v := range parts {
+				part, _ := v.(map[string]any)
+				kind, _ := part["type"].(string)
+				missingFile := kind == "input_file" && !responsesFileHasSource(part)
+				toolMedia := isToolOutput && slices.Contains([]string{"input_file", "input_image", "input_audio", "input_video"}, kind)
+				if missingFile || toolMedia {
+					changedPrefix = true
+				}
+				if changedPrefix && part["prompt_cache_breakpoint"] != nil && (!isToolOutput || kind == "input_text" || kind == "text") {
+					return nil, fmt.Errorf("cannot preserve media before prompt_cache_breakpoint")
+				}
+			}
 			if itemType == responsesOutputTypeReasoning {
 				appendSeparatedText(&pendingReasoning, responsesReasoningItemText(item))
 				continue
@@ -198,6 +245,40 @@ func responsesRequestMessagesToChat(req *dto.OpenAIResponsesRequest) ([]dto.Mess
 	default:
 		return nil, fmt.Errorf("unsupported responses input type %q", kitutil.GetJsonType(req.Input))
 	}
+}
+
+func validateResponsesItemBreakpoints(item map[string]any, field string, index int) error {
+	kind := strings.TrimSpace(kitutil.Interface2String(item["type"]))
+	key := "content"
+	switch kind {
+	case "", "message":
+	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
+		key = "output"
+	default:
+		return nil
+	}
+	parts, _ := item[key].([]any)
+	for i, raw := range parts {
+		part, _ := raw.(map[string]any)
+		mark := part["prompt_cache_breakpoint"]
+		if mark == nil {
+			continue
+		}
+		partType, _ := part["type"].(string)
+		if key == "output" && !slices.Contains([]string{"input_text", "output_text", "text", "input_image", "input_file", "input_audio", "input_video", "refusal"}, strings.TrimSpace(partType)) {
+			continue
+		}
+		path := fmt.Sprintf("%s[%d].%s[%d]", field, index, key, i)
+		text := partType == "input_text" || partType == "text"
+		media := key == "content" && (partType == "input_image" || partType == "input_file")
+		if field == "instructions" || (!text && !media) {
+			return fmt.Errorf("conversion to chat does not support %s.prompt_cache_breakpoint", path)
+		}
+		if err := oaicache.ValidateBreakpoint(mark, path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func responsesReasoningItemText(item map[string]any) string {
@@ -233,6 +314,20 @@ func responsesInputItemToChatMessages(item map[string]any, messages []dto.Messag
 		return appendToolCallToLastAssistant(messages, toolCall), nil
 	case responsesInputTypeFunctionCallOutput, responsesInputTypeCustomToolOutput:
 		callID := strings.TrimSpace(kitutil.Interface2String(item["call_id"]))
+		if oaicache.BreakpointIndex(item["output"], "input_text", "text") >= 0 {
+			blocks, _ := item["output"].([]any)
+			for _, raw := range blocks {
+				part, _ := raw.(map[string]any)
+				if part["type"] != "input_text" && part["type"] != "text" {
+					return nil, fmt.Errorf("marked tool output must contain text only")
+				}
+			}
+			content, err := responsesContentPartsToChatContent(blocks)
+			if err != nil {
+				return nil, err
+			}
+			return append(messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content}), nil
+		}
 		content := responseToolOutputToChatContent(item["output"])
 		return append(messages, dto.Message{Role: "tool", ToolCallId: callID, Content: content}), nil
 	}
@@ -301,6 +396,9 @@ func responsesContentPartsToChatContent(parts []any) (any, error) {
 				"image_url": responsesImagePartToChatImageURL(part),
 			})
 		case "input_file":
+			if !responsesFileHasSource(part) {
+				continue
+			}
 			onlyText = false
 			chatParts = append(chatParts, map[string]any{
 				"type": dto.ContentTypeFile,
@@ -321,6 +419,11 @@ func responsesContentPartsToChatContent(parts []any) (any, error) {
 		default:
 			onlyText = false
 			chatParts = append(chatParts, part)
+			continue
+		}
+		if mark := part["prompt_cache_breakpoint"]; mark != nil {
+			onlyText = false
+			chatParts[len(chatParts)-1].(map[string]any)["prompt_cache_breakpoint"] = mark
 		}
 	}
 
@@ -489,6 +592,10 @@ func responsesImagePartToChatImageURL(part map[string]any) any {
 		return part
 	}
 	return imageURL
+}
+
+func responsesFileHasSource(part map[string]any) bool {
+	return part["file"] != nil || part["file_data"] != nil || part["file_id"] != nil || part["file_url"] != nil
 }
 
 func responsesFilePartToChatFile(part map[string]any) any {

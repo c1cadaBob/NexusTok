@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -73,6 +74,7 @@ type GeneralOpenAIRequest struct {
 	// 注意：默认允许透传，可通过 disable_store 禁用；禁用后可能导致 Codex 无法正常使用
 	Store json.RawMessage `json:"store,omitempty"`
 	// Used by OpenAI to cache responses for similar requests to optimize your cache hit rates. Replaces the user field
+	PromptCacheOptions   json.RawMessage `json:"prompt_cache_options,omitempty"`
 	PromptCacheKey       string          `json:"prompt_cache_key,omitempty"`
 	PromptCacheRetention json.RawMessage `json:"prompt_cache_retention,omitempty"`
 	LogitBias            json.RawMessage `json:"logit_bias,omitempty"`
@@ -305,11 +307,12 @@ func IsOpenAIGPT5Model(modelName string) bool {
 
 // OpenAIChatCapabilities describes independent Chat Completions compatibility rules.
 type OpenAIChatCapabilities struct {
-	UseMaxCompletionTokens bool
-	UseDeveloperRole       bool
-	SupportsTemperature    bool
-	SupportsTopP           bool
-	SupportsLogProbs       bool // Also governs top_logprobs.
+	UseMaxCompletionTokens         bool
+	UseDeveloperRole               bool
+	SupportsTemperature            bool
+	SupportsTopP                   bool
+	SupportsLogProbs               bool // Also governs top_logprobs.
+	SupportsPromptCacheBreakpoints bool
 }
 
 // GetOpenAIChatCapabilities uses the mapped model and resolved reasoning effort.
@@ -339,6 +342,10 @@ func GetOpenAIChatCapabilities(modelName, reasoningEffort string) OpenAIChatCapa
 	}
 	capabilities.UseMaxCompletionTokens = true
 	capabilities.UseDeveloperRole = true
+	capabilities.SupportsPromptCacheBreakpoints = !isGPT5Model || slices.ContainsFunc(
+		[]string{"gpt-5.6", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.6-pro"},
+		func(base string) bool { return isOpenAIModelSnapshot(modelName, base) },
+	)
 
 	// 仅标准型号在关闭推理时允许采样。Terra 默认启用推理，须显式指定 none。
 	supportsSampling := false
@@ -383,19 +390,25 @@ func (r *GeneralOpenAIRequest) GetSystemRoleName() string {
 const CustomType = "custom"
 
 type ToolCallRequest struct {
-	ID       string          `json:"id,omitempty"`
-	Type     string          `json:"type"`
-	Function FunctionRequest `json:"function"`
-	Custom   json.RawMessage `json:"custom,omitempty"`
-	raw      json.RawMessage
+	ID           string          `json:"id,omitempty"`
+	Type         string          `json:"type"`
+	Function     FunctionRequest `json:"function"`
+	Custom       json.RawMessage `json:"custom,omitempty"`
+	raw          json.RawMessage
+	CacheControl json.RawMessage `json:"-"`
 }
 
 func (t *ToolCallRequest) UnmarshalJSON(data []byte) error {
 	type alias ToolCallRequest
-	var decoded alias
-	if err := kitutil.Unmarshal(data, &decoded); err != nil {
+	var wire struct {
+		alias
+		CacheControl json.RawMessage `json:"cache_control"`
+	}
+	if err := kitutil.Unmarshal(data, &wire); err != nil {
 		return err
 	}
+	decoded := wire.alias
+	decoded.CacheControl = wire.CacheControl
 	if decoded.Type != "" && decoded.Type != "function" {
 		var keys map[string]json.RawMessage
 		if err := kitutil.Unmarshal(data, &keys); err == nil {
@@ -497,14 +510,14 @@ type Message struct {
 }
 
 type MediaContent struct {
-	Type       string `json:"type"`
-	Text       string `json:"text,omitempty"`
-	ImageUrl   any    `json:"image_url,omitempty"`
-	InputAudio any    `json:"input_audio,omitempty"`
-	File       any    `json:"file,omitempty"`
-	VideoUrl   any    `json:"video_url,omitempty"`
-	// OpenRouter Params
-	CacheControl json.RawMessage `json:"cache_control,omitempty"`
+	Type                  string          `json:"type"`
+	Text                  string          `json:"text,omitempty"`
+	ImageUrl              any             `json:"image_url,omitempty"`
+	InputAudio            any             `json:"input_audio,omitempty"`
+	File                  any             `json:"file,omitempty"`
+	VideoUrl              any             `json:"video_url,omitempty"`
+	CacheControl          json.RawMessage `json:"cache_control,omitempty"`
+	PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint,omitempty"`
 }
 
 func (m *MediaContent) GetImageMedia() *MessageImageUrl {
@@ -771,7 +784,7 @@ func (m *Message) ParseContent() []MediaContent {
 		if !ok {
 			continue
 		}
-
+		start := len(contentList)
 		switch contentType {
 		case ContentTypeText:
 			if text, ok := contentItem["text"].(string); ok {
@@ -852,6 +865,15 @@ func (m *Message) ParseContent() []MediaContent {
 					},
 				})
 			}
+		}
+		if len(contentList) == start {
+			continue
+		}
+		if hint := contentItem["cache_control"]; hint != nil {
+			contentList[start].CacheControl, _ = kitutil.Marshal(hint)
+		}
+		if point := contentItem["prompt_cache_breakpoint"]; point != nil {
+			contentList[start].PromptCacheBreakpoint, _ = kitutil.Marshal(point)
 		}
 	}
 

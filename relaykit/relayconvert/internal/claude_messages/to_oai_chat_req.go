@@ -1,7 +1,11 @@
 package claudemessages
 
 import (
+	"context"
 	"fmt"
+	"github.com/c1cadaBob/NexusTok/relaykit/relayconvert/internal/convdiag"
+	"github.com/c1cadaBob/NexusTok/relaykit/types"
+	"slices"
 	"strings"
 
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
@@ -23,7 +27,7 @@ type openRouterRequestReasoning struct {
 	Exclude   bool   `json:"exclude,omitempty"`
 }
 
-func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {
+func ClaudeMessagesRequestToOpenAIChat(ctx context.Context, claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {
 	openAIRequest := dto.GeneralOpenAIRequest{
 		Model:       claudeRequest.Model,
 		Temperature: claudeRequest.Temperature,
@@ -111,6 +115,7 @@ func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info con
 	}
 	openAIRequest.Tools = openAITools
 
+	breakpoints := openAIBreakpoints(info, types.RelayFormatOpenAI)
 	openAIMessages := make([]dto.Message, 0)
 	if claudeRequest.System != nil {
 		if claudeRequest.IsStringSystem() && claudeRequest.GetStringSystem() != "" {
@@ -125,8 +130,10 @@ func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info con
 				openAIMessage := dto.Message{
 					Role: "system",
 				}
-				isOpenRouterClaude := isOpenRouter && strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude")
-				if isOpenRouterClaude {
+				if isOpenRouter && (strings.HasPrefix(convmeta.UpstreamModelName(info), "anthropic/claude") ||
+					slices.ContainsFunc(systems, func(part dto.ClaudeMediaMessage) bool {
+						return len(part.CacheControl) > 0
+					})) {
 					systemMediaMessages := make([]dto.MediaContent, 0, len(systems))
 					for _, system := range systems {
 						message := dto.MediaContent{
@@ -137,6 +144,12 @@ func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info con
 						systemMediaMessages = append(systemMediaMessages, message)
 					}
 					openAIMessage.SetMediaContent(systemMediaMessages)
+				} else if breakpoints.markedSystem(systems) {
+					parts := make([]dto.MediaContent, 0, len(systems))
+					for _, system := range systems {
+						parts = append(parts, dto.MediaContent{Type: "text", Text: system.GetText(), PromptCacheBreakpoint: breakpoints.marker(system)})
+					}
+					openAIMessage.SetMediaContent(parts)
 				} else {
 					var systemStr strings.Builder
 					for _, system := range systems {
@@ -151,7 +164,7 @@ func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info con
 		}
 	}
 
-	for _, claudeMessage := range claudeRequest.Messages {
+	for messageIndex, claudeMessage := range claudeRequest.Messages {
 		openAIMessage := dto.Message{
 			Role: claudeMessage.Role,
 		}
@@ -165,21 +178,32 @@ func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info con
 			var toolCalls []dto.ToolCallRequest
 			mediaMessages := make([]dto.MediaContent, 0, len(content))
 
-			for _, mediaMsg := range content {
+			// 并行工具必须连续发送，带边界的工具图片延后到本批工具之后。
+			lastResult := -1
+			hasBoundary := false
+			if breakpoints != noBreakpoints {
+				for i, block := range content {
+					if block.Type == "tool_result" {
+						lastResult = i
+						hasBoundary = hasBoundary || len(breakpoints.marker(block)) > 0
+					}
+				}
+			}
+			for blockIndex, mediaMsg := range content {
 				switch mediaMsg.Type {
 				case "text", "input_text":
-					message := dto.MediaContent{
-						Type:         "text",
-						Text:         mediaMsg.GetText(),
-						CacheControl: mediaMsg.CacheControl,
+					message := dto.MediaContent{Type: "text", Text: mediaMsg.GetText()}
+					if isOpenRouter {
+						message.CacheControl = mediaMsg.CacheControl
 					}
+					message.PromptCacheBreakpoint = breakpoints.marker(mediaMsg)
 					mediaMessages = append(mediaMessages, message)
 				case "image":
-					imageData := fmt.Sprintf("data:%s;base64,%s", mediaMsg.Source.MediaType, mediaMsg.Source.Data)
-					mediaMessage := dto.MediaContent{
-						Type:     "image_url",
-						ImageUrl: &dto.MessageImageUrl{Url: imageData},
+					url := claudeSourceURL(mediaMsg.Source)
+					if url == "" {
+						continue
 					}
+					mediaMessage := dto.MediaContent{Type: "image_url", ImageUrl: &dto.MessageImageUrl{Url: url}, PromptCacheBreakpoint: breakpoints.marker(mediaMsg)}
 					mediaMessages = append(mediaMessages, mediaMessage)
 				case "tool_use":
 					toolCall := dto.ToolCallRequest{
@@ -201,12 +225,28 @@ func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info con
 						Name:       &toolName,
 						ToolCallId: mediaMsg.ToolUseId,
 					}
-					if mediaMsg.IsStringContent() {
-						oaiToolMessage.SetStringContent(mediaMsg.GetStringContent())
-					} else {
-						mediaContents := mediaMsg.ParseMediaContent()
-						encodedJSON, _ := kitutil.Marshal(mediaContents)
-						oaiToolMessage.SetStringContent(string(encodedJSON))
+					text, images := claudeToolResultForChat(mediaMsg, hasBoundary)
+					oaiToolMessage.SetStringContent(text)
+					mediaMessages = append(mediaMessages, images...)
+					if marker := breakpoints.marker(mediaMsg); len(marker) > 0 {
+						switch {
+						case len(mediaMessages) > 0 && blockIndex != lastResult:
+							loss := types.ConversionDiagnostic{
+								From: types.RelayFormatClaude, To: types.RelayFormatOpenAI,
+								Code:     "cache_breakpoint_reordered",
+								Path:     fmt.Sprintf("messages[%d].content[%d].cache_control", messageIndex, blockIndex),
+								Message:  "The cache boundary would split a Chat tool batch, so it was omitted",
+								Severity: types.ConversionDiagnosticWarning,
+							}
+							if err := types.RejectConversionLoss(convmeta.OptionsOf(info).EffectiveToolLossPolicy(), []types.ConversionDiagnostic{loss}); err != nil {
+								return nil, err
+							}
+							convdiag.Add(ctx, loss)
+						case len(mediaMessages) > 0:
+							mediaMessages[len(mediaMessages)-1].PromptCacheBreakpoint = marker
+						case oaiToolMessage.StringContent() != "":
+							oaiToolMessage.SetMediaContent([]dto.MediaContent{{Type: "text", Text: oaiToolMessage.StringContent(), PromptCacheBreakpoint: marker}})
+						}
 					}
 					openAIMessages = append(openAIMessages, oaiToolMessage)
 				}
@@ -234,4 +274,33 @@ func requestToJSONString(v any) string {
 		return "{}"
 	}
 	return string(b)
+}
+
+// Chat 工具消息不能放图片。存在缓存边界时，将图片附到紧随工具批次的用户消息。
+func claudeToolResultForChat(result dto.ClaudeMediaMessage, hasBoundary bool) (string, []dto.MediaContent) {
+	if result.IsStringContent() {
+		return result.GetStringContent(), nil
+	}
+	parts := result.ParseMediaContent()
+	if hasBoundary && len(parts) > 0 {
+		var text strings.Builder
+		var images []dto.MediaContent
+		for _, part := range parts {
+			if part.Type == "text" {
+				text.WriteString(part.GetText())
+				continue
+			}
+			url := claudeSourceURL(part.Source)
+			if part.Type != "image" || url == "" {
+				images = nil
+				break
+			}
+			images = append(images, dto.MediaContent{Type: dto.ContentTypeImageURL, ImageUrl: &dto.MessageImageUrl{Url: url}})
+		}
+		if len(images) > 0 {
+			return text.String(), images
+		}
+	}
+	encoded, _ := kitutil.Marshal(parts)
+	return string(encoded), nil
 }
