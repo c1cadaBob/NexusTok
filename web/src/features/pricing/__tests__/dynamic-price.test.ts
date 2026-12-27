@@ -20,6 +20,8 @@ import assert from 'node:assert/strict'
 
 import { describe, expect, test } from 'vitest'
 
+import { getTieredBillingSummary } from '@/features/usage-logs/lib/format'
+
 import { parseTiersFromExpr } from '../lib/billing-expr'
 import { getBillingModeLabelKey } from '../lib/billing-mode'
 import {
@@ -579,3 +581,46 @@ describe('task dynamic pricing', () => {
     assert.equal(getCardExamplePrice(pricingModel({}), summaryOptions), null)
   })
 })
+
+test.each([
+  ['claude-sonnet', 'cc * 5', ['Cache Write (5m)']],
+  ['alias', 'cc * 5 + cc1h * 8', ['Cache Write (5m)', 'Cache Write (1h)']],
+  ['gpt-5.6', 'cc * 0', ['Cache Write']],
+  ['gemini', 'cr * 0', ['Cache Read']],
+] as const)(
+  '价格与用量日志采用相同的缓存分类和显式零价格 %s',
+  (modelName, variables, labels) => {
+    const expression = `tier("base", p * 4 + c * 20 + ${variables})`
+    const summary = getDynamicPricingSummary(
+      pricingModel({
+        model_name: modelName,
+        billing_mode: 'tiered_expr',
+        billing_expr: expression,
+      }),
+      { tokenUnit: 'M' }
+    )
+    const data = {
+      billing_mode: 'tiered_expr',
+      expr_b64: btoa(expression),
+      matched_tier: 'base',
+      cache_tokens: 100,
+    } as const
+    const log = getTieredBillingSummary(data, modelName)
+    expect(
+      summary?.entries
+        .filter((v) => v.field.startsWith('cache'))
+        .map((v) => v.shortLabel)
+    ).toEqual(labels)
+    expect(
+      log?.priceEntries
+        .filter((v) => v.field.startsWith('cache'))
+        .map((v) => v.shortLabel)
+    ).toEqual(labels)
+    expect(
+      getTieredBillingSummary(
+        { ...data, cache_tokens: 0 },
+        modelName
+      )?.priceEntries.filter((v) => v.field.startsWith('cache'))
+    ).toEqual([])
+  }
+)

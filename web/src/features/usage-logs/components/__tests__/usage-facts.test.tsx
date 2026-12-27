@@ -116,6 +116,24 @@ describe('usage facts billing details', () => {
     queryClients.length = 0
   })
 
+  test('按实际映射的 Claude 模型展示写入时长，显式零与未配置分开显示', () => {
+    const expr =
+      'len > 100 ? tier("long", p * 2 + c * 3 + cc * 0) : tier("short", p * 1 + c * 2)'
+    queryClients.push(
+      renderDetails({
+        group_ratio: 1,
+        upstream_model_name: 'claude-sonnet',
+        billing_mode: 'tiered_expr',
+        expr_b64: btoa(expr),
+        matched_tier: 'long',
+        cache_creation_tokens_5m: 50,
+      })
+    )
+    expect(screen.getAllByText('Cache Write (5m)').length).toBeGreaterThan(1)
+    expect(screen.queryByText('Cache Write (1h)')).not.toBeInTheDocument()
+    expect(screen.getAllByText(/^[^0-9]*0\.0000$/)).toHaveLength(2)
+  })
+
   test('renders one raw-key row per usage fact before total cost', () => {
     const expression = 'tier("720P", u("seconds") * 5)'
     queryClients.push(

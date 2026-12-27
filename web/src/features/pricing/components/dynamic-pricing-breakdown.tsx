@@ -48,6 +48,10 @@ import {
 import { formatBillingCondition } from '../lib/billing-expression/condition-display'
 import { isBreakdownTierMatched } from '../lib/breakdown-tier-match'
 import {
+  getCachePriceLabels,
+  getTierCachePricingMode,
+} from '../lib/cache-pricing'
+import {
   formatTaskUsageUnitPrice,
   type DynamicPriceLabelKind,
   type DynamicPriceOptions,
@@ -60,6 +64,7 @@ import {
 import type { BillingUsageSchema, BillingUsageUnit } from '../types'
 
 type DynamicPricingBreakdownProps = {
+  modelName?: string
   billingExpr: string | null | undefined
   /**
    * Label of the tier that fired for the current request. When provided,
@@ -104,6 +109,7 @@ type BreakdownPriceField = {
   labelKind: DynamicPriceLabelKind
   unit: BillingUsageUnit | 'request' | 'token'
   showTokenUnit?: boolean
+  showZero?: boolean
   value: (tier: BreakdownTier) => number
 }
 
@@ -198,6 +204,8 @@ function formatBreakdownPrice(
   t: (key: string) => string,
   taskPriceOptions: DynamicPricingBreakdownProps['taskPriceOptions']
 ): string {
+  if (!Number.isFinite(value) || value < 0) return '-'
+  if (value === 0 && !field.showZero && field.unit !== 'request') return '-'
   const amount =
     field.labelKind === 'schema' || field.unit === 'request'
       ? formatTaskUsageUnitPrice(value, { tokenUnit: 'M', ...taskPriceOptions })
@@ -270,6 +278,7 @@ function nextOccurrenceKey(
 }
 
 export function DynamicPricingBreakdown({
+  modelName,
   billingExpr,
   matchedTierLabel,
   matchedBillingUnit,
@@ -383,24 +392,31 @@ export function DynamicPricingBreakdown({
       }
       return fields
     }
+    const cacheMode = getTierCachePricingMode(tiers, modelName)
     const fields: BreakdownPriceField[] = BILLING_PRICING_VARS.filter(
       (variable) => {
         if (hideCacheColumns && variable.group === 'cache') return false
-        return tiers.some(
-          (tier) =>
-            !isTaskBreakdownTier(tier) &&
-            Number(tier[variable.field as string as keyof ParsedTier] || 0) > 0
-        )
+        const field = variable.field
+        if (!field) return false
+        return tiers.some((tier) => {
+          if (isTaskBreakdownTier(tier)) return false
+          const value = tier[field]
+          return (
+            typeof value === 'number' &&
+            (value > 0 || (variable.group === 'cache' && value === 0))
+          )
+        })
       }
     ).map((variable, index) => ({
       id: variable.field ?? `price-${index}`,
-      label: variable.shortLabel,
+      label: getCachePriceLabels(variable, cacheMode).shortLabel,
       labelKind: 'i18n' as const,
       unit: 'token',
+      showZero: variable.group === 'cache',
       value: (tier: BreakdownTier) =>
-        isTaskBreakdownTier(tier)
-          ? 0
-          : Number(tier[variable.field as string as keyof ParsedTier] || 0),
+        isTaskBreakdownTier(tier) || !variable.field
+          ? Number.NaN
+          : Number(tier[variable.field] ?? Number.NaN),
     }))
     if (
       tiers.some(
@@ -526,17 +542,14 @@ export function DynamicPricingBreakdown({
                               compact ? 'text-xs' : 'text-sm font-semibold'
                             )}
                           >
-                            {value > 0 ||
-                            (field.unit === 'request' && Number.isFinite(value))
-                              ? formatBreakdownPrice(
-                                  value,
-                                  field,
-                                  symbol,
-                                  rate,
-                                  t,
-                                  taskPriceOptions
-                                )
-                              : '-'}
+                            {formatBreakdownPrice(
+                              value,
+                              field,
+                              symbol,
+                              rate,
+                              t,
+                              taskPriceOptions
+                            )}
                           </div>
                         </div>
                       )
@@ -640,8 +653,7 @@ export function DynamicPricingBreakdown({
                 ),
                 cell: (tier: BreakdownTier) => {
                   const value = field.value(tier)
-                  return value > 0 ||
-                    (field.unit === 'request' && Number.isFinite(value)) ? (
+                  return (
                     <span className={cn(!compact && 'font-semibold')}>
                       {formatBreakdownPrice(
                         value,
@@ -652,8 +664,6 @@ export function DynamicPricingBreakdown({
                         taskPriceOptions
                       )}
                     </span>
-                  ) : (
-                    '-'
                   )
                 },
               })),

@@ -89,7 +89,12 @@ import {
   type VisualBillingDocument,
 } from '@/features/pricing/lib/billing-expression/visual'
 import {
-  CACHE_MODE_TIMED,
+  getCachePriceLabels,
+  getCachePricingMode,
+  CACHE_PRICING_MODES,
+} from '@/features/pricing/lib/cache-pricing'
+import {
+  ESTIMATOR_EXTRA_FIELDS,
   type ExtraTokenValues,
   type TierConditionInput,
   type VisualConfig,
@@ -97,9 +102,7 @@ import {
   createDefaultVisualConfig,
   evalExprLocally,
   buildEstimatorTokens,
-  exprUsesExtraVars,
   generateExprFromVisualConfig,
-  getTierCacheMode,
   normalizeVisualConfig,
   normalizeVisualTier,
   tryParseVisualConfig,
@@ -421,6 +424,7 @@ function ConditionRow({ condition, onChange, onRemove }: ConditionRowProps) {
 // ---------------------------------------------------------------------------
 
 type VisualTierCardProps = {
+  modelName?: string
   currency: PricingCurrency
   tier: VisualTier
   index: number
@@ -431,6 +435,7 @@ type VisualTierCardProps = {
 }
 
 function VisualTierCard({
+  modelName,
   currency,
   tier,
   index,
@@ -440,7 +445,6 @@ function VisualTierCard({
   onAddCondition,
 }: VisualTierCardProps) {
   const { t } = useTranslation()
-  const cacheMode = getTierCacheMode(tier)
 
   const handleConditionChange = (
     conditionIndex: number,
@@ -538,15 +542,14 @@ function VisualTierCard({
             ])
           ),
         }}
-        cacheMode={cacheMode}
-        onCacheModeChange={(mode) =>
+        modelName={modelName}
+        onRemoveCachePrices={(removed) =>
           onChange({
             ...tier,
-            cache_mode: mode,
-            cache_create_1h_unit_cost:
-              mode === CACHE_MODE_TIMED
-                ? (tier.cache_create_1h_unit_cost ?? 0)
-                : 0,
+            ...(removed.includes('cc') ? { cache_create_unit_cost: 0 } : {}),
+            ...(removed.includes('cc1h')
+              ? { cache_create_1h_unit_cost: 0 }
+              : {}),
           })
         }
         onChange={(variable, value) => {
@@ -565,12 +568,18 @@ function VisualTierCard({
 // ---------------------------------------------------------------------------
 
 type VisualEditorProps = {
+  modelName?: string
   currency: PricingCurrency
   visualConfig: VisualConfig | null
   onChange: (next: VisualConfig) => void
 }
 
-function VisualEditor({ visualConfig, onChange, currency }: VisualEditorProps) {
+function VisualEditor({
+  modelName,
+  visualConfig,
+  onChange,
+  currency,
+}: VisualEditorProps) {
   const { t } = useTranslation()
   const config = useMemo(
     () => normalizeVisualConfig(visualConfig),
@@ -645,6 +654,7 @@ function VisualEditor({ visualConfig, onChange, currency }: VisualEditorProps) {
       </p>
       {config.tiers.map((tier, index) => (
         <VisualTierCard
+          modelName={modelName}
           currency={currency}
           // eslint-disable-next-line react/no-array-index-key -- Parsed editor rows have no IDs; preserve input identity while their editable labels and values change.
           key={index}
@@ -1086,12 +1096,18 @@ function PresetSection({ applyPreset }: PresetSectionProps) {
 // ---------------------------------------------------------------------------
 
 type EstimatorProps = {
+  modelName?: string
   currency: PricingCurrency
   effectiveExpr: string
   fullExpr: string
 }
 
-function CostEstimator({ effectiveExpr, fullExpr, currency }: EstimatorProps) {
+function CostEstimator({
+  modelName,
+  effectiveExpr,
+  fullExpr,
+  currency,
+}: EstimatorProps) {
   const { t } = useTranslation()
   const inputId = useId()
   const outputId = useId()
@@ -1110,28 +1126,67 @@ function CostEstimator({ effectiveExpr, fullExpr, currency }: EstimatorProps) {
     audioOutputTokens: 0,
   })
 
-  const usesExtras = useMemo(
-    () => exprUsesExtraVars(effectiveExpr),
+  const compiled = useMemo(
+    () => compileBillingExpression(effectiveExpr),
     [effectiveExpr]
   )
+  const used: ReadonlySet<string> =
+    compiled.status === 'ready' ? compiled.variables : new Set<string>()
+  const usesExtras = BILLING_EXTRA_VARS.some((v) => used.has(v.key))
+  const cacheMode = getCachePricingMode(used, modelName)
+  // 隐藏的缓存输入不能继续影响上下文长度或选中的价格档位。
+  const activeExtras = useMemo(() => {
+    const values = { ...extras }
+    for (const item of ESTIMATOR_EXTRA_FIELDS) {
+      if (
+        !usesExtras ||
+        (CACHE_PRICING_MODES.claude.variables.includes(item.var) &&
+          !CACHE_PRICING_MODES[cacheMode].variables.includes(item.var))
+      ) {
+        values[item.stateKey] = 0
+      }
+    }
+    return values
+  }, [extras, cacheMode, usesExtras])
 
   const tokens = useMemo(() => {
-    const values = buildEstimatorTokens(promptTokens, completionTokens, extras)
+    const values = buildEstimatorTokens(
+      promptTokens,
+      completionTokens,
+      activeExtras
+    )
     if (lengthOverride.trim()) values.len = Number(lengthOverride)
     return values
-  }, [promptTokens, completionTokens, extras, lengthOverride])
+  }, [promptTokens, completionTokens, activeExtras, lengthOverride])
 
   const result = useMemo(
     () =>
-      evalExprLocally(effectiveExpr, promptTokens, completionTokens, extras, {
-        tokens,
-        now: billingTime === undefined ? undefined : new Date(billingTime),
-      }),
-    [effectiveExpr, promptTokens, completionTokens, extras, tokens, billingTime]
+      evalExprLocally(
+        effectiveExpr,
+        promptTokens,
+        completionTokens,
+        activeExtras,
+        {
+          tokens,
+          now: billingTime === undefined ? undefined : new Date(billingTime),
+        }
+      ),
+    [
+      effectiveExpr,
+      promptTokens,
+      completionTokens,
+      activeExtras,
+      tokens,
+      billingTime,
+    ]
   )
 
   return (
-    <div className='bg-muted/30 space-y-3 rounded-md border p-3'>
+    <div
+      role='group'
+      aria-label={t('Token estimator')}
+      className='bg-muted/30 space-y-3 rounded-md border p-3'
+    >
       <div className='space-y-1'>
         <h4 className='text-sm font-medium'>{t('Token estimator')}</h4>
         <p className='text-muted-foreground text-xs'>
@@ -1183,15 +1238,29 @@ function CostEstimator({ effectiveExpr, fullExpr, currency }: EstimatorProps) {
             // BILLING_EXTRA_VARS only contains pricing variables; they are
             // guaranteed to have a non-null `field` (the `len` condition-only
             // variable is filtered out). Narrow the type here for safety.
-            if (!variable.field) return null
+            if (
+              !variable.field ||
+              (variable.group === 'cache' &&
+                !CACHE_PRICING_MODES[cacheMode].variables.includes(
+                  variable.key
+                ))
+            ) {
+              return null
+            }
             const stateKey = variable.field.replace(
               'Price',
               'Tokens'
             ) as keyof ExtraTokenValues
             return (
               <div key={variable.key} className='space-y-1'>
-                <Label className='text-xs'>{t(variable.shortLabel)}</Label>
+                <Label
+                  htmlFor={`${inputId}-${variable.key}`}
+                  className='text-xs'
+                >
+                  {t(getCachePriceLabels(variable, cacheMode).shortLabel)}
+                </Label>
                 <DraftNumberInput
+                  id={`${inputId}-${variable.key}`}
                   min={0}
                   value={extras[stateKey]}
                   onValueChange={(value) =>
@@ -1259,7 +1328,7 @@ Input side:
 - p — input token count (for pricing). Automatically excludes sub-categories priced separately (e.g., if cr is used, cache tokens are deducted from p)
 - len — total input context length (for condition checks). Not affected by auto-exclusion; always reflects the full input length. Use in tier conditions
 - cr — cache-hit (read) token count
-- cc — cache-create token count (5-min TTL)
+- cc — standard cache-write token count (5-minute writes for Claude)
 - cc1h — cache-create token count (1-hour TTL, Claude-specific)
 - img — image input token count
 - ai — audio input token count
@@ -1641,6 +1710,8 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
       <div className='bg-muted/30 space-y-3 rounded-md border p-3'>
         {editorMode === 'visual' && visualDocument && (
           <VisualBillingDocumentEditor
+            modelName={modelName}
+            key={modelName}
             document={visualDocument}
             currency={currency}
             issues={serialized && !serialized.ok ? serialized.issues : []}
@@ -1649,6 +1720,8 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
         )}
         {editorMode === 'visual' && !visualDocument && (
           <VisualEditor
+            modelName={modelName}
+            key={modelName}
             currency={currency}
             visualConfig={visualConfig}
             onChange={handleVisualChange}
@@ -1727,6 +1800,8 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
       </div>
 
       <CostEstimator
+        modelName={modelName}
+        key={modelName}
         effectiveExpr={effectiveExpr}
         fullExpr={
           editorMode === 'raw'

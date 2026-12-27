@@ -544,3 +544,94 @@ test('preserves legacy numeric drafts when editing an independent time multiplie
   fireEvent.blur(start)
   expect(start).toHaveValue(0)
 })
+
+test.each(['5', '0'])(
+  '移除分时写入价格 %s 必须确认，取消和切换保留其他定价',
+  async (value) => {
+    const user = userEvent.setup()
+    const onBillingExprChange = vi.fn()
+    const source = `tier("base", p * 3 + c * 9 + cr * 1 + cc * 2 + cc1h * ${value})`
+    render(
+      <TieredPricingEditor
+        billingExpr={source}
+        requestRuleExpr=''
+        onBillingExprChange={onBillingExprChange}
+        onRequestRuleExprChange={vi.fn()}
+      />
+    )
+    const standard = screen.getByRole('button', { name: 'Standard' })
+    expect(
+      screen.getByRole('textbox', { name: 'Cache create (1h) price' })
+    ).toBeVisible()
+    await user.click(standard)
+    expect(screen.getByRole('alertdialog')).toHaveTextContent(
+      'Cache create (1h) price'
+    )
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(onBillingExprChange).not.toHaveBeenCalled()
+    await user.click(standard)
+    await user.click(screen.getByRole('button', { name: 'Switch method' }))
+    expect(onBillingExprChange).toHaveBeenLastCalledWith(
+      'tier("base", p * 3 + c * 9 + cr * 1 + cc * 2)'
+    )
+    expect(
+      screen.getByRole('textbox', { name: 'Standard cache write price' })
+    ).toBeVisible()
+  }
+)
+
+test('读取模式切换到 Claude 不自动增加价格，模型变化时重置分类', async () => {
+  const user = userEvent.setup()
+  const props = {
+    billingExpr: 'tier("base", p * 2 + c * 3 + cr * 1)',
+    requestRuleExpr: '',
+    onBillingExprChange: vi.fn(),
+    onRequestRuleExprChange: vi.fn(),
+  }
+  const view = render(<TieredPricingEditor {...props} modelName='gemini' />)
+  expect(
+    screen.queryByRole('textbox', { name: 'Cache create (5m) price' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'Claude' }))
+  expect(
+    screen.getByRole('textbox', { name: 'Cache create (5m) price' })
+  ).toBeVisible()
+  expect(props.onBillingExprChange).not.toHaveBeenCalled()
+  view.rerender(<TieredPricingEditor {...props} modelName='gpt-model' />)
+  expect(
+    screen.queryByRole('textbox', { name: 'Cache create (5m) price' })
+  ).not.toBeInTheDocument()
+})
+
+test('切换到仅读取缓存的表达式后，隐藏的写入量不再影响长度档位', async () => {
+  const user = userEvent.setup()
+  const props = {
+    requestRuleExpr: '',
+    onBillingExprChange: vi.fn(),
+    onRequestRuleExprChange: vi.fn(),
+  }
+  const expr =
+    'len > 100 ? tier("long", p * 2 + c * 3 + cr * 1) : tier("short", p * 1 + c * 2 + cr * 1)'
+  render(
+    <TieredPricingEditor
+      {...props}
+      billingExpr={expr.replace('cr * 1', 'cr * 1 + cc * 3')}
+    />
+  )
+  const estimator = within(
+    screen.getByRole('group', { name: 'Token estimator' })
+  )
+  fireEvent.change(estimator.getByRole('spinbutton', { name: 'Cache Write' }), {
+    target: { value: '101' },
+  })
+  expect(estimator.getByText('Hit tier: long')).toBeVisible()
+  await user.click(
+    screen.getAllByRole('button', { name: 'Generic / Gemini' })[0]
+  )
+  await user.click(screen.getByRole('button', { name: 'Switch method' }))
+  expect(props.onBillingExprChange).toHaveBeenLastCalledWith(expr)
+  expect(
+    estimator.queryByRole('spinbutton', { name: 'Cache Write' })
+  ).not.toBeInTheDocument()
+  expect(estimator.getByText('Hit tier: short')).toBeVisible()
+})

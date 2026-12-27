@@ -173,7 +173,7 @@ function buildTypeDetailSegments(
     return showUnit ? `${text}/M` : text
   }
   const isTieredExpr = other.billing_mode === 'tiered_expr'
-  const tieredSummary = getTieredBillingSummary(other)
+  const tieredSummary = getTieredBillingSummary(other, log.model_name)
   if (isTieredExpr && other.is_task) {
     const tiers = parseTaskTiersFromExpr(
       decodeBillingExprB64(other.expr_b64),
@@ -224,12 +224,12 @@ function buildTypeDetailSegments(
             entry.field
           )
         )
-        .map((entry) => {
-          return formatPriceCompact(entry.price)
-        })
+        .map(
+          (entry) => `${t(entry.shortLabel)} ${formatPriceCompact(entry.price)}`
+        )
       if (cacheEntries.length > 0) {
         segments.push({
-          text: `${t('Cache')} ${formatPriceList(cacheEntries, false)}`,
+          text: cacheEntries.join(' · '),
           muted: true,
         })
       }

@@ -64,6 +64,7 @@ import { useBillingTime } from '../hooks/use-billing-time'
 import { usePricingData } from '../hooks/use-pricing-data'
 import type { ParsedTaskTier } from '../lib/billing-expr'
 import { formatBillingCondition } from '../lib/billing-expression/condition-display'
+import { getTierCachePricingMode } from '../lib/cache-pricing'
 import {
   formatTaskUsageUnitPrice,
   getDynamicPriceEntries,
@@ -1065,7 +1066,12 @@ function GroupPricingSection(props: {
       props.model.billing_usage_schema,
       props.model.billing_usage_examples
     )
+    const cachePricingMode = getTierCachePricingMode(
+      dynamicTiers,
+      props.model.model_name
+    )
     const priceFields = getDynamicPriceFields(dynamicTiers, {
+      cachePricingMode,
       tokenUnit: props.tokenUnit,
       showRechargePrice,
       priceRate: props.priceRate,
@@ -1079,6 +1085,7 @@ function GroupPricingSection(props: {
         return [
           group,
           getDynamicFormattedPricesByTier(dynamicTiers, {
+            cachePricingMode,
             tokenUnit: props.tokenUnit,
             showRechargePrice,
             priceRate: props.priceRate,
@@ -1423,6 +1430,7 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
             )}
             {isDynamic && !simpleTaskPricing && (
               <DynamicPricingBreakdown
+                modelName={props.model.model_name}
                 billingExpr={props.model.billing_expr}
                 usageSchema={props.model.billing_usage_schema}
                 taskPriceOptions={{

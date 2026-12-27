@@ -19,6 +19,19 @@ For commercial licensing, please contact support@c1cadabob.dev
 // Static translation keys that don't get picked up by the t('...') regex.
 // These cover dynamic labels (e.g. constants, configs) that are passed into t at runtime.
 export const STATIC_I18N_KEYS = [
+  // 缓存计费模式与时长由定价和日志共用。
+  'Generic / Gemini',
+  'Cache reads',
+  '5 minutes / 1 hour',
+  'Cache create (5m) price',
+  'Standard cache write price',
+  'Cache Write (5m)',
+  'Cache Write (1h)',
+  'Cache create (1h) price',
+  'Cache Read',
+  'Cache Write',
+  'Standard',
+  'Claude',
   // Billing expression simulation diagnostics and conditional labels.
   '{{start}}–{{end}}',
 

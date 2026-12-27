@@ -39,6 +39,7 @@ import { TierPriceFields } from './tier-price-fields'
 import { VisualConditionTree } from './visual-condition-tree'
 
 function PricingBranch(props: {
+  modelName?: string
   node: VisualPricingNode
   path: string
   source: string
@@ -170,6 +171,14 @@ function PricingBranch(props: {
         </Button>
       </div>
       <TierPriceFields
+        modelName={props.modelName}
+        key={node.id}
+        onRemoveCachePrices={(removed) =>
+          props.onChange({
+            ...node,
+            prices: node.prices.filter((p) => !removed.includes(p.variable)),
+          })
+        }
         currency={props.currency}
         billingUnit={node.billingUnit}
         fixedPrice={node.fixedPrice}
@@ -226,6 +235,7 @@ function PricingBranch(props: {
 }
 
 export function VisualBillingDocumentEditor(props: {
+  modelName?: string
   document: VisualBillingDocument
   currency: PricingCurrency
   issues: VisualBillingIssue[]
@@ -233,6 +243,7 @@ export function VisualBillingDocumentEditor(props: {
 }) {
   return (
     <PricingBranch
+      modelName={props.modelName}
       node={props.document.root}
       path='1'
       source={props.document.source}

@@ -24,6 +24,10 @@ import {
   splitBillingExprAndRequestRules,
   type ParsedTier,
 } from '@/features/pricing/lib/billing-expr'
+import {
+  getCachePriceLabels,
+  getTierCachePricingMode,
+} from '@/features/pricing/lib/cache-pricing'
 
 import type { UsageLog } from '../data/schema'
 import type { LogOtherData } from '../types'
@@ -337,8 +341,16 @@ export function hasAnyCacheTokens(
   )
 }
 
+// 日志可能只记录模型别名，优先采用实际用量语义和映射后的模型。
+export function getLogPricingModel(other: LogOtherData, modelName?: string) {
+  return other.claude === true
+    ? 'claude'
+    : other.upstream_model_name || modelName
+}
+
 export function getTieredBillingSummary(
-  other: LogOtherData | null
+  other: LogOtherData | null,
+  modelName?: string
 ): TieredBillingSummary | null {
   if (!other || other.billing_mode !== 'tiered_expr') return null
   const exprStr = decodeBillingExprB64(other.expr_b64)
@@ -396,6 +408,10 @@ export function getTieredBillingSummary(
   }
 
   const cacheTokensPresent = hasAnyCacheTokens(other)
+  const cacheMode = getTierCachePricingMode(
+    tiers,
+    getLogPricingModel(other, modelName)
+  )
 
   const priceEntries: TieredBillingSummary['priceEntries'] = []
   for (const v of BILLING_PRICING_VARS) {
@@ -403,10 +419,13 @@ export function getTieredBillingSummary(
     if (v.group === 'cache' && !cacheTokensPresent) continue
     const raw = tier[v.field as keyof ParsedTier]
     const price = Number(raw)
-    if (Number.isFinite(price) && price > 0) {
+    if (
+      Number.isFinite(price) &&
+      (price > 0 || (v.group === 'cache' && raw === 0))
+    ) {
       priceEntries.push({
         field: v.field,
-        shortLabel: v.shortLabel,
+        shortLabel: getCachePriceLabels(v, cacheMode).shortLabel,
         price,
       })
     }

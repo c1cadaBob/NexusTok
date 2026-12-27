@@ -36,6 +36,11 @@ import {
   type ParsedTaskTier,
   type ParsedTier,
 } from './billing-expr'
+import {
+  getCachePriceLabels,
+  getTierCachePricingMode,
+  type CachePricingMode,
+} from './cache-pricing'
 import { getDisplayGroupRatio } from './model-helpers'
 import {
   evaluateTaskVisualConfig,
@@ -44,6 +49,7 @@ import {
 } from './task-expr'
 
 export type DynamicPriceOptions = {
+  cachePricingMode?: CachePricingMode
   tokenUnit: TokenUnit
   showCurrencySymbol?: boolean
   showRechargePrice?: boolean
@@ -304,6 +310,7 @@ export function getDynamicPriceEntries(
     return usageEntries
   }
 
+  const cacheMode = options.cachePricingMode ?? getTierCachePricingMode([tier])
   return BILLING_PRICING_VARS.flatMap((variable) => {
     if (!variable.field) return []
     const value = Number((tier as ParsedTier)[variable.field])
@@ -313,8 +320,7 @@ export function getDynamicPriceEntries(
       {
         key: variable.key,
         field: variable.field,
-        label: variable.label,
-        shortLabel: variable.shortLabel,
+        ...getCachePriceLabels(variable, cacheMode),
         labelKind: 'i18n' as const,
         value,
         formatted: formatDynamicUnitPrice(value, options),
@@ -348,10 +354,12 @@ export function getDynamicPricingSummary(
   const tier = isTaskUsage
     ? (summaryTiers.at(-1) ?? null)
     : (summaryTiers[0] ?? null)
-  let entries = getDynamicPriceEntries(tier, {
+  const priceOptions = {
     ...options,
+    cachePricingMode: getTierCachePricingMode(tiers, model.model_name),
     usageSchema: model.billing_usage_schema,
-  })
+  }
+  let entries = getDynamicPriceEntries(tier, priceOptions)
   let isMixedBilling = false
   if (!isTaskUsage) {
     const tokenTier = summaryTiers.find(
@@ -363,8 +371,8 @@ export function getDynamicPricingSummary(
     if (tokenTier && requestTier) {
       isMixedBilling = true
       entries = [
-        ...getDynamicPriceEntries(tokenTier, options),
-        ...getDynamicPriceEntries(requestTier, options),
+        ...getDynamicPriceEntries(tokenTier, priceOptions),
+        ...getDynamicPriceEntries(requestTier, priceOptions),
       ]
     }
   }
