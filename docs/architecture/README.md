@@ -33,6 +33,7 @@
 | 登录、Session、Token、OAuth、Passkey、TOTP | [`authentication-and-authorization.md`](./authentication-and-authorization.md) | [`authentication.md`](../authentication.md)、`middleware/`、`service/auth*`、`model/user_session.go` |
 | IP/用户/模型限流和并发 | [`authentication-and-authorization.md`](./authentication-and-authorization.md) | [`rate-limiting.md`](../rate-limiting.md)、`middleware/*limit*` |
 | 渠道、密钥、模型获取和路由 | [`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md) | [`key-routing-strategy.md`](../key-routing-strategy.md)、[`upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md)、`middleware/distributor.go`、`model/upstream_routing.go` |
+| 模型仓库与上游改名 | [上游别名与密钥调度方案](../upstream-model-alias-design.md)（评审稿） | [现有渠道映射与待处理范围](./implementation-deviations.md#2027-01-01-模型仓库与上游别名) |
 | New API/Sub2API 平台站点资源链路 | [`../platform-site-resource-acquisition-comparison.md`](../platform-site-resource-acquisition-comparison.md) | [`upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md)、`service/upstream_site.go`、`service/upstream_site_adapters.go`、`controller/upstream_channel.go`、本机参考源和旧版备份 |
 | 新 Relay Format、Endpoint、请求转换 | [`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md) | `router/relay-router.go`、`relaykit/`、`relay/channel/` |
 | 模型资料与价格自动同步 | [后台任务](./data-cache-and-background-jobs.md)、[计费与额度](./billing-and-quota.md) | `controller/model_auto_sync.go`、`model/model_auto_sync.go`、`web/src/features/system-settings/models/` |
@@ -344,3 +345,9 @@ Sub2API 中间件会自行生成 ID 并通过响应头返回；Relay 保留预�
 **变更前** 站点实扣只做额度单位转换。
 
 **变更后** 上游实付按[渠道倍率折算](./billing-and-quota.md#2026-12-27-上游实付成本的渠道换算)，延迟对账复用请求结算时的倍率快照。
+
+## 2027-01-01 模型仓库上游别名评审
+
+**变更前** 渠道映射、子密钥能力和计费名称分散在不同专项文档中。
+
+**变更后** [评审稿](../upstream-model-alias-design.md)以开发平台单密钥快照说明名称差异，列出管理员操作、逐密钥调度、兼容范围和验收标准。本文仅增加设计索引，现有运行行为不变。
