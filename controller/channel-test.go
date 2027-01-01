@@ -139,6 +139,9 @@ func testChannelWithOptions(
 		}
 	}
 
+	if names := model.StandardModelNames(channel.Id, []string{testModel}); len(names) > 0 {
+		testModel = names[0]
+	}
 	endpointType = normalizeChannelTestEndpoint(channel, endpointType)
 
 	requestPath := "/v1/chat/completions"
@@ -569,6 +572,9 @@ func testChannelWithOptions(
 			return testResult{context: c, localErr: apiErr, newAPIError: apiErr}
 		}
 		jsonData = prepared
+	}
+	if apiErr := relay.ValidateAliasRequest(info, jsonData); apiErr != nil {
+		return testResult{context: c, localErr: apiErr, newAPIError: apiErr}
 	}
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))

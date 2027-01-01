@@ -112,31 +112,32 @@ type PlatformSiteAccount struct {
 }
 
 type UpstreamKey struct {
-	ID                      uint       `json:"id" gorm:"primaryKey"`
-	RoutingKeyID            uint       `json:"routing_key_id" gorm:"index"`
-	ChannelID               int        `json:"channel_id" gorm:"not null;index;uniqueIndex:,composite:channel_external,priority:1"`
-	ExternalID              string     `json:"external_id" gorm:"type:varchar(255);not null;uniqueIndex:,composite:channel_external,priority:2"`
-	Name                    string     `json:"name" gorm:"type:varchar(255)"`
-	SecretCiphertext        string     `json:"-" gorm:"type:text;not null"`
-	SecretFingerprint       string     `json:"secret_fingerprint" gorm:"type:varchar(128);index"`
-	Models                  string     `json:"models" gorm:"type:text"`
-	ModelsSynced            bool       `json:"models_synced"`
-	AllowedModelsJSON       *string    `json:"-" gorm:"type:text;column:allowed_models"`
-	KeyPriority             int64      `json:"key_priority" gorm:"bigint;index"`
-	SourceConversionRatio   *float64   `json:"source_conversion_ratio"`
-	ConversionRatio         float64    `json:"conversion_ratio"`
-	ConversionRatioOverride *float64   `json:"conversion_ratio_override"`
-	Weight                  int        `json:"weight" gorm:"index"`
-	WeightOverride          *int       `json:"weight_override" gorm:"index"`
-	UsedQuota               int64      `json:"used_quota" gorm:"bigint"`
-	RemainQuota             *int64     `json:"remain_quota" gorm:"bigint"`
-	ExpiresAt               *time.Time `json:"expires_at"`
-	Status                  int        `json:"status" gorm:"index"`
-	DisabledReason          string     `json:"disabled_reason" gorm:"type:varchar(255)"`
-	LastSyncAt              int64      `json:"last_sync_at" gorm:"bigint;index"`
-	LastUsedAt              int64      `json:"last_used_at" gorm:"bigint;index"`
-	MissingSince            int64      `json:"missing_since" gorm:"bigint"`
-	Secret                  string     `json:"-" gorm:"-"`
+	SelectedAlias           SelectedModelAlias `gorm:"-" json:"-"`
+	ID                      uint               `json:"id" gorm:"primaryKey"`
+	RoutingKeyID            uint               `json:"routing_key_id" gorm:"index"`
+	ChannelID               int                `json:"channel_id" gorm:"not null;index;uniqueIndex:,composite:channel_external,priority:1"`
+	ExternalID              string             `json:"external_id" gorm:"type:varchar(255);not null;uniqueIndex:,composite:channel_external,priority:2"`
+	Name                    string             `json:"name" gorm:"type:varchar(255)"`
+	SecretCiphertext        string             `json:"-" gorm:"type:text;not null"`
+	SecretFingerprint       string             `json:"secret_fingerprint" gorm:"type:varchar(128);index"`
+	Models                  string             `json:"models" gorm:"type:text"`
+	ModelsSynced            bool               `json:"models_synced"`
+	AllowedModelsJSON       *string            `json:"-" gorm:"type:text;column:allowed_models"`
+	KeyPriority             int64              `json:"key_priority" gorm:"bigint;index"`
+	SourceConversionRatio   *float64           `json:"source_conversion_ratio"`
+	ConversionRatio         float64            `json:"conversion_ratio"`
+	ConversionRatioOverride *float64           `json:"conversion_ratio_override"`
+	Weight                  int                `json:"weight" gorm:"index"`
+	WeightOverride          *int               `json:"weight_override" gorm:"index"`
+	UsedQuota               int64              `json:"used_quota" gorm:"bigint"`
+	RemainQuota             *int64             `json:"remain_quota" gorm:"bigint"`
+	ExpiresAt               *time.Time         `json:"expires_at"`
+	Status                  int                `json:"status" gorm:"index"`
+	DisabledReason          string             `json:"disabled_reason" gorm:"type:varchar(255)"`
+	LastSyncAt              int64              `json:"last_sync_at" gorm:"bigint;index"`
+	LastUsedAt              int64              `json:"last_used_at" gorm:"bigint;index"`
+	MissingSince            int64              `json:"missing_since" gorm:"bigint"`
+	Secret                  string             `json:"-" gorm:"-"`
 }
 
 type UpstreamKeyAbility struct {
@@ -487,7 +488,7 @@ func (key *UpstreamKey) LoadSecret() error {
 
 func GetRoutableUpstreamKeyByID(channelID int, keyID uint, group, modelName string, now time.Time) (*UpstreamKey, error) {
 	var channel Channel
-	if err := DB.Select("id", "status", "upstream_kind", "model_mapping").
+	if err := DB.Select("id", "status", "upstream_kind", "model_mapping", "setting", "type", "group").
 		Where("id = ?", channelID).
 		First(&channel).Error; err != nil {
 		return nil, err
@@ -520,9 +521,7 @@ func GetRoutableUpstreamKeyByID(channelID int, keyID uint, group, modelName stri
 	if !key.ModelsSynced {
 		return nil, errors.New("upstream key model capability is not synchronized")
 	}
-	upstreamModelName := resolveChannelUpstreamModelName(&channel, modelName)
-	if strings.TrimSpace(upstreamModelName) != "" &&
-		!upstreamKeySupportsModel(&key, group, upstreamModelName) {
+	if !key.resolveTestModel(&channel, group, modelName) {
 		return nil, errors.New("upstream key does not support the test model")
 	}
 	if err := key.LoadSecret(); err != nil {
@@ -631,6 +630,11 @@ func PersistPlatformSiteKeyModels(tx *gorm.DB, channelID int, keyID uint, models
 func DeleteUpstreamData(tx *gorm.DB, channelIDs []int) error {
 	if tx == nil || len(channelIDs) == 0 {
 		return nil
+	}
+	if tx.Migrator().HasTable(&UpstreamModelAlias{}) {
+		if err := tx.Where("channel_id IN ? AND channel_id > 0", channelIDs).Delete(&UpstreamModelAlias{}).Error; err != nil {
+			return err
+		}
 	}
 	if tx.Migrator().HasTable(&RoutingKeyHealth{}) {
 		if err := tx.Where("channel_id IN ?", channelIDs).Delete(&RoutingKeyHealth{}).Error; err != nil {

@@ -1,7 +1,7 @@
 # 数据库、缓存与后台任务
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-27
+> 事实基线日期：2027-01-01
 > 主要代码来源：`model/main.go`、`common/database.go`、`common/redis.go`、`model/channel_cache.go`、`model/sync.go`、`service/system_task.go`、`service/task_polling.go`、`main.go`
 > 关联详细文档：[`system-overview.md`](./system-overview.md)、[`authentication-and-authorization.md`](./authentication-and-authorization.md)、[`tasks-and-plugins.md`](./tasks-and-plugins.md)、[`../rate-limiting.md`](../rate-limiting.md)
 
@@ -898,3 +898,13 @@ localStorage/sessionStorage 和 IndexedDB，并在同源路由发现后才请求
 **变更前** 成本窗口会重新查询已确认的请求，且没有渠道倍率快照。
 
 **变更后** `ResolvePlatformSiteUsageCost` 将结算时的渠道倍率放入消费日志 `other.root_info.platform_site_conversion_ratio`。后台分批读取主库已确认的请求，整窗都已确认时跳过上游访问。存在待核对项时仍用完整邻近日志判断唯一性。补账优先使用快照，无快照的旧待核对记录用当前倍率。主库写入已折算的整数金额，事务内保护首次确认的实付，汇总和逐条查看不再乘倍率。无表结构变更。
+
+## 2027-01-01 模型仓库上游别名
+
+**变更前** 渠道缓存与任务插件维护各自视图，仓库没有关联上游原名的独立数据。
+
+**变更后** 主库 `model/main.go` 迁移 `UpstreamModelAlias`。表 `upstream_model_aliases` 使用范围与精确原名的摘要作主键，按 `model_id`、`channel_id` 建索引。已有记录不会自动生成规则。删除渠道清理该范围关联，删除或改名标准模型先检查引用。官方资料同步按批检查关联，价格自动更新排除已登记原名。
+
+`model.EditModelAliases` 在 `metadataTransaction` 内复核有序快照摘要。成功后 `PublishChannelChanges` 刷新本地，其他进程读取 `sync_channels`。无内存渠道缓存时仍加载规则。读取失败保留上一索引，节点不确认新版本并在约 3 秒后重试。规则摘要与预览快照摘要独立。已用两个进程连接同一隔离 PostgreSQL 数据库，在开关缓存两种模式下观察新增及移除。
+
+隔离环境分别验证 SQLite 3.50.4 配独立 ClickHouse 24.8.14.39、MySQL 8.0.46 和 PostgreSQL 15.19 后两者配同引擎独立日志库。每组运行新库初始化与再次启动，以及 v0.2.13 建库写入样本、升级、再次启动。核对旧模型、渠道、日志、模型唯一索引、别名表和重复主键约束。ClickHouse 测试库启用实验 JSON 类型。未新增日志表或独立后台任务。

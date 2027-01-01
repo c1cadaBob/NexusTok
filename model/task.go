@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -111,6 +112,10 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
+	AliasKeyID     uint   `json:"alias_key_id,omitempty"`
+	AliasSource    string `json:"alias_source,omitempty"`
+	AliasModel     string `json:"alias_model,omitempty"`
+	AliasVersion   string `json:"alias_version,omitempty"`
 	Key            string `json:"key,omitempty"`
 	UpstreamTaskID string `json:"upstream_task_id,omitempty"` // 上游真实 task ID
 	ResultURL      string `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
@@ -231,7 +236,7 @@ func (p *TaskPrivateData) Scan(val any) error {
 }
 
 func (p TaskPrivateData) Value() (driver.Value, error) {
-	if p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
+	if p.AliasModel == "" && p.Key == "" && p.UpstreamTaskID == "" && p.ResultURL == "" &&
 		p.Execution == nil && p.BillingSource == "" && p.SubscriptionId == 0 &&
 		p.TokenId == 0 && p.NodeName == "" && p.BillingContext == nil &&
 		!p.ResponsesBackground && len(p.PluginState) == 0 && p.PollFailures == 0 {
@@ -258,15 +263,31 @@ type SyncTaskQueryParams struct {
 	UserIDs        []int
 }
 
+// AliasCredential 沿用提交任务时的全局密钥 ID。禁止按当前别名或退回另一把密钥查询。
+func (t *Task) AliasCredential(channel *Channel) (string, error) {
+	if channel == nil || t.ChannelId != channel.Id || t.PrivateData.AliasKeyID == 0 {
+		return "", errors.New("任务原始渠道或密钥不可用")
+	}
+	selected, err := GetRoutingKeyForModelFetch(channel, t.PrivateData.AliasKeyID)
+	if err != nil || selected == nil || selected.KeyID != t.PrivateData.AliasKeyID {
+		return "", errors.New("任务原始密钥不可用")
+	}
+	return selected.Secret, nil
+}
+
 func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) *Task {
 	properties := Properties{}
 	privateData := TaskPrivateData{}
 	if relayInfo != nil && relayInfo.ChannelMeta != nil {
-		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
-			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi {
+		if relayInfo.AliasModel == "" && (relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
+			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi) {
 			privateData.Key = relayInfo.ChannelMeta.ApiKey
 		}
-		if relayInfo.UpstreamModelName != "" {
+		if relayInfo.AliasModel != "" {
+			privateData.AliasModel = relayInfo.AliasModel
+			privateData.AliasVersion = relayInfo.AliasVersion
+			privateData.AliasSource = relayInfo.AliasSource
+		} else if relayInfo.UpstreamModelName != "" {
 			properties.UpstreamModelName = relayInfo.UpstreamModelName
 		}
 		if relayInfo.OriginModelName != "" {

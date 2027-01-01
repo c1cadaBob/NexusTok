@@ -12,7 +12,6 @@ import (
 	openaichannel "github.com/c1cadaBob/NexusTok/relay/channel/openai"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	relayconstant "github.com/c1cadaBob/NexusTok/relay/constant"
-	"github.com/c1cadaBob/NexusTok/relay/requestplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/c1cadaBob/NexusTok/service"
@@ -142,7 +141,7 @@ func relayResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, adaptor 
 			return nil, apiErr
 		}
 	}
-	jsonData, apiErr = requestplugin.Final(c, info, jsonData)
+	jsonData, apiErr = finalizeJSONRequest(c, info, jsonData)
 	if apiErr != nil {
 		return nil, apiErr
 	}

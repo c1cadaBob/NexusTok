@@ -1,7 +1,7 @@
 # 密钥调度策略与日志可观测性
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-27
+> 事实基线日期：2027-01-01
 > 主要代码来源：`model/routing_key.go`、`model/upstream_routing.go`、`middleware/distributor.go`、`service/channel_select.go`、`controller/channel-test.go`、`model/channel_cache.go`
 > 关联架构文档：[`docs/architecture/relay-routing-and-conversion.md`](architecture/relay-routing-and-conversion.md)、[`docs/architecture/provider-capability-matrix.md`](architecture/provider-capability-matrix.md)、[`docs/architecture/implementation-deviations.md`](architecture/implementation-deviations.md)、[`平台站点资源获取比较`](platform-site-resource-acquisition-comparison.md)
 
@@ -95,13 +95,27 @@
 - `key_id`：全局密钥 ID；
 - `key_source`：`key_channel` 或 `platform_site`；
 - `channel_id`：所属渠道；
-- `secret`：解密后的真实请求凭据；
+- `secret` 只用于本次请求，不参与 JSON 序列化
+- `SelectedAlias` 在需要保护私有名的尝试中记录实际名、来源与规则摘要，不参与 JSON 序列化
 - `key_priority`：密钥优先级；
 - `key_weight`：实际参与随机选择的权重；
 - `effective_priority`：有效优先级；
 - 兼容诊断字段：
   - 普通多密钥保留 `multi_key_index`；
   - 平台站点保留 `upstream_key_id`。
+
+### 4.0 标准模型与真实能力
+
+`model/alias_routing.go` 把渠道或全局范围的精确原名反查为标准名。普通能力、平台父渠道并集和缓存索引都保留标准名来源。无缓存时同时查询标准名与可能的原名，再逐渠道复核所属范围。目录、广场和模型详情按标准名聚合，分组、令牌、限流和价格仍检查用户的请求名。私有名在该范围内不能作为独立请求入口。
+
+普通密钥继承父渠道声明。平台密钥按子记录分批读取分组能力，和已同步原名、有效允许列表取交集。没有任何分组能力记录时沿用已同步快照，有记录时仅采用启用且分组为当前组或空组的行。正常调度还需要父渠道可用、站点快照可用、密钥状态与健康合格、未过期、额度可用且凭据可读。手测和自动恢复分别保留原有资格条件。
+
+1. 有渠道显式映射时优先按链解析，平台密钥只验证终点。终点不存在、受限或循环时排除，禁止回退到其他别名。
+2. 没有显式映射时，每把密钥先尝试标准名直连，再依次尝试该渠道和全局的已启用精确别名。范围内按 `position` 升序，同序按 `scope_key`。不向上游试探同系列名称。
+3. 原文透传和不支持改写的类型排除需改名的候选。每把密钥只有一个最终目标，别名条数不会累加权重。命中直连的密钥与只命中别名的密钥共同进入下述选择。
+4. 换渠道或分组时从标准名重新选择，清空上次的目标、来源、版本与上游密钥字段。重试预算、档位和流式输出后的停止规则不变。首次选渠时，无对应配置返回 404，已配置但当前不能选择或查询异常返回 503，令牌无权按原逻辑处理。
+
+请求使用自动分组时，亲和渠道按已经选中的实际分组核验密钥。若普通渠道已开启原文透传，且该标准名只能通过改名调用，亲和记录不再生效，继续普通调度。指定渠道调用关联标准模型时，按令牌允许的自动分组顺序选钥，选定组也用于计价。没有合格分组或密钥时返回 503，不进入预扣或转发。
 
 ### 4.1 有效优先级
 
@@ -267,7 +281,7 @@ GET /api/channel/fetch_models/:id?key_id=<routing_key_id>
 - 按所有子密钥的有效模型重建父渠道模型并集；
 - 刷新相关渠道、子密钥和路由缓存。
 
-管理员配置的允许模型列表不会被模型同步覆盖。成功获取到空模型时，子密钥会因为没有有效模型而不可路由，但不会继续被误判为“尚未同步”。
+管理员配置的允许模型列表使用上游原名，不会被仓库别名或模型同步覆盖。成功获取到空模型时，子密钥会因为没有有效模型而不可路由，但不会继续被误判为“尚未同步”。
 
 ## 8. 平台站点子密钥允许模型
 
@@ -1234,3 +1248,11 @@ Origin、Capture ID 校验的失败消息。失败不调用完成接口、不创
 **变更前** 上游实扣未使用渠道充值换算倍率。
 
 **变更后** 即时查账、平台确认的携带成本和后台补账只乘一次渠道转换倍率。上游实扣已含分组定价，密钥综合倍率仍仅用于估算。结算时保存 `other.root_info.platform_site_conversion_ratio`，显式 0 代表免费。仅 root 的全部日志可见快照。无历史快照的待核对请求按补账时的渠道倍率处理，已确认的金额保持原值。渠道与密钥候选、优先级、权重、模型限制和失败回退均不变。
+
+## 2027-01-01 模型仓库上游别名
+
+**变更前** 同一渠道先解析出统一的映射名，无法同时使用只支持标准名和只支持不同原名的密钥。
+
+**变更后** 新增[仓库别名管理、调度与验收](upstream-model-alias-design.md)。`GET /api/models/aliases` 读取本地快照，`POST` 携带 `version`、`preview` 与 `changes` 检查影响或保存。操作不重拉模型。指定密钥测试仍为 `GET /api/channel/test/:id?key_id=…&model=…&stream=…`。管理接口按需返回 `standard_models`、`alias_targets`，明确的空标准名列表禁止回退至原名。恢复测试优先兼容的测试模型，再按密钥实际能力选择有价格的标准名。
+
+筛选支持原名与标准名，精确标准名最低倍率只比较能够承接的密钥。优先级为 0 时始终在 0 档，1 至 99 仍按 `channel_priority × 100 + key_priority`。同档权重、手工覆盖和全零时等概率告警不变。别名实际名、来源、版本在 `admin_info` 内，仅管理员可查。实付或估算的成本金额仍仅 root 可见。既有渠道映射日志格式保留兼容。

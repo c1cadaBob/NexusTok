@@ -194,6 +194,18 @@ func ApplyMetadataSync(updates []MetadataSyncUpdate, upstreamVendors map[string]
 		for _, vendor := range vendors {
 			vendorByID[vendor.Id] = vendor
 		}
+		// 整批只读一次别名，避免每条同步记录查询表结构和关联。
+		private, linked := make(map[string]bool), make(map[string]bool)
+		if tx.Migrator().HasTable(&UpstreamModelAlias{}) {
+			var rules []UpstreamModelAlias
+			if err := tx.Select("standard", "upstream").Find(&rules).Error; err != nil {
+				return err
+			}
+			for _, rule := range rules {
+				private[rule.Upstream] = true
+				linked[rule.Standard] = true
+			}
+		}
 		// Verify the entire selection before any write, including shared vendors.
 		for _, update := range updates {
 			local := locals[update.ModelName]
@@ -255,6 +267,9 @@ func ApplyMetadataSync(updates []MetadataSyncUpdate, upstreamVendors map[string]
 					}
 					fields["vendor_id"] = vendorID
 				}
+			}
+			if private[update.ModelName] || linked[update.ModelName] && fields["name_rule"] != nil && update.Values.NameRule != NameRuleExact {
+				return fmt.Errorf("请先解除 %s 的上游别名关联", update.ModelName)
 			}
 			fields["updated_time"] = common.GetTimestamp()
 			if update.Create {

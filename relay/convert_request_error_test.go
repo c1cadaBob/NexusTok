@@ -11,6 +11,8 @@ import (
 	"image/color"
 	"image/png"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -487,6 +489,95 @@ func TestOutboundImageCountBeforeSending(t *testing.T) {
 			} else {
 				assert.Equal(t, int64(2), gjson.GetBytes(data, "n").Int())
 			}
+		})
+	}
+}
+
+func TestAliasRequestAndStructuredResponse(t *testing.T) {
+	info := &relaycommon.RelayInfo{OriginModelName: "standard", RelayFormat: types.RelayFormatOpenAI, ChannelMeta: &relaycommon.ChannelMeta{ApiType: constant.APITypeNewAPI, AliasModel: "private", UpstreamModelName: "private", ChannelBaseUrl: "https://example.invalid"}}
+	for _, body := range []string{`{}`, `{"model":"standard"}`, `{"model":null}`, `{"model":"models/private"}`} {
+		require.NotNil(t, ValidateAliasRequest(info, []byte(body)))
+	}
+	require.Nil(t, ValidateAliasRequest(info, []byte(`{"model":"private","temperature":0,"stream":false}`)))
+	for _, typ := range []int{constant.APITypeNewAPI, constant.APITypeSub2API, constant.APITypeOpenAI} {
+		info.RequestURLPath = "/v1/engines/standard/embeddings?api-version=1&x=%2B"
+		path, err := GetAdaptor(typ).GetRequestURL(info)
+		require.NoError(t, err)
+		assert.Equal(t, "https://example.invalid/v1/engines/private/embeddings?api-version=1&x=%2B", path)
+		info.RequestURLPath = "/v1/chat/completions?after=/models/standard:test"
+		path, err = GetAdaptor(typ).GetRequestURL(info)
+		require.NoError(t, err)
+		assert.Equal(t, "https://example.invalid"+info.RequestURLPath, path)
+	}
+	info.RelayFormat = types.RelayFormatGemini
+	info.IsGeminiBatchEmbedding = true
+	require.Nil(t, ValidateAliasRequest(info, []byte(`{"requests":[{"model":"models/private"}]}`)))
+	for _, body := range []string{`{"requests":[]}`, `{"requests":[{"model":"models/private"},{"model":"models/standard"}]}`, `{}`} {
+		require.NotNil(t, ValidateAliasRequest(info, []byte(body)))
+	}
+	info.IsGeminiBatchEmbedding = false
+	for _, action := range []string{"generateContent", "streamGenerateContent", "embedContent", "batchEmbedContents"} {
+		info.RequestURLPath = "/v1beta/models/standard:" + action + "?alt=sse"
+		path, err := GetAdaptor(info.ApiType).GetRequestURL(info)
+		require.NoError(t, err)
+		assert.Equal(t, "https://example.invalid/v1beta/models/private:"+action+"?alt=sse", path)
+		assert.Contains(t, info.RequestURLPath, "/models/standard:")
+	}
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	common.SetContextKey(c, constant.ContextKeyModelAlias, "private")
+	common.SetContextKey(c, constant.ContextKeyOriginalModel, "standard")
+	require.NoError(t, helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "response.created"}, `{"response":{"model":"private","output_text":"private","usage":{"total_tokens":7}}}`))
+	require.NoError(t, helper.ClaudeChunkData(c, dto.ClaudeResponse{Type: "message_start"}, `{"message":{"model":"private","content":[{"type":"tool_use","input":{"model":"private"}}]}}`))
+	helper.Done(c)
+	assert.Equal(t, "event: response.created\ndata: "+`{"response":{"model":"standard","output_text":"private","usage":{"total_tokens":7}}}`+"\n\nevent: message_start\ndata: "+`{"message":{"model":"standard","content":[{"type":"tool_use","input":{"model":"private"}}]}}`+"\n\ndata: [DONE]\n\n", rec.Body.String())
+	assert.Equal(t, `{"session":{"model":"private"},"input":{"model":"standard"}}`, string(service.RewriteProtocolModel([]byte(`{"session":{"model":"standard"},"input":{"model":"standard"}}`), "private")))
+	assert.Equal(t, `{"modelVersion":"standard","signature":"private"}`, string(service.RewriteProtocolModel([]byte(`{"modelVersion":"private","signature":"private"}`), "standard")))
+}
+
+func TestAliasMultipartModel(t *testing.T) {
+	for _, field := range []string{"image", "file"} {
+		t.Run(field, func(t *testing.T) {
+			var original bytes.Buffer
+			writer := multipart.NewWriter(&original)
+			require.NoError(t, writer.WriteField("model", "standard"))
+			require.NoError(t, writer.WriteField("prompt", "standard/private"))
+			file, err := writer.CreateFormFile(field, "sample.png")
+			require.NoError(t, err)
+			_, err = file.Write([]byte("fixture"))
+			require.NoError(t, err)
+			require.NoError(t, writer.Close())
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			defer common.CleanupBodyStorage(c)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", &original)
+			c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+			info := &relaycommon.RelayInfo{OriginModelName: "standard", ChannelMeta: &relaycommon.ChannelMeta{AliasModel: "private"}}
+			adaptor := GetAdaptor(constant.APITypeOpenAI)
+			var body io.Reader
+			if field == "image" {
+				info.RelayMode = relaymode.RelayModeImagesEdits
+				req := dto.ImageRequest{Model: "standard"}
+				require.NoError(t, helper.ModelMappedHelper(c, info, &req))
+				result, err := adaptor.ConvertImageRequest(c, info, req)
+				require.NoError(t, err)
+				body = result.(io.Reader)
+			} else {
+				info.RelayMode = relaymode.RelayModeAudioTranscription
+				req := dto.AudioRequest{Model: "standard"}
+				require.NoError(t, helper.ModelMappedHelper(c, info, &req))
+				body, err = adaptor.ConvertAudioRequest(c, info, req)
+				require.NoError(t, err)
+			}
+			_, params, err := mime.ParseMediaType(c.Request.Header.Get("Content-Type"))
+			require.NoError(t, err)
+			form, err := multipart.NewReader(body, params["boundary"]).ReadForm(4096)
+			require.NoError(t, err)
+			defer form.RemoveAll()
+			assert.Equal(t, []string{"private"}, form.Value["model"])
+			assert.Equal(t, []string{"standard/private"}, form.Value["prompt"])
+			require.Len(t, form.File[field], 1)
+			assert.EqualValues(t, 7, form.File[field][0].Size)
 		})
 	}
 }

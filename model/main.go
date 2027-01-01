@@ -373,6 +373,7 @@ func migrateDB() error {
 		&Task{},
 		&TaskPlugin{},
 		&Model{},
+		&UpstreamModelAlias{},
 		&Vendor{},
 		&PrefillGroup{},
 		&Setup{},

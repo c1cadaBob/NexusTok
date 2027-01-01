@@ -82,7 +82,7 @@ func EstimateForwardedOutput(info *relaycommon.RelayInfo, text func() string) {
 		return
 	}
 	if content := text(); content != "" {
-		u.CompletionTokens = CountTextToken(content, info.GetUpstreamModelName())
+		u.CompletionTokens = CountTextToken(content, info.UsageModelName())
 		u.TotalTokens = max(u.TotalTokens, u.PromptTokens+u.CompletionTokens)
 	}
 }

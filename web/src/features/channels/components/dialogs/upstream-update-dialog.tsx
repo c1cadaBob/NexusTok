@@ -28,8 +28,10 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ModelAliasDialog } from '@/features/models/components/dialogs/model-alias-dialog'
 
 interface UpstreamUpdateDialogProps {
+  channelId?: number
   open: boolean
   addModels: string[]
   removeModels: string[]
@@ -41,6 +43,7 @@ interface UpstreamUpdateDialogProps {
 
 export function UpstreamUpdateDialog(props: UpstreamUpdateDialogProps) {
   const { t } = useTranslation()
+  const [link, setLink] = useState(false)
   const [activeTab, setActiveTab] = useState(props.preferredTab)
   const [searchAdd, setSearchAdd] = useState('')
   const [searchRemove, setSearchRemove] = useState('')
@@ -124,6 +127,11 @@ export function UpstreamUpdateDialog(props: UpstreamUpdateDialogProps) {
         bodyClassName='space-y-4'
         footer={
           <>
+            {props.channelId && props.addModels.length > 0 && (
+              <Button variant='outline' onClick={() => setLink(true)}>
+                {t('Link standard model')}
+              </Button>
+            )}
             <Button variant='outline' onClick={props.onCancel}>
               {t('Cancel')}
             </Button>
@@ -145,6 +153,13 @@ export function UpstreamUpdateDialog(props: UpstreamUpdateDialogProps) {
             'Select models to process. Unselected "add" models will be ignored.'
           )}
         </p>
+        {link && (
+          <ModelAliasDialog
+            channelId={props.channelId}
+            discovered={props.addModels}
+            onClose={() => setLink(false)}
+          />
+        )}
         <Tabs
           value={activeTab}
           onValueChange={(v) => setActiveTab(v as 'add' | 'remove')}

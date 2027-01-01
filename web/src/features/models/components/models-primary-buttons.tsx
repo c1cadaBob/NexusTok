@@ -69,6 +69,16 @@ export function ModelsPrimaryButtons() {
           {t('Sync pricing')}
         </Button>
       )}
+      <Button
+        variant='outline'
+        size='sm'
+        onClick={() => {
+          setCurrentRow(null)
+          setOpen('model-aliases')
+        }}
+      >
+        {t('Upstream aliases')}
+      </Button>
       {/* Create Model */}
       <Button onClick={handleCreateModel} size='sm'>
         <Plus className='h-4 w-4' />

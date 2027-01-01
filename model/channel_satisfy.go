@@ -22,25 +22,18 @@ func IsChannelEnabledForGroupModel(group string, modelName string, channelID int
 		return false
 	}
 
-	if isChannelIDInList(group2model2channels[group][modelName], channelID) {
-		if channel, ok := channelsIDM[channelID]; ok &&
-			channel.UpstreamKind == UpstreamKindPlatformSite {
-			return len(loadRoutableUpstreamKeys(channel, group, modelName)) > 0
-		}
-		return true
-	}
-	normalized := ratio_setting.RoutingMatchModelName(modelName)
-	if normalized != "" && normalized != modelName {
-		if !isChannelIDInList(group2model2channels[group][normalized], channelID) {
+	if !isChannelIDInList(group2model2channels[group][modelName], channelID) {
+		normalized := ratio_setting.RoutingMatchModelName(modelName)
+		if normalized == "" || normalized == modelName || !isChannelIDInList(group2model2channels[group][normalized], channelID) {
 			return false
 		}
-		if channel, ok := channelsIDM[channelID]; ok &&
-			channel.UpstreamKind == UpstreamKindPlatformSite {
-			return len(loadRoutableUpstreamKeys(channel, group, modelName)) > 0
-		}
-		return true
 	}
-	return false
+	channel := channelsIDM[channelID]
+	if channel != nil && channel.UpstreamKind == UpstreamKindPlatformSite {
+		return len(loadRoutableUpstreamKeys(channel, group, modelName)) > 0
+	}
+	// 亲和渠道也必须存在能承接该标准名的密钥，失效时回到普通调度。
+	return !IsAliasStandard(modelName) || len(loadRoutableChannelKeys(channel, group, modelName)) > 0
 }
 
 func IsChannelEnabledForAnyGroupModel(groups []string, modelName string, channelID int) bool {
@@ -65,6 +58,19 @@ func isChannelEnabledForGroupModelDB(group string, modelName string, channelID i
 		return len(loadRoutableUpstreamKeys(&channel, group, modelName)) > 0
 	}
 
+	if idx := currentModelAliases.Load(); idx != nil {
+		var rows []Ability
+		if err := DB.Where(commonGroupCol+" = ? AND channel_id = ? AND enabled = ?", group, channelID, true).Find(&rows).Error; err != nil {
+			return false
+		}
+		for _, row := range rows {
+			name := idx.standard(channelID, row.Model)
+			if row.Group == group && (name == modelName || name == ratio_setting.RoutingMatchModelName(modelName)) {
+				return !IsAliasStandard(modelName) || len(loadRoutableChannelKeys(&channel, group, modelName)) > 0
+			}
+		}
+		return false
+	}
 	var count int64
 	err := DB.Model(&Ability{}).
 		Where(commonGroupCol+" = ? and model = ? and channel_id = ? and enabled = ?", group, modelName, channelID, true).

@@ -124,7 +124,7 @@ func ApplyReasoningModelSuffix(c *gin.Context, info *relaycommon.RelayInfo, outb
 		}
 		outbound.SetModelName(info.UpstreamModelName)
 	}
-	if info.Request != nil {
+	if info.Request != nil && (!info.HasChannelMeta() || info.AliasModel == "") {
 		info.Request.SetModelName(info.UpstreamModelName)
 	}
 	if selected.hasThinking {

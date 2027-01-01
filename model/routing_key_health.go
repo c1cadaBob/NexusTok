@@ -106,7 +106,7 @@ func (candidate *RoutingKeyRecoveryCandidate) TestModels(group string) ([]string
 		return nil, nil
 	}
 	var abilities []UpstreamKeyAbility
-	if err := DB.Where("upstream_key_id = ? AND enabled = ?", candidate.upstreamKeyID, true).Find(&abilities).Error; err != nil {
+	if err := DB.Where("upstream_key_id = ?", candidate.upstreamKeyID).Find(&abilities).Error; err != nil {
 		return nil, err
 	}
 	supported := make(map[string]bool, len(candidate.effectiveModels))
@@ -114,7 +114,7 @@ func (candidate *RoutingKeyRecoveryCandidate) TestModels(group string) ([]string
 		supported[ratio_setting.RoutingMatchModelName(name)] = len(abilities) == 0
 	}
 	for _, ability := range abilities {
-		if ability.Group != "" && ability.Group != group {
+		if !ability.Enabled || ability.Group != "" && ability.Group != group {
 			continue
 		}
 		name := ratio_setting.RoutingMatchModelName(ability.Model)
@@ -123,13 +123,28 @@ func (candidate *RoutingKeyRecoveryCandidate) TestModels(group string) ([]string
 		}
 	}
 	// 返回映射前的请求名，交给测试入口按正常流程处理端点、模型映射和计费。
-	names := candidate.effectiveModels
+	idx := currentModelAliases.Load()
+	names := idx.names(candidate.Channel.Id, candidate.effectiveModels)
 	if candidate.Channel.TestModel != nil {
-		names = append([]string{*candidate.Channel.TestModel}, names...)
+		names = append([]string{idx.standard(candidate.Channel.Id, *candidate.Channel.TestModel)}, names...)
+	}
+	var allowed []string
+	if idx != nil {
+		for _, raw := range candidate.effectiveModels {
+			if supported[ratio_setting.RoutingMatchModelName(raw)] {
+				allowed = append(allowed, raw)
+			}
+		}
 	}
 	modelMap := parseChannelModelMappingForRouting(candidate.Channel)
 	models := make([]string, 0, len(names))
 	for _, name := range uniqueModelNames(names) {
+		if idx.hasStandard(name) {
+			if _, ok := idx.resolve(candidate.Channel, name, allowed, true); ok {
+				models = append(models, name)
+			}
+			continue
+		}
 		target := resolveMappedModelName(modelMap, name)
 		if supported[ratio_setting.RoutingMatchModelName(target)] {
 			models = append(models, name)

@@ -80,6 +80,8 @@ type UpstreamSiteStatusResponse struct {
 }
 
 type UpstreamKeyResponse struct {
+	StandardModels             *[]string                      `json:"standard_models,omitempty"`
+	AliasTargets               map[string]string              `json:"alias_targets,omitempty"`
 	ID                         uint                           `json:"id"`
 	KeyID                      uint                           `json:"key_id"`
 	ChannelID                  int                            `json:"channel_id"`
@@ -726,7 +728,7 @@ func platformSiteStatus(account *model.PlatformSiteAccount) UpstreamSiteStatusRe
 
 func getPlatformSiteChannel(channelID int) (*model.Channel, error) {
 	var channel model.Channel
-	if err := model.DB.Select("id", "status", "upstream_kind", "balance_updated_time").First(&channel, "id = ?", channelID).Error; err != nil {
+	if err := model.DB.Select("id", "status", "upstream_kind", "type", "setting", "model_mapping", "balance_updated_time").First(&channel, "id = ?", channelID).Error; err != nil {
 		return nil, err
 	}
 	if channel.UpstreamKind != model.UpstreamKindPlatformSite {
@@ -735,7 +737,7 @@ func getPlatformSiteChannel(channelID int) (*model.Channel, error) {
 	return &channel, nil
 }
 
-func toUpstreamKeyResponse(key *model.UpstreamKey) UpstreamKeyResponse {
+func toUpstreamKeyResponse(key *model.UpstreamKey, channel *model.Channel) UpstreamKeyResponse {
 	models := key.GetModels()
 	if models == nil {
 		models = []string{}
@@ -746,7 +748,7 @@ func toUpstreamKeyResponse(key *model.UpstreamKey) UpstreamKeyResponse {
 		allowedModelsResponse = &allowedModels
 	}
 	recovery := model.GetRoutingKeyRecoveryState(key.RoutingKeyID)
-	return UpstreamKeyResponse{
+	response := UpstreamKeyResponse{
 		ID:                         key.ID,
 		KeyID:                      key.RoutingKeyID,
 		ChannelID:                  key.ChannelID,
@@ -776,6 +778,15 @@ func toUpstreamKeyResponse(key *model.UpstreamKey) UpstreamKeyResponse {
 		RecoveryConfirmationsDone:  recovery.ConfirmationsDone,
 		RecoveryConfirmationsTotal: recovery.ConfirmationsTotal,
 	}
+	if channel != nil {
+		available := key.GetEffectiveModels()
+		names, targets := model.StandardTestModels(channel, available)
+		// 无可改写的目标时明确返回空列表，避免前端回退展示原名。
+		if len(targets) > 0 || len(names) != len(available) {
+			response.StandardModels, response.AliasTargets = &names, targets
+		}
+	}
+	return response
 }
 
 func toPlatformSiteKeyResponse(
@@ -783,7 +794,7 @@ func toPlatformSiteKeyResponse(
 	account *model.PlatformSiteAccount,
 	channel *model.Channel,
 ) UpstreamKeyResponse {
-	response := toUpstreamKeyResponse(key)
+	response := toUpstreamKeyResponse(key, channel)
 	response.SnapshotOnly = model.PlatformSiteUsingLastSnapshot(account)
 	fillHealth := func(reason string) {
 		health := model.GetRoutingKeyHealthSummary(
@@ -1122,7 +1133,8 @@ func PatchUpstreamKey(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if _, err := getPlatformSiteChannel(channelID); err != nil {
+	channel, err := getPlatformSiteChannel(channelID)
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -1267,7 +1279,7 @@ func PatchUpstreamKey(c *gin.Context) {
 		return
 	}
 	model.PublishChannelChanges()
-	common.ApiSuccess(c, toUpstreamKeyResponse(&key))
+	common.ApiSuccess(c, toUpstreamKeyResponse(&key, channel))
 }
 
 func BatchUpdateUpstreamKeyStatus(c *gin.Context) {

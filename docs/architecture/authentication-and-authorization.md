@@ -1,7 +1,7 @@
 # 鉴权、会话与授权原理
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-27
+> 事实基线日期：2027-01-01
 > 主要代码来源：`middleware/auth.go`、`middleware/token_auth.go`、`service/auth_session.go`、`model/user_session.go`、`service/authz/`、`controller/`、`oauth/`
 > 关联详细文档：[`../authentication.md`](../authentication.md)、[`../rate-limiting.md`](../rate-limiting.md)、[`system-overview.md`](./system-overview.md)
 
@@ -609,3 +609,13 @@ Sub2API 认证仍优先 `auth_token` 并验证 `/api/v1/auth/me`，管理地址�
 **变更后** `GET /api/log/`、`/api/log/stat` 仍经 `AdminAuth`，`GET /api/log/self`、`/api/log/self/stat` 仍经 `UserAuth`。控制器只为认证上下文中角色等于 `RoleRootUser` 的用户加载成本。个人接口按登录 ID 过滤，列表脱敏后只追加金额与来源，不开放其他管理字段。普通管理员的列表剔除已有 `upstream_cost*` 字段，非 root 的统计响应省略成本。令牌查询不返回成本。
 
 核对 OWASP ASVS 5.0.0 V8.2.2、V8.2.3、V8.3.1 及 Authentication、Session Management、Authorization Cheat Sheets。回归覆盖角色、账号范围、伪造查询条件和历史字段。登录、会话签发与校验流程未变。
+
+## 2027-01-01 模型仓库上游别名
+
+**变更前** 模型管理使用 `AdminAuth`，没有读取各渠道密钥模型快照和批量变更别名的专用接口。
+
+**变更后** `router/api-router.go` 在 `/api/models` 管理组挂载 `GET /aliases` 与 `POST /aliases`。先经 `AdminAuth`，再按顺序检查 `ChannelRead`，POST 预览与应用均需 `ChannelWrite`。匿名 401，普通用户或权限不足 403。快照只选择模型相关字段，无需上游登录或敏感密钥查看权限。真实测试、已保存渠道的拉取继续要求 `ChannelOperate`。
+
+`model_alias_change` 记录变更前后和版本。管理员可见实际模型和映射来源，成本金额仍由 root 权限控制。用户目录分组为空时不展示模型。指定渠道调用关联标准模型也要检查令牌模型权限和可选分组。登录、会话与凭据协议未改变。权限验证见 `router/api_router_test.go`、`TestUpstreamModelAliasDatabaseMatrix` 和 `TestUpstreamAliasRelayAndRetry`。
+
+核对 [OWASP ASVS 5.0.0 V8](https://github.com/OWASP/ASVS/blob/v5.0.0/5.0/en/0x17-V8-Authorization.md) 的 8.2.1、8.2.2、8.2.3、8.3.1，以及[认证](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html)、[会话管理](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)和[授权](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)指南中的服务端授权及敏感字段隔离要求。

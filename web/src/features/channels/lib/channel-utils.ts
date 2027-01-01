@@ -672,9 +672,10 @@ export function filterUpstreamKeys(
 
     if (
       model &&
-      !getEffectiveUpstreamKeyModels(key).some((item) =>
-        matchesModelFilter(item, model)
-      )
+      ![
+        ...getEffectiveUpstreamKeyModels(key),
+        ...(key.standard_models ?? []),
+      ].some((item) => matchesModelFilter(item, model))
     ) {
       return false
     }

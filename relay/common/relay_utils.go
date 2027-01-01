@@ -23,6 +23,24 @@ type HasImage interface {
 	HasImage() bool
 }
 
+// UpstreamRequestPath 仅改写本次尝试的模型路径段，查询参数按原始字节保留。
+func (info *RelayInfo) UpstreamRequestPath() string {
+	if !info.HasChannelMeta() || info.AliasModel == "" {
+		return info.RequestURLPath
+	}
+	path, _, _ := strings.Cut(info.RequestURLPath, "?")
+	suffix := info.RequestURLPath[len(path):]
+	if prefix, rest, ok := strings.Cut(path, "/models/"); ok {
+		if _, action, ok := strings.Cut(rest, ":"); ok {
+			return prefix + "/models/" + url.PathEscape(info.AliasModel) + ":" + action + suffix
+		}
+	}
+	if prefix, _, ok := strings.Cut(path, "/engines/"); ok && strings.HasSuffix(path, "/embeddings") {
+		return prefix + "/engines/" + url.PathEscape(info.AliasModel) + "/embeddings" + suffix
+	}
+	return info.RequestURLPath
+}
+
 func GetFullRequestURL(baseURL string, requestURL string, channelType int) string {
 	fullRequestURL := fmt.Sprintf("%s%s", baseURL, requestURL)
 

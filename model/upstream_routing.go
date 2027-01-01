@@ -78,6 +78,7 @@ func upstreamKeySelection(channel *Channel, key *UpstreamKey) *RoutingKeySelecti
 		AutoWeight:        key.AutoWeight(),
 		ConversionRatio:   key.ConversionRatio,
 		UpstreamKeyID:     key.ID,
+		SelectedAlias:     key.SelectedAlias,
 	}
 }
 
@@ -89,7 +90,8 @@ func loadRoutableChannelKeys(channel *Channel, group, modelName string) []*Routi
 	if strings.TrimSpace(group) != "" && !channelSupportsGroup(channel, group) {
 		return nil
 	}
-	if strings.TrimSpace(modelName) != "" && !channelSupportsModel(channel, modelName) {
+	alias, ok := currentModelAliases.Load().resolve(channel, modelName, channel.GetModels(), false)
+	if !ok {
 		return nil
 	}
 	keys, err := LoadChannelKeys(nil, channel.Id, false)
@@ -114,17 +116,21 @@ func loadRoutableChannelKeys(channel *Channel, group, modelName string) []*Routi
 		if !RoutingKeyHealthAllowsRouting(key.RoutingKeyID, key.Status, UpstreamAvailabilityRoutable, time.Now()) {
 			continue
 		}
-		result = append(result, channelKeySelection(channel, key))
+		selection := channelKeySelection(channel, key)
+		selection.SelectedAlias = alias
+		result = append(result, selection)
 	}
 	return result
 }
 
 func routingCandidatesForChannels(channels []*Channel, group, modelName string) []routingKeyRouteCandidate {
 	candidates := make([]routingKeyRouteCandidate, 0, len(channels))
+	seen := make(map[int]bool, len(channels))
 	for _, channel := range channels {
-		if channel == nil {
+		if channel == nil || seen[channel.Id] {
 			continue
 		}
+		seen[channel.Id] = true
 		if channel.UpstreamKind == UpstreamKindPlatformSite {
 			keys := loadRoutableUpstreamKeys(channel, group, modelName)
 			for _, key := range keys {
@@ -242,7 +248,19 @@ func loadRoutableUpstreamKeys(channel *Channel, group, modelName string) []*Upst
 		return nil
 	}
 	now := time.Now()
+	aliases := currentModelAliases.Load()
 	upstreamModelName := resolveChannelUpstreamModelName(channel, modelName)
+	var available map[uint][]string
+	if aliases.applies(channel, modelName, upstreamModelName) {
+		if group != "" && !channelSupportsGroup(channel, group) {
+			return nil
+		}
+		var err error
+		available, err = keyGroupModels(keys, group)
+		if err != nil {
+			return nil
+		}
+	}
 	result := make([]*UpstreamKey, 0, len(keys))
 	for index := range keys {
 		key := &keys[index]
@@ -252,8 +270,16 @@ func loadRoutableUpstreamKeys(channel *Channel, group, modelName string) []*Upst
 		availabilityReason := key.AvailabilityReason(now)
 		if !key.ModelsSynced ||
 			availabilityReason != UpstreamAvailabilityRoutable ||
-			!RoutingKeyHealthAllowsRouting(key.RoutingKeyID, key.Status, availabilityReason, now) ||
-			!upstreamKeySupportsModel(key, group, upstreamModelName) {
+			!RoutingKeyHealthAllowsRouting(key.RoutingKeyID, key.Status, availabilityReason, now) {
+			continue
+		}
+		if available != nil {
+			var ok bool
+			key.SelectedAlias, ok = aliases.resolve(channel, modelName, available[key.ID], true)
+			if !ok {
+				continue
+			}
+		} else if !upstreamKeySupportsModel(key, group, upstreamModelName) {
 			continue
 		}
 		if err := key.LoadSecret(); err != nil {

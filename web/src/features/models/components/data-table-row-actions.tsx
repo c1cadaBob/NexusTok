@@ -90,6 +90,16 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
       {model.id > 0 && (
         <DataTableRowActionMenu ariaLabel={t('Open menu')}>
+          {model.name_rule === 0 && (
+            <DropdownMenuItem
+              onClick={() => {
+                setCurrentRow(model)
+                setOpen('model-aliases')
+              }}
+            >
+              {t('Upstream aliases')}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onClick={handleToggleStatus}>
             {toggleLabel}
             <DropdownMenuShortcut>

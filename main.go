@@ -132,6 +132,9 @@ func main() {
 		}()
 
 		go model.SyncChannelCache(common.SyncFrequency)
+	} else if err := model.ReloadChannelCache(); err != nil {
+		service.SyncTopicLoadFailed(model.SyncTopicChannels)
+		common.SysError("启动时加载模型别名失败，将重试")
 	}
 
 	// Warm pricing after channel cache initialization so Advanced Custom

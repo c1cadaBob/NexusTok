@@ -16,6 +16,15 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 		info.ChannelMeta = &relaycommon.ChannelMeta{}
 	}
 
+	// 选钥时已经按本密钥的能力决定唯一终点，不对终点再次套用渠道映射。
+	if info.AliasModel != "" {
+		info.IsModelMapped = true
+		info.UpstreamModelName = info.AliasModel
+		if request != nil {
+			request.SetModelName(info.AliasModel)
+		}
+		return nil
+	}
 	// map model name
 	modelMapping := c.GetString("model_mapping")
 	if modelMapping != "" && modelMapping != "{}" {

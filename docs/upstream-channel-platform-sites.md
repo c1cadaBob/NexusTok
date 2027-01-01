@@ -1,7 +1,7 @@
 # 上游渠道与平台站点设计
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-27
+> 事实基线日期：2027-01-01
 > 主要代码来源：`model/upstream_channel.go`、`model/routing_key.go`、`service/upstream_site.go`、`controller/upstream_channel.go`、`controller/channel-test.go`
 > 关联架构文档：[`docs/architecture/relay-routing-and-conversion.md`](architecture/relay-routing-and-conversion.md)、[`docs/architecture/provider-capability-matrix.md`](architecture/provider-capability-matrix.md)、[`docs/architecture/data-cache-and-background-jobs.md`](architecture/data-cache-and-background-jobs.md)、[`平台站点资源获取比较`](platform-site-resource-acquisition-comparison.md)
 
@@ -1487,3 +1487,11 @@ usage 记录优先按精确请求 ID匹配。失败日志只记录脱敏阶段�
 **变更后** 以渠道配置中的 `PlatformSiteAccount.ConversionRatio` 为准。显式设置优先，否则按充值金额除以到账金额计算，均未设置时默认 1。NewAPI 的消费 `quota` 以及 Sub2API 的 `actual_cost × common.QuotaPerUnit` 只乘一次该倍率，最后取整。例，倍率 0.5、每美元 500000 额度时，Sub2API 实扣 0.02 美元或 NewAPI 实扣 10000 额度都记 5000 额度。
 
 请求结算、已确认的携带成本和窗口补账共用同一换算规则。窗口优先使用结算快照，旧待核对日志缺少快照时按当前倍率计算。实付可替换估算，一旦确认就不会因为倍率变更或重复对账重新计算。查询失败时沿用密钥倍率估算。
+
+## 2027-01-01 模型仓库上游别名
+
+**变更前** 模型同步已经保存每把密钥返回的名称。某个名称无法与本地模型仓库关联时，管理员只能通过渠道级映射统一处理。
+
+**变更后** [上游别名](upstream-model-alias-design.md)复用 `upstream_keys.models`、`allowed_models` 和 `upstream_key_abilities`。父渠道并集仍用原名，`GET /api/channel/:id/upstream-keys` 按需附加 `standard_models` 和 `alias_targets` 供检索与手测。编辑允许列表的 `:keyId` 是子记录 ID，别名取样和指定测试的 `key_id` 是全局路由密钥 ID。精确标准名最低倍率按渠道分组复核实际能力。
+
+别名预览只读取主库，沿用上一次成功快照时提示管理员。独立拉取 `GET /api/channel/fetch_models/:id?key_id=…` 仍会保存成功结果。认证受限或分页失败保留最近成功快照。明确的空模型列表使该密钥失去对应能力，规则继续保留。新旧日志的实际名都可用于 New API 与 Sub2API 对账，可靠请求 ID 优先，换算倍率仍取结算快照。

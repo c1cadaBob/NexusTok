@@ -131,6 +131,13 @@ func (u *realtimeUsage) forward(c *gin.Context, info *relaycommon.RelayInfo, fra
 		}
 		return types.NewErrorWithStatusCode(errors.New("实时语音上游响应格式无效"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 	}
+	if info.AliasModel != "" {
+		name := info.OriginModelName
+		if frame.client {
+			name = info.AliasModel
+		}
+		frame.data = service.RewriteProtocolModel(frame.data, name)
+	}
 	dst := info.TargetWs
 	if frame.client {
 		if event.Type == dto.RealtimeEventTypeSessionUpdate && event.Session != nil && event.Session.Tools != nil {
@@ -168,7 +175,7 @@ func (u *realtimeUsage) forward(c *gin.Context, info *relaycommon.RelayInfo, fra
 			delta.OutputTokenDetails.TextTokens = delta.OutputTokens
 		}
 	} else {
-		text, audio, err := service.CountTokenRealtime(info, event, info.UpstreamModelName)
+		text, audio, err := service.CountTokenRealtime(info, event, info.UsageModelName())
 		if err != nil {
 			if frame.client {
 				return types.NewErrorWithStatusCode(errors.New("实时语音输入无效"), types.ErrorCodeInvalidRequest, http.StatusBadRequest)

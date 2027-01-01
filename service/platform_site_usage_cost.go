@@ -325,7 +325,11 @@ func platformSiteUsageCostMatchRequestForPlatform(
 	request PlatformSiteUsageCostRequest,
 	platform string,
 ) PlatformSiteUsageCostRequest {
-	if mapped, ok := request.Other.Snapshot()["upstream_model_name"].(string); ok && strings.TrimSpace(mapped) != "" {
+	snapshot := request.Other.Snapshot()
+	admin, _ := snapshot["admin_info"].(map[string]any)
+	if mapped, ok := admin["upstream_model_name"].(string); ok && strings.TrimSpace(mapped) != "" {
+		request.ModelName = strings.TrimSpace(mapped)
+	} else if mapped, ok := snapshot["upstream_model_name"].(string); ok && strings.TrimSpace(mapped) != "" {
 		request.ModelName = strings.TrimSpace(mapped)
 	}
 	switch platform {
@@ -1656,6 +1660,9 @@ func platformSiteUsageCostLogModels(log model.Log) []string {
 		}
 	}
 	if adminInfo, ok := other["admin_info"].(map[string]any); ok {
+		if value, ok := adminInfo["upstream_model_name"].(string); ok {
+			models = appendUniqueString(models, value)
+		}
 		if value, ok := adminInfo["billing_model"].(string); ok {
 			models = appendUniqueString(models, value)
 		}

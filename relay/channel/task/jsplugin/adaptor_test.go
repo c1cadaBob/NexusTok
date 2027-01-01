@@ -1300,6 +1300,47 @@ func TestTaskAdaptorBuildSubmitReceivesMappedUpstreamModel(t *testing.T) {
 	assert.Equal(t, "declared-model", decoded["model"])
 }
 
+func TestTaskAliasRequiresVerifiedUpstreamModel(t *testing.T) {
+	for _, tc := range []struct {
+		body    string
+		allowed bool
+	}{
+		{"body:{model:ctx.upstreamModel}", true},
+		{`bodyType:"multipart",parts:[{name:"model",value:ctx.upstreamModel}]`, true},
+		{"body:{model:ctx.model}", false},
+		{`body:{model:ctx.upstreamModel},rewriteModel:"other"`, false},
+		{`bodyType:"multipart",parts:[{name:"model",value:ctx.upstreamModel},{name:"model",value:ctx.model}]`, false},
+	} {
+		source := strings.Replace(mappingOrderAdaptorPlugin, "body:{upstreamModel: ctx.upstreamModel, model: ctx.model}", tc.body, 1)
+		plugin, err := pluginruntime.NewRegistry().Register(source, pluginruntime.Options{})
+		require.NoError(t, err)
+		adaptor := New(plugin)
+		info := &relaycommon.RelayInfo{OriginModelName: "standard", TaskRelayInfo: &relaycommon.TaskRelayInfo{}, ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: "https://provider.example", AliasModel: "private"}}
+		adaptor.Init(info)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+		c.Set("task_request", map[string]any{"prompt": "测试"})
+		require.NoError(t, helper.ModelMappedHelper(c, info, nil))
+		failure := adaptor.ValidateRequestAndSetAction(c, info)
+		if !tc.allowed {
+			require.NotNil(t, failure)
+			continue
+		}
+		require.Nil(t, failure)
+		body, err := adaptor.BuildRequestBody(c, info)
+		require.NoError(t, err)
+		raw, err := io.ReadAll(body)
+		require.NoError(t, err)
+		assert.Contains(t, string(raw), "private")
+		task := model.InitTask("sora", info)
+		public, err := common.Marshal(task)
+		require.NoError(t, err)
+		assert.Contains(t, string(public), "standard")
+		assert.NotContains(t, string(public), "private")
+		assert.Equal(t, "private", task.PrivateData.AliasModel)
+	}
+}
+
 // Polling has no relay info, so query hooks can only branch on the model when
 // the host forwards the persisted task identities from the fetch body.
 func TestTaskAdaptorFetchTaskExposesModelIdentities(t *testing.T) {
@@ -1334,6 +1375,14 @@ export function parseTaskResult(){return {status:"SUCCESS"}}
 				PrivateData: model.TaskPrivateData{UpstreamTaskID: "t1"},
 			},
 			want: "/tasks/alias/declared-model/t1",
+		},
+		{
+			name: "按任务提交时的私有别名轮询",
+			task: &model.Task{
+				Properties:  model.Properties{OriginModelName: "alias"},
+				PrivateData: model.TaskPrivateData{AliasModel: "private", UpstreamTaskID: "t1"},
+			},
+			want: "/tasks/alias/private/t1",
 		},
 		{
 			name: "unmapped model falls back to the origin name",

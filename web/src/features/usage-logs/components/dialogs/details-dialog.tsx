@@ -479,6 +479,15 @@ export function DetailsDialog(props: DetailsDialogProps) {
   const showAdminIp =
     !!props.log.ip && (showTiming || (props.isAdmin && isTopup))
   const adminInfo = other?.admin_info
+  const aliasModel = props.isAdmin ? adminInfo?.upstream_model_name : undefined
+  const aliasSources: Record<string, string> = {
+    global: t('Global'),
+    channel: t('Channel'),
+    mapping: t('Model Mapping'),
+  }
+  const actualModel =
+    aliasModel ||
+    (other?.is_model_mapped ? other.upstream_model_name : undefined)
   const topupAuditFields =
     isTopup && props.isAdmin && adminInfo
       ? ([
@@ -1135,18 +1144,27 @@ export function DetailsDialog(props: DetailsDialogProps) {
         )}
 
         {/* Model mapping */}
-        {other?.is_model_mapped && other?.upstream_model_name && (
+        {actualModel && (
           <DetailSection label={t('Model Mapping')}>
             <DetailRow
               label={t('Request Model')}
               value={props.log.model_name}
               mono
             />
-            <DetailRow
-              label={t('Actual Model')}
-              value={other.upstream_model_name}
-              mono
-            />
+            <DetailRow label={t('Actual Model')} value={actualModel} mono />
+            {aliasModel && adminInfo?.model_alias_source && (
+              <DetailRow
+                label={t('Upstream aliases')}
+                value={aliasSources[adminInfo.model_alias_source]}
+              />
+            )}
+            {aliasModel && adminInfo?.model_alias_version && (
+              <DetailRow
+                label={t('Version')}
+                value={adminInfo.model_alias_version}
+                mono
+              />
+            )}
           </DetailSection>
         )}
 

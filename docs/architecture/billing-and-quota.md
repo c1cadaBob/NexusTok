@@ -1,7 +1,7 @@
 # 计费、额度与结算原理
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-27
+> 事实基线日期：2027-01-01
 > 主要代码来源：`service/billing.go`、`service/billing_session.go`、`service/quota.go`、`service/tiered_settle.go`、`relay/helper/price.go`、`relay/common/relay_info.go`、`common/quota_math.go`、`service/log_info_generate.go`、`pkg/billingexpr/`
 > 关联详细文档：[`../key-routing-strategy.md`](../key-routing-strategy.md)、[`../plugin-api/README.md`](../plugin-api/README.md)、[`../../pkg/billingexpr/expr.md`](../../pkg/billingexpr/expr.md)、[`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md)、[`tasks-and-plugins.md`](./tasks-and-plugins.md)
 
@@ -524,3 +524,11 @@ AUTH_SESSION_ISSUANCE_LIMIT` 不触发管理员路由回退或绕过认证，需
 **变更后** NewAPI 的成本为 `quota × 渠道转换倍率`，Sub2API 为 `actual_cost × common.QuotaPerUnit × 渠道转换倍率`。平台已计入分组价格，实付不再乘密钥综合倍率。已确认且携带的额度也只乘一次渠道倍率。按十进制计算，最后用 `common.QuotaFromDecimalStrict` 四舍五入到整数额度。倍率可为 0，非有限数、负值、超过 1000 或单次成本越界时不记为实付。
 
 估算继续使用本地计价基数乘密钥倍率快照，适用减免时使用减免前基数，缺失快照时沿用 0 估算。实付、估算均只影响上游成本映射，用户扣费、余额和令牌额度不变。
+
+## 2027-01-01 模型仓库上游别名
+
+**变更前** 部分计量路径直接读取上游名。映射目标常写在日志公共字段，切换到私有名后可能影响对账。
+
+**变更后** 仓库别名仅影响出站目标。`GetBillingModelName()` 继续解析标准名与计价修饰符，`UsageModelName()` 在启用别名的请求上保持计量模型。任务不按私有名重新选择表达式。直连、重试与流式中断保持原有预扣、结算和退款边界。
+
+`service/log_info_generate.go` 与 `service/task_billing.go` 将实际名称、来源和版本写入 `other.admin_info`。`service/platform_site_usage_cost.go` 即时查询优先读管理员实际名，延迟匹配同时识别新字段及历史公共字段。New API、Sub2API 仍按各自可靠请求 ID 优先匹配，复用原有倍率快照，金额仅 root 可见。规则变更不会追溯重算历史账单。

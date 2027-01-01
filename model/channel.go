@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -140,16 +141,19 @@ func calculateChannelModelRatio(channel *Channel, modelName string) (float64, bo
 
 	modelName = strings.TrimSpace(modelName)
 	var ratios []float64
+	standard := IsAliasStandard(modelName)
 	if channel.UpstreamKind == UpstreamKindPlatformSite {
-		keys := loadRoutableUpstreamKeys(channel, "", "")
-		if modelName != "" {
-			filteredKeys := make([]*UpstreamKey, 0, len(keys))
-			for _, key := range keys {
-				if upstreamKeyMatchesAdminModelFilter(key, modelName) {
-					filteredKeys = append(filteredKeys, key)
-				}
+		var keys []*UpstreamKey
+		if standard {
+			// 精确标准名按实际分组路由资格计算，避免受限或无法改名的密钥拉低最低倍率。
+			for _, group := range channel.GetGroups() {
+				keys = append(keys, loadRoutableUpstreamKeys(channel, group, modelName)...)
 			}
-			keys = filteredKeys
+		} else {
+			keys = loadRoutableUpstreamKeys(channel, "", "")
+			if modelName != "" {
+				keys = slices.DeleteFunc(keys, func(key *UpstreamKey) bool { return !upstreamKeyMatchesAdminModelFilter(key, modelName) })
+			}
 		}
 		for _, key := range keys {
 			if key == nil || math.IsNaN(key.ConversionRatio) ||
@@ -163,7 +167,11 @@ func calculateChannelModelRatio(channel *Channel, modelName string) (float64, bo
 			!channelModelsMatchAdminModelFilter(channel, modelName) {
 			return 0, false
 		}
-		keys := loadRoutableChannelKeys(channel, "", "")
+		target := ""
+		if standard {
+			target = modelName
+		}
+		keys := loadRoutableChannelKeys(channel, "", target)
 		for _, key := range keys {
 			if key == nil || math.IsNaN(key.ConversionRatio) ||
 				math.IsInf(key.ConversionRatio, 0) || key.ConversionRatio < 0 {
@@ -183,7 +191,7 @@ func upstreamKeyMatchesAdminModelFilter(key *UpstreamKey, filter string) bool {
 		return false
 	}
 	for _, modelName := range key.GetEffectiveModels() {
-		if matchesAdminModelFilter(modelName, filter) {
+		if matchesAdminModelFilter(modelName, filter) || matchesAdminModelFilter(currentModelAliases.Load().standard(key.ChannelID, modelName), filter) {
 			return true
 		}
 	}
@@ -195,7 +203,7 @@ func channelModelsMatchAdminModelFilter(channel *Channel, filter string) bool {
 		return false
 	}
 	for _, modelName := range channel.GetModels() {
-		if matchesAdminModelFilter(modelName, filter) {
+		if matchesAdminModelFilter(modelName, filter) || matchesAdminModelFilter(currentModelAliases.Load().standard(channel.Id, modelName), filter) {
 			return true
 		}
 	}
@@ -569,7 +577,16 @@ func SearchChannels(keyword string, group string, model string, idSort bool, sor
 	// 外部 ID 和模型，避免把真实密钥值加载到管理端搜索路径。
 	whereClause := "(id = ? OR name LIKE ? OR " + commonKeyCol + " = ? OR " + baseURLCol + " LIKE ?)"
 	args := []any{common.String2Int(keyword), "%" + keyword + "%", keyword, "%" + keyword + "%"}
-	if !modelRatioSort {
+	aliasSearch := false
+	if idx := currentModelAliases.Load(); idx != nil && model != "" {
+		for key := range idx.byStandard {
+			if matchesAdminModelFilter(key.name, model) {
+				aliasSearch = true
+				break
+			}
+		}
+	}
+	if !modelRatioSort && !aliasSearch {
 		whereClause += " AND " + adminModelLikeClause(modelsCol)
 		args = append(args, adminModelLikePattern(model))
 	}
@@ -584,7 +601,7 @@ func SearchChannels(keyword string, group string, model string, idSort bool, sor
 				"%"+keyword+"%",
 			)
 		}
-		if !modelRatioSort && model != "" {
+		if !modelRatioSort && model != "" && !aliasSearch {
 			upstreamKeyQuery = upstreamKeyQuery.Where(
 				adminModelLikeClause("models"),
 				adminModelLikePattern(model),

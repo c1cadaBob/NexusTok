@@ -42,6 +42,7 @@ import { DEFAULT_PAGE_SIZE } from '../../constants'
 import { modelsQueryKeys } from '../../lib'
 import type { Model } from '../../types'
 import { useModels } from '../models-provider'
+import { ModelAliasDialog } from './model-alias-dialog'
 
 type MissingModelsDialogProps = {
   open: boolean
@@ -54,6 +55,7 @@ export function MissingModelsDialog({
 }: MissingModelsDialogProps) {
   const { t } = useTranslation()
   const { setOpen, setCurrentRow } = useModels()
+  const [alias, setAlias] = useState('')
   const isMobile = useIsMobile()
   const [searchTerm, setSearchTerm] = useState('')
   const [currentPage, setCurrentPage] = useState(1)
@@ -202,6 +204,13 @@ export function MissingModelsDialog({
                       />
                     </div>
                     <Button
+                      variant='outline'
+                      size='sm'
+                      onClick={() => setAlias(modelName)}
+                    >
+                      {t('Link standard model')}
+                    </Button>
+                    <Button
                       size='sm'
                       className='flex-shrink-0 gap-1'
                       onClick={() => handleConfigureModel(modelName)}
@@ -213,6 +222,12 @@ export function MissingModelsDialog({
                 ))}
               </div>
 
+              {alias && (
+                <ModelAliasDialog
+                  upstream={alias}
+                  onClose={() => setAlias('')}
+                />
+              )}
               <div className='bg-muted/40 flex items-center justify-between border-t px-3 py-2 text-sm'>
                 <div className='text-muted-foreground text-sm'>
                   {t('Page {{current}} of {{total}}', {

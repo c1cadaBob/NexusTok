@@ -52,11 +52,12 @@ type ChannelKey struct {
 }
 
 type RoutingKeySelection struct {
+	SelectedAlias     SelectedModelAlias `json:"-"`
 	KeyID             uint
 	ChannelID         int
 	Source            string
 	SourceRefID       uint
-	Secret            string
+	Secret            string `json:"-"`
 	Name              string
 	KeyPriority       int64
 	EffectivePriority int64
@@ -706,13 +707,16 @@ func GetRoutableKeyByID(channel *Channel, routingKeyID uint, group, modelName st
 		if key.Status != common.ChannelStatusEnabled {
 			return nil, errors.New("channel key is not routable")
 		}
-		if strings.TrimSpace(modelName) != "" && !channelSupportsModel(channel, modelName) {
+		alias, ok := currentModelAliases.Load().resolve(channel, modelName, channel.GetModels(), false)
+		if !ok {
 			return nil, errors.New("channel key does not support the test model")
 		}
 		if err := key.LoadSecret(); err != nil {
 			return nil, err
 		}
-		return channelKeySelection(channel, &key), nil
+		selection := channelKeySelection(channel, &key)
+		selection.SelectedAlias = alias
+		return selection, nil
 	case RoutingKeySourcePlatformSite:
 		return nil, errRoutingKeySelectionUnavailable
 	default:
@@ -770,9 +774,7 @@ func GetRoutingKeyForRecoveryTest(channel *Channel, routingKeyID uint, group, mo
 		default:
 			return nil, errors.New("upstream key is not statically testable")
 		}
-		upstreamModelName := resolveChannelUpstreamModelName(channel, modelName)
-		if strings.TrimSpace(upstreamModelName) != "" &&
-			!upstreamKeySupportsModel(key, group, upstreamModelName) {
+		if !key.resolveTestModel(channel, group, modelName) {
 			return nil, ErrRecoveryModelUnavailable
 		}
 		if err := key.LoadSecret(); err != nil {
@@ -804,13 +806,16 @@ func GetRoutingKeyForRecoveryTest(channel *Channel, routingKeyID uint, group, mo
 		key.Status != common.ChannelStatusAutoDisabled {
 		return nil, errors.New("channel key is not eligible for recovery test")
 	}
-	if strings.TrimSpace(modelName) != "" && !channelSupportsModel(channel, modelName) {
+	alias, ok := currentModelAliases.Load().resolve(channel, modelName, channel.GetModels(), false)
+	if !ok {
 		return nil, errors.New("channel key does not support the test model")
 	}
 	if err := key.LoadSecret(); err != nil {
 		return nil, errors.New("channel key credential is unavailable")
 	}
-	return channelKeySelection(channel, &key), nil
+	selection := channelKeySelection(channel, &key)
+	selection.SelectedAlias = alias
+	return selection, nil
 }
 
 func GetRoutingKeyForModelFetch(channel *Channel, routingKeyID uint) (*RoutingKeySelection, error) {

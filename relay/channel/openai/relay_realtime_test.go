@@ -83,3 +83,23 @@ func TestRealtimeUsageAcrossDisconnect(t *testing.T) {
 	assert.Equal(t, 2*text, usage.OutputTokenDetails.TextTokens)
 	assert.Equal(t, 20+2*text, usage.TotalTokens)
 }
+
+func TestRealtimeModelAlias(t *testing.T) {
+	service.InitTokenEncoders()
+	client, downstream := realtimeSocketPair(t)
+	upstream, server := realtimeSocketPair(t)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+	info := &relaycommon.RelayInfo{ClientWs: downstream, TargetWs: upstream, OriginModelName: "standard", ChannelMeta: &relaycommon.ChannelMeta{AliasModel: "private", UpstreamModelName: "private"}}
+	usage := new(realtimeUsage)
+	require.NoError(t, server.SetReadDeadline(time.Now().Add(5*time.Second)))
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+	require.Nil(t, usage.forward(c, info, realtimeFrame{client: true, data: []byte(`{"type":"session.update","session":{"model":"standard","instructions":"standard"}}`)}))
+	_, data, err := server.ReadMessage()
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"session.update","session":{"model":"private","instructions":"standard"}}`, string(data))
+	require.Nil(t, usage.forward(c, info, realtimeFrame{data: []byte(`{"type":"session.created","session":{"model":"private","instructions":"private"}}`)}))
+	_, data, err = client.ReadMessage()
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"type":"session.created","session":{"model":"standard","instructions":"private"}}`, string(data))
+}

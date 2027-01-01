@@ -2,6 +2,7 @@ package relay
 
 import (
 	"fmt"
+	"net/url"
 
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
@@ -15,6 +16,20 @@ import (
 func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
+	if info.AliasModel != "" {
+		endpoint, err := url.Parse(info.RequestURLPath)
+		if err != nil {
+			return types.NewError(err, types.ErrorCodeChannelModelMappedError)
+		}
+		query := endpoint.Query()
+		query.Set("model", info.AliasModel)
+		endpoint.RawQuery = query.Encode()
+		previous := info.RequestURLPath
+		info.RequestURLPath = endpoint.String()
+		defer func() { info.RequestURLPath = previous }()
+		info.UpstreamModelName = info.AliasModel
+		info.IsModelMapped = true
+	}
 	adaptor := GetAdaptor(info.ApiType)
 	if adaptor == nil {
 		return types.NewError(fmt.Errorf("invalid api type: %d", info.ApiType), types.ErrorCodeInvalidApiType, types.ErrOptionWithSkipRetry())
@@ -48,6 +63,6 @@ func WssHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.
 	if usage == nil {
 		return types.NewError(fmt.Errorf("缺少实时语音用量"), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 	}
-	service.PostWssConsumeQuota(c, info, info.UpstreamModelName, usage, "")
+	service.PostWssConsumeQuota(c, info, info.UsageModelName(), usage, "")
 	return nil
 }

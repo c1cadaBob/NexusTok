@@ -1,7 +1,7 @@
 # 渠道能力矩阵
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-27
+> 事实基线日期：2027-01-01
 > 主要代码来源：`constant/channel.go`、`constant/api_type.go`、`common/api_type.go`、`relay/relay_adaptor.go`、`relay/common/relay_info.go`、`relay/channel/*/adaptor.go`、`router/relay-router.go`、`router/task-plugin-protocol-router.go`
 > 关联详细文档：[`README.md`](./README.md)、[`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md)、[`implementation-deviations.md`](./implementation-deviations.md)、[`../key-routing-strategy.md`](../key-routing-strategy.md)
 
@@ -713,3 +713,19 @@ Sub2API `auth_token`/`auth/me` 验证、管理地址
 **变更前** NewAPI、Sub2API 实扣直接按额度单位入账。
 
 **变更后** NewAPI 消费 `quota` 和 Sub2API `actual_cost` 在归一到额度后均按平台站点转换倍率折算。已验证的携带成本沿用额度单位。未新增平台、端点或鉴权方式，其他协议中的通用 `usage.cost` 不作为实付依据。
+
+## 2027-01-01 模型仓库上游别名
+
+**变更前** 渠道映射使用统一目标，模型仓库无法逐把密钥复用不同原名。
+
+**变更后** 新增[仓库别名规则](../upstream-model-alias-design.md)，无新增供应商、Relay Format 或上游协议。以下是已检查的入口和限制。
+
+| 范围 | 改名与核对结果 |
+| --- | --- |
+| New API、Sub2API | 使用现有适配器。本地 HTTP 上游验证 Chat 非流式与流式收发、用量及换渠道重试。未验证真实供应商账号 |
+| OpenAI 兼容入口 | JSON 出站名复核、旧式 Embeddings 路径与查询参数、图片编辑和音频转录表单、Realtime 双向帧已测试 |
+| Gemini、Claude、Responses | 路径与批量向量字段、结构化事件中的模型标识有定向测试。正文、工具参数、签名和用量须保持原样 |
+| 可核验的逐任务插件 | 测试 JSON 与表单目标、拒绝改写、查询上下文和原始密钥禁用。批量插件不纳入此支持范围 |
+| 需原样发送或无法确认改名的类型 | `aliasRewriteAllowed` 排除全局或渠道透传，另排除独立任务插件、Advanced Custom、AWS、Vertex AI、腾讯、讯飞、Replicate、Dify、百度旧版、智谱旧版、Cloudflare、PaLM、Midjourney 系列、Suno、Kling、即梦、Vidu 和豆包视频。原有直连能力仍按其自身条件判断 |
+
+此表不承诺任一渠道支持全部端点。未逐个验证的供应商仍以适配器、插件声明、真实能力和出站校验共同决定。

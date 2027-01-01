@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@c1cadabob.dev
 */
+import { ModelAliasDialog } from '@/features/models/components/dialogs/model-alias-dialog'
+
 import { useChannels } from './channels-provider'
 import { BalanceQueryDialog } from './dialogs/balance-query-dialog'
 import { ChannelTestDialog } from './dialogs/channel-test-dialog'
@@ -29,7 +31,8 @@ import { UpstreamUpdateDialog } from './dialogs/upstream-update-dialog'
 import { ChannelMutateDrawer } from './drawers/channel-mutate-drawer'
 
 export function ChannelsDialogs() {
-  const { open, setOpen, currentRow, upstream } = useChannels()
+  const { open, setOpen, currentRow, currentUpstreamKey, upstream } =
+    useChannels()
 
   return (
     <>
@@ -40,6 +43,14 @@ export function ChannelsDialogs() {
         currentRow={open === 'update-channel' ? currentRow : null}
       />
 
+      {open === 'model-aliases' && currentRow && (
+        <ModelAliasDialog
+          channelId={currentRow.id}
+          keyId={currentUpstreamKey?.key_id}
+          onTest={() => setOpen('test-channel')}
+          onClose={() => setOpen(null)}
+        />
+      )}
       {/* Test Channel Dialog */}
       <ChannelTestDialog
         open={open === 'test-channel'}
@@ -90,6 +101,7 @@ export function ChannelsDialogs() {
 
       {/* Upstream Model Update Dialog */}
       <UpstreamUpdateDialog
+        channelId={upstream.channel?.id}
         open={upstream.showModal}
         addModels={upstream.addModels}
         removeModels={upstream.removeModels}

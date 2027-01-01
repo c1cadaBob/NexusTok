@@ -90,16 +90,12 @@ func channelMatchesAdminModelFilter(
 	if channel == nil {
 		return false
 	}
-	for _, modelName := range channel.GetModels() {
-		if matchesAdminModelFilter(modelName, filter) {
-			return true
-		}
+	if channelModelsMatchAdminModelFilter(channel, filter) {
+		return true
 	}
 	for _, key := range keysByChannelID[channel.Id] {
-		for _, modelName := range key.GetEffectiveModels() {
-			if matchesAdminModelFilter(modelName, filter) {
-				return true
-			}
+		if upstreamKeyMatchesAdminModelFilter(&key, filter) {
+			return true
 		}
 	}
 	return false

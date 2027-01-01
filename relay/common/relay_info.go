@@ -73,6 +73,9 @@ type ChannelMeta struct {
 	PluginHeaders        http.Header
 	ChannelSetting       dto.ChannelSettings
 	ChannelOtherSettings dto.ChannelOtherSettings
+	AliasModel           string
+	AliasSource          string
+	AliasVersion         string
 	UpstreamModelName    string
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
@@ -287,6 +290,9 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 		ParamOverride:        paramOverride,
 		HeadersOverride:      headerOverride,
 		UpstreamModelName:    common.GetContextKeyString(c, constant.ContextKeyOriginalModel),
+		AliasModel:           common.GetContextKeyString(c, constant.ContextKeyModelAlias),
+		AliasSource:          common.GetContextKeyString(c, constant.ContextKeyModelAliasSource),
+		AliasVersion:         common.GetContextKeyString(c, constant.ContextKeyModelAliasVersion),
 		IsModelMapped:        false,
 		SupportStreamOptions: false,
 	}
@@ -869,6 +875,14 @@ func (info *RelayInfo) GetBillingModelName() string {
 		return info.BillingModelName
 	}
 	return info.OriginModelName
+}
+
+// UsageModelName 沿用旧渠道的计量逻辑，仓库别名只用于出站，不能改变计量模型。
+func (info *RelayInfo) UsageModelName() string {
+	if info.HasChannelMeta() && info.AliasModel != "" {
+		return info.GetBillingModelName()
+	}
+	return info.GetUpstreamModelName()
 }
 
 func (info *RelayInfo) GetUpstreamModelName() string {

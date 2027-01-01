@@ -187,7 +187,12 @@ func initTaskArtifactAdaptor(task *model.Task) (relaychannel.TaskAdaptor, error)
 		return nil, errTaskArtifactPluginUnavailable
 	}
 	pluginKey := task.PrivateData.Key
-	if pluginKey == "" {
+	if task.PrivateData.AliasModel != "" {
+		pluginKey, err = task.AliasCredential(channelModel)
+		if err != nil {
+			return nil, errTaskArtifactPluginUnavailable
+		}
+	} else if pluginKey == "" {
 		pluginKey = channelModel.Key
 	}
 	adaptor.Init(&relaycommon.RelayInfo{

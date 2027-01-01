@@ -1,7 +1,7 @@
 # Relay 路由、渠道选择与协议转换
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-27
+> 事实基线日期：2027-01-01
 > 主要代码来源：`relay/channel/advancedcustom/`、`router/relay-router.go`、`router/video-router.go`、`router/task-router.go`、`router/task-plugin-protocol-router.go`、`middleware/distributor.go`、`service/channel_select.go`、`model/channel_cache.go`、`model/upstream_routing.go`、`relay/relay_adaptor.go`、`relay/common/relay_info.go`、`relaykit/`
 > 关联详细文档：[`../key-routing-strategy.md`](../key-routing-strategy.md)、[`../upstream-channel-platform-sites.md`](../upstream-channel-platform-sites.md)、[`provider-capability-matrix.md`](./provider-capability-matrix.md)
 
@@ -395,3 +395,13 @@ NewAPI 与 Sub2API 的管理地址和 Relay 地址分开保存：
 - `provider_response.go` 为普通响应和非 2xx 响应调用 `convertResponse`。输出 JSON 由原 `DoResponse` 解析。组合模式先将请求转成目标协议，脚本将上游数据整理成该协议，宿主再转换回客户端格式。脚本报告的上游错误经固定错误体交给原状态处理。
 - `provider_stream.go` 读取 SSE、AWS EventStream 或流式请求中的非空文本行。非流式请求收到 SSE 或 AWS 流时可由脚本聚合。流式返回仅预读到首批输出，之后由原扫描器按需拉取。每次输出先整批验证，非法批次全部丢弃。首批前复用心跳与空闲超时，之后沿用扫描器的取消、超时、首个有效内容及终态判断。只在正常读完时发送一次 `{done:true}` 给脚本。
 - 首批前读失败、无输出、上游报错与本地执行失败分别处理。首批后脚本失败经扫描器中断，由宿主保留部分用量，再归为本地错误。已开始的客户端响应不能重写 HTTP 状态。见[中断结算](./billing-and-quota.md#2026-12-27-插件响应与流式转换)与[输入输出限制](../plugin-api/v1.md#2026-12-27-插件响应与流式转换)。
+
+## 2027-01-01 模型仓库上游别名
+
+**变更前** 显式映射统一确定渠道目标，不能按同一渠道不同密钥的真实模型分别选择。
+
+**变更后** `model/alias_routing.go` 按[密钥调度策略](../key-routing-strategy.md)选择显式映射、标准名直连、渠道别名、全局别名。`RoutingKeySelection.SelectedAlias` 只附着在选择副本上。`middleware.SetupContextForSelectedChannel` 在尝试之间重置上下文。`ModelMappedHelper` 使用已选终点，避免二次映射。
+
+亲和渠道必须还有合格的模型密钥。自动分组使用已选定的具体组。指定渠道调用关联标准模型时，依次检查令牌允许的分组。私有名返回 404，令牌无权调用标准名返回 403，没有可用分组或密钥时返回 503，均在转发与预扣前终止。
+
+`finalizeJSONRequest` 在插件与参数覆盖之后校验最终模型，覆盖 Chat 转 Responses。旧式 Embeddings 与 Gemini 的路径改写只影响当前 URL 的模型段。Realtime 查询和结构化双向帧保留各自名称。`service.RewriteProtocolModel` 仅改写协议模型字段，流式事件在组帧之前处理，正文、工具参数和用量不变。具体入口见[能力矩阵](provider-capability-matrix.md)。

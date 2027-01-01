@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -180,7 +181,7 @@ func GetConfiguredModelChannels() (map[string][]int, error) {
 	}
 	configured := make(map[string][]int)
 	for _, channel := range channels {
-		for _, name := range normalizeLookupValues(channel.GetModels()) {
+		for _, name := range normalizeLookupValues(StandardModelNames(channel.Id, channel.GetModels())) {
 			configured[name] = append(configured[name], channel.Id)
 		}
 	}
@@ -235,6 +236,9 @@ func SearchModelsWithChannels(keyword, vendor, status, syncOfficial string, offs
 
 func (mi *Model) Insert() error {
 	return metadataTransaction(func(tx *gorm.DB) error {
+		if err := guardAliasMetadata(tx, []int{mi.Id}, mi.ModelName, mi.NameRule); err != nil {
+			return err
+		}
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
 		}
@@ -260,6 +264,9 @@ func IsModelNameDuplicated(id int, name string) (bool, error) {
 
 func (mi *Model) Update() error {
 	return metadataTransaction(func(tx *gorm.DB) error {
+		if err := guardAliasMetadata(tx, []int{mi.Id}, mi.ModelName, mi.NameRule); err != nil {
+			return err
+		}
 		if err := validateModelVendor(tx, mi.VendorID); err != nil {
 			return err
 		}
@@ -301,6 +308,9 @@ func DeleteModelMetadata(ids []int, removeFromChannels, removePricing bool) (Mod
 	sort.Ints(modelIDs)
 	names := make(map[string]struct{}, len(modelIDs))
 	deleteRecords := func(tx *gorm.DB) error {
+		if err := guardAliasMetadata(tx, modelIDs, "", 0); err != nil {
+			return err
+		}
 		var records []Model
 		if err := lockForUpdate(tx).Where("id IN ?", modelIDs).Order("id").Find(&records).Error; err != nil {
 			return err
@@ -422,7 +432,52 @@ func GetModelConnections() ([]ModelConnection, error) {
 		Where("abilities.enabled = ? AND channels.status = ?", true, common.ChannelStatusEnabled).
 		Order("abilities.model, abilities.channel_id").
 		Scan(&connections).Error
-	return connections, err
+	idx := currentModelAliases.Load()
+	if err != nil || idx == nil {
+		return connections, err
+	}
+	type connectionKey struct {
+		channelID    int
+		group, model string
+	}
+	channels, err := ordinaryAliasChannels()
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[connectionKey]bool)
+	unique := connections[:0]
+	for _, row := range connections {
+		row.Model = idx.ordinaryCatalogName(channels, row.Ability)
+		if row.Model == "" {
+			continue
+		}
+		key := connectionKey{row.ChannelId, row.Group, row.Model}
+		if !seen[key] {
+			unique = append(unique, row)
+			seen[key] = true
+		}
+	}
+	connections = unique
+	sites, err := getActivePlatformSiteChannels("")
+	if err != nil {
+		return nil, err
+	}
+	for _, site := range sites {
+		for _, group := range site.GetGroups() {
+			names, err := idx.platformModelsForGroup(site, group)
+			if err != nil {
+				return nil, err
+			}
+			for _, name := range names {
+				if !idx.hasStandard(name) {
+					continue
+				}
+				connections = append(connections, ModelConnection{AbilityWithChannel: AbilityWithChannel{
+					Ability: Ability{Model: name, ChannelId: site.Id, Enabled: true, Group: group, Priority: site.Priority, Weight: uint(max(0, site.GetWeight()))}, ChannelType: site.Type}, ChannelName: site.Name})
+			}
+		}
+	}
+	return connections, nil
 }
 
 func normalizeLookupValues(values []string) []string {
@@ -442,6 +497,23 @@ func normalizeLookupValues(values []string) []string {
 	return normalized
 }
 
+func preferredOwner(row, old Ability) bool {
+	var priority, previous int64
+	if row.Priority != nil {
+		priority = *row.Priority
+	}
+	if old.Priority != nil {
+		previous = *old.Priority
+	}
+	if priority != previous {
+		return priority > previous
+	}
+	if row.Weight != old.Weight {
+		return row.Weight > old.Weight
+	}
+	return row.ChannelId < old.ChannelId
+}
+
 func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (map[string]int, error) {
 	result := make(map[string]int)
 	modelNames = normalizeLookupValues(modelNames)
@@ -449,6 +521,29 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
 		return result, nil
 	}
 
+	if idx := currentModelAliases.Load(); idx != nil && slices.ContainsFunc(modelNames, idx.hasStandard) {
+		connections, err := GetModelConnections()
+		if err != nil {
+			return nil, err
+		}
+		wanted := make(map[string]bool, len(modelNames))
+		for _, name := range modelNames {
+			wanted[name] = true
+		}
+		best := make(map[string]Ability)
+		for _, connection := range connections {
+			if !wanted[connection.Model] || len(groups) > 0 && !slices.Contains(groups, connection.Group) {
+				continue
+			}
+			row := connection.Ability
+			if old, ok := best[row.Model]; ok && !preferredOwner(row, old) {
+				continue
+			}
+			best[row.Model] = row
+			result[row.Model] = connection.ChannelType
+		}
+		return result, nil
+	}
 	type row struct {
 		Model       string
 		ChannelType int

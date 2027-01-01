@@ -2678,3 +2678,114 @@ func TestAttachPlatformSiteUsageCostsOnlySurvivesRootFormatting(t *testing.T) {
 func ptrTime(value time.Time) *time.Time {
 	return &value
 }
+
+func TestAliasSelectionPerKey(t *testing.T) {
+	previousDB, previousSecret, previousAliases := DB, common.CryptoSecret, currentModelAliases.Load()
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "alias.db")), &gorm.Config{})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&Channel{}, &RoutingKey{}, &ChannelKey{}, &PlatformSiteAccount{}, &UpstreamKey{}, &UpstreamKeyAbility{}, &RoutingKeyHealth{}))
+	DB = db
+	common.CryptoSecret = common.GetUUID()
+	t.Cleanup(func() {
+		DB, common.CryptoSecret = previousDB, previousSecret
+		currentModelAliases.Store(previousAliases)
+		sqlDB, err := db.DB()
+		require.NoError(t, err)
+		require.NoError(t, sqlDB.Close())
+	})
+	idx := buildModelAliasIndex([]UpstreamModelAlias{
+		{Standard: "standard", Upstream: "global"},
+		{Standard: "standard", Upstream: "private", ChannelID: 12},
+		{Standard: "standard", Upstream: "secondary", ChannelID: 12, Position: 1},
+	})
+	currentModelAliases.Store(idx)
+	ch := &Channel{Id: 12, Type: constant.ChannelTypeNewAPI, UpstreamKind: UpstreamKindPlatformSite, Status: common.ChannelStatusEnabled, Priority: new(int64(8)), Group: "default", Models: "standard,private,secondary,global"}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, db.Create(&PlatformSiteAccount{ChannelID: ch.Id, SyncStatus: UpstreamSiteSyncSuccess}).Error)
+	cipher, err := EncryptPlatformSiteCredential(PlatformSiteCredential{AccessToken: "local-fixture"})
+	require.NoError(t, err)
+	for i, models := range []string{"private,secondary,global", "standard", "private,standard,secondary", "private", "secondary", "global", "private"} {
+		key := UpstreamKey{ID: uint(89 + i), RoutingKeyID: uint(108 + i), ChannelID: ch.Id, ExternalID: fmt.Sprint(i), SecretCiphertext: cipher, Models: models, ModelsSynced: true, Status: UpstreamKeyStatusEnabled, ConversionRatio: 1.8}
+		switch i {
+		case 0:
+			key.ConversionRatio = 1.4
+		case 3:
+			key.AllowedModelsJSON = new("[]")
+		case 4:
+			key.ExpiresAt = new(time.Unix(1, 0))
+		case 5:
+			key.RemainQuota = new(int64(0))
+		case 6:
+			key.Status = UpstreamKeyStatusManualDisabled
+		}
+		require.NoError(t, db.Create(&key).Error)
+		require.NoError(t, db.Create(&RoutingKey{ID: key.RoutingKeyID, ChannelID: ch.Id, Source: RoutingKeySourcePlatformSite, SourceRefID: key.ID}).Error)
+	}
+	candidates := routingCandidatesForChannels([]*Channel{ch, ch}, "default", "standard")
+	require.Len(t, candidates, 3)
+	got := map[uint]string{}
+	weight := 0
+	for _, candidate := range candidates {
+		assert.Zero(t, candidate.key.EffectivePriority)
+		weight += candidate.key.Weight
+		got[candidate.key.KeyID] = candidate.key.SelectedAlias.Upstream
+	}
+	assert.Equal(t, 1000, weight)
+	assert.Equal(t, map[uint]string{108: "private", 109: "", 110: ""}, got)
+	assert.Nil(t, ch.SelectedRoutingKey)
+	assert.Nil(t, SelectRoutableKey(ch, "default", "private"))
+	assert.Nil(t, SelectRoutableKey(ch, "other", "standard"))
+	_, err = GetRoutableKeyByID(ch, 108, "other", "standard")
+	assert.Error(t, err)
+	ratio, ok := calculateChannelModelRatio(ch, "standard")
+	require.True(t, ok)
+	assert.Equal(t, 1.4, ratio)
+	strict := *ch
+	strict.Setting = new(`{"pass_through_body_enabled":true}`)
+	ratio, ok = calculateChannelModelRatio(&strict, "standard")
+	require.True(t, ok)
+	assert.Equal(t, 1.8, ratio)
+	for _, tc := range []struct {
+		name, mapping, settings string
+		expected                []uint
+	}{
+		{"终点优先", `{"standard":"middle","middle":"secondary"}`, "", []uint{108, 110}},
+		{"终点缺失", `{"standard":"absent"}`, "", nil},
+		{"映射循环", `{"standard":"middle","middle":"standard"}`, "", nil},
+		{"仅透传直连", "", "{\"pass_through_body_enabled\":true}", []uint{109, 110}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			copy := *ch
+			copy.ModelMapping = &tc.mapping
+			copy.Setting = &tc.settings
+			var keys []uint
+			for _, item := range routingCandidatesForChannels([]*Channel{&copy}, "default", "standard") {
+				keys = append(keys, item.key.KeyID)
+			}
+			assert.ElementsMatch(t, tc.expected, keys)
+		})
+	}
+	require.NoError(t, db.Model(&UpstreamKey{}).Where("id = ?", 89).Update("allowed_models", `["secondary","global"]`).Error)
+	selection, err := GetRoutableKeyByID(ch, 108, "default", "standard@effort:high")
+	require.NoError(t, err)
+	assert.Equal(t, "secondary", selection.SelectedAlias.Upstream)
+	require.NoError(t, db.Create(&UpstreamKeyAbility{UpstreamKeyID: 89, Group: "other", Model: "secondary", Enabled: true}).Error)
+	require.NoError(t, db.Create(&UpstreamKeyAbility{UpstreamKeyID: 89, Group: "default", Model: "global", Enabled: true}).Error)
+	selection, err = GetRoutableKeyByID(ch, 108, "default", "standard")
+	require.NoError(t, err)
+	assert.Equal(t, "global", selection.SelectedAlias.Source)
+	candidate := RoutingKeyRecoveryCandidate{Source: RoutingKeySourcePlatformSite, Channel: ch, upstreamKeyID: 89, effectiveModels: []string{"secondary", "global"}}
+	names, err := candidate.TestModels("default")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"standard"}, names)
+	assert.False(t, IsPrivateModelName(13, "private"))
+	assert.True(t, IsPrivateModelName(13, "global"))
+	// 修改或撤销规则后轮询仍固定原密钥，禁用后不能自动切到其他可用密钥。
+	task := Task{ChannelId: 12, PrivateData: TaskPrivateData{AliasKeyID: 108, AliasModel: "private"}}
+	currentModelAliases.Store(nil)
+	_, err = task.AliasCredential(ch)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&UpstreamKey{}).Where("id = ?", 89).Update("status", UpstreamKeyStatusManualDisabled).Error)
+	_, err = task.AliasCredential(ch)
+	assert.Error(t, err)
+}

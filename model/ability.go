@@ -32,6 +32,17 @@ type AbilityWithChannel struct {
 }
 
 func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
+	if currentModelAliases.Load() != nil {
+		connections, err := GetModelConnections()
+		if err != nil {
+			return nil, err
+		}
+		abilities := make([]AbilityWithChannel, len(connections))
+		for i := range connections {
+			abilities[i] = connections[i].AbilityWithChannel
+		}
+		return abilities, nil
+	}
 	var abilities []AbilityWithChannel
 	err := DB.Table("abilities").
 		Select("abilities.*, channels.type as channel_type").
@@ -42,17 +53,11 @@ func GetAllEnableAbilityWithChannels() ([]AbilityWithChannel, error) {
 }
 
 func GetGroupEnabledModels(group string) []string {
-	var models []string
-	// Find distinct models
-	DB.Table("abilities").Where(commonGroupCol+" = ? and enabled = ?", group, true).Distinct("model").Pluck("model", &models)
-	platformChannels, err := getActivePlatformSiteChannels(group)
-	if err == nil {
-		for _, channel := range platformChannels {
-			models = append(models, platformSiteRoutingModels(channel)...)
-		}
+	// 只有 GetEnabledModels 可以读取所有分组。用户分组缺失时不展开目录。
+	if strings.TrimSpace(group) == "" {
+		return nil
 	}
-	models = uniqueModelNames(models)
-	return models
+	return enabledModels(group)
 }
 
 // IsModelConfiguredForGroups 只核对本地配置，渠道禁用、快照不可用和密钥健康均不影响判断。
@@ -67,18 +72,19 @@ func IsModelConfiguredForGroups(groups []string, modelName string) (bool, error)
 
 	// 数据库排序规则可能忽略大小写，按路由实际使用的分组名和模型名再次精确匹配。
 	var abilities []Ability
-	if err := DB.Select("group", "model").Where(map[string]any{"group": groups, "model": names}).Find(&abilities).Error; err != nil {
+	aliases := currentModelAliases.Load()
+	if err := DB.Select("channel_id", "group", "model").Where(map[string]any{"group": groups, "model": aliases.lookupNames(names)}).Find(&abilities).Error; err != nil {
 		return false, err
 	}
 	for _, ability := range abilities {
-		if slices.Contains(groups, ability.Group) && slices.Contains(names, ability.Model) {
+		if slices.Contains(groups, ability.Group) && slices.Contains(names, aliases.standard(ability.ChannelId, ability.Model)) {
 			return true, nil
 		}
 	}
 
 	// 平台站点不写普通能力表，只需父渠道的模型、映射和分组，无需读取密钥或访问上游。
 	var sites []Channel
-	if err := DB.Select("upstream_kind", "group", "models", "model_mapping").
+	if err := DB.Select("id", "upstream_kind", "group", "models", "model_mapping").
 		Where("upstream_kind = ?", UpstreamKindPlatformSite).Find(&sites).Error; err != nil {
 		return false, err
 	}
@@ -87,7 +93,7 @@ func IsModelConfiguredForGroups(groups []string, modelName string) (bool, error)
 		if !slices.ContainsFunc(site.GetGroups(), func(group string) bool { return slices.Contains(groups, group) }) {
 			continue
 		}
-		models := platformSiteRoutingModels(site)
+		models := aliases.channelNames(site)
 		for _, name := range names {
 			if slices.Contains(models, name) {
 				return true, nil
@@ -98,17 +104,32 @@ func IsModelConfiguredForGroups(groups []string, modelName string) (bool, error)
 }
 
 func GetEnabledModels() []string {
-	var models []string
-	// Find distinct models
-	DB.Table("abilities").Where("enabled = ?", true).Distinct("model").Pluck("model", &models)
-	platformChannels, err := getActivePlatformSiteChannels("")
-	if err == nil {
-		for _, channel := range platformChannels {
-			models = append(models, platformSiteRoutingModels(channel)...)
+	return enabledModels("")
+}
+
+func enabledModels(group string) []string {
+	idx := currentModelAliases.Load()
+	models := idx.enabledAbilityModels(group)
+	sites, err := getActivePlatformSiteChannels(group)
+	if err != nil {
+		return uniqueModelNames(models)
+	}
+	for _, site := range sites {
+		if group != "" && !channelSupportsGroup(site, group) {
+			continue
+		}
+		groups := []string{group}
+		if group == "" && idx != nil {
+			groups = site.GetGroups()
+		}
+		for _, g := range groups {
+			names, err := idx.platformModelsForGroup(site, g)
+			if err == nil {
+				models = append(models, names...)
+			}
 		}
 	}
-	models = uniqueModelNames(models)
-	return models
+	return uniqueModelNames(models)
 }
 
 func uniqueModelNames(models []string) []string {
@@ -229,7 +250,18 @@ func GetChannel(
 	filters []dto.ChannelFilter,
 ) (*Channel, error) {
 	var abilities []Ability
-	err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).Order("priority DESC, weight DESC").Find(&abilities).Error
+	idx := currentModelAliases.Load()
+	names := []string{model}
+	if idx != nil {
+		names = idx.lookupNames([]string{model, ratio_setting.RoutingMatchModelName(model)})
+	}
+	err := DB.Where(commonGroupCol+" = ? and model IN ? and enabled = ?", group, names, true).Order("priority DESC, weight DESC").Find(&abilities).Error
+	if idx != nil {
+		abilities = slices.DeleteFunc(abilities, func(a Ability) bool {
+			standard := idx.standard(a.ChannelId, a.Model)
+			return a.Group != group || standard != model && standard != ratio_setting.RoutingMatchModelName(model)
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -258,9 +290,7 @@ func GetChannel(
 		if ok, _ := ChannelSatisfiesFilters(channel, model, filters); !ok {
 			continue
 		}
-		if len(loadRoutableUpstreamKeys(channel, group, model)) == 0 {
-			continue
-		}
+		// 在统一候选阶段逐把核验，避免在无缓存路径重复取密钥和分组能力。
 		channels = append(channels, channel)
 	}
 
@@ -528,4 +558,33 @@ func FixAbility() (int, int, error) {
 	}
 	PublishChannelChanges()
 	return successCount, failCount, nil
+}
+
+func (idx *modelAliasIndex) enabledAbilityModels(group string) []string {
+	query := DB.Table("abilities").Where("enabled = ?", true)
+	if group != "" {
+		query = query.Where(commonGroupCol+" = ?", group)
+	}
+	var names []string
+	if idx == nil {
+		query.Distinct("model").Pluck("model", &names)
+		return names
+	}
+	var rows []Ability
+	if err := query.Select("channel_id", "model", "group").Find(&rows).Error; err != nil || len(rows) == 0 {
+		return nil
+	}
+	channels, err := ordinaryAliasChannels()
+	if err != nil {
+		return nil
+	}
+	for _, row := range rows {
+		if group != "" && row.Group != group {
+			continue
+		}
+		if name := idx.ordinaryCatalogName(channels, row); name != "" {
+			names = append(names, name)
+		}
+	}
+	return names
 }

@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -446,26 +447,17 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		}
 		return fmt.Errorf("CacheGetChannel failed: %w", err)
 	}
-	adaptor := GetTaskAdaptorFunc(platform)
-	if adaptor == nil {
-		return fmt.Errorf("video adaptor not found")
-	}
-	info := &relaycommon.RelayInfo{}
-	info.ChannelMeta = &relaycommon.ChannelMeta{
-		ChannelBaseUrl: cacheGetChannel.GetBaseURL(),
-	}
-	key, err := model.GetChannelCredential(cacheGetChannel)
-	if err != nil {
-		return err
-	}
-	info.ApiKey = key
-	adaptor.Init(info)
 	disablePollingSleep := cacheGetChannel.GetOtherSettings().DisableTaskPollingSleep
 	for i, taskId := range taskIds {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := updateVideoSingleTask(ctx, adaptor, cacheGetChannel, taskId, taskM); err != nil {
+		// 不预选一把随机密钥，创建独立适配器后由当前任务确定凭据和模型。
+		taskAdaptor := GetTaskAdaptorFunc(platform)
+		if taskAdaptor == nil {
+			return errors.New("任务适配器不可用")
+		}
+		if err := updateVideoSingleTask(ctx, taskAdaptor, cacheGetChannel, taskId, taskM); err != nil {
 			logger.LogError(ctx, fmt.Sprintf("Failed to update video task %s: %s", taskId, common.PublicError(err).Error()))
 		}
 		if disablePollingSleep || i == len(taskIds)-1 {
@@ -497,15 +489,22 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		logger.LogError(ctx, fmt.Sprintf("Task %s not found in taskM", taskId))
 		return fmt.Errorf("task %s not found", taskId)
 	}
-	key, err := model.GetChannelCredential(ch)
-	if err != nil {
-		return err
-	}
-
 	privateData := task.PrivateData
-	if privateData.Key != "" {
-		key = privateData.Key
+	key := privateData.Key
+	if privateData.AliasModel != "" {
+		var err error
+		key, err = task.AliasCredential(ch)
+		if err != nil {
+			return err
+		}
+	} else if key == "" {
+		var err error
+		key, err = model.GetChannelCredential(ch)
+		if err != nil {
+			return err
+		}
 	}
+	adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: baseURL, ApiKey: key, UpstreamModelName: privateData.AliasModel}})
 	snap := task.Snapshot()
 	resp, err := adaptor.FetchTask(baseURL, key, task, proxy)
 	if err != nil {

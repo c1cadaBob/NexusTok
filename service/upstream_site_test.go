@@ -9205,3 +9205,31 @@ func TestPlatformSiteRequestRejectsOversizedResponse(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "响应体超过限制")
 }
+
+func TestPlatformSiteUsageCostAliasMatching(t *testing.T) {
+	for _, platform := range []string{model.PlatformNewAPI, model.PlatformSub2API} {
+		for _, legacy := range []bool{false, true} {
+			other := model.NewLogOther()
+			if legacy {
+				other.SetPublic("upstream_model_name", "private")
+			} else {
+				other.SetAdmin("upstream_model_name", "private")
+				other.SetAdmin("model_alias_source", "channel")
+			}
+			request := platformSiteUsageCostMatchRequestForPlatform(PlatformSiteUsageCostRequest{ModelName: "standard", Other: other, UpstreamRequestID: "server", PlatformSiteRequestID: "client"}, platform)
+			assert.Equal(t, "private", request.ModelName)
+			if platform == model.PlatformNewAPI {
+				assert.Empty(t, request.PlatformSiteRequestID)
+			} else {
+				assert.Empty(t, request.UpstreamRequestID)
+			}
+			logs := []model.Log{{RequestId: "request", ModelName: "standard", Other: other.JSONString(), CreatedAt: 200}}
+			records := []platformSiteUsageCostRecord{{model: "private", createdAt: time.Unix(201, 0), cost: decimal.NewFromInt(75)}}
+			matched := matchPlatformSiteUsageCostRecords(logs, records)
+			require.Contains(t, matched, "request")
+			charge, ok := matched["request"].convertedCost(0.4)
+			require.True(t, ok)
+			assert.EqualValues(t, 30, charge)
+		}
+	}
+}

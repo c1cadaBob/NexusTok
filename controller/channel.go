@@ -70,6 +70,8 @@ func parseStatusFilter(statusParam string) int {
 }
 
 type channelResponse struct {
+	StandardModels *[]string         `json:"standard_models,omitempty"`
+	AliasTargets   map[string]string `json:"alias_targets,omitempty"`
 	model.Channel
 	HasParamOverride bool `json:"has_param_override,omitempty"`
 }
@@ -77,6 +79,12 @@ type channelResponse struct {
 // 在副本上按权限生成响应，避免读取配置时触发模型层的自动修复和回写。
 func channelForReader(stored *model.Channel, sensitive bool) channelResponse {
 	view := channelResponse{Channel: *stored}
+	if stored.UpstreamKind != model.UpstreamKindPlatformSite {
+		names, targets := model.StandardTestModels(stored, stored.GetModels())
+		if len(targets) > 0 || len(names) != len(stored.GetModels()) {
+			view.StandardModels, view.AliasTargets = &names, targets
+		}
+	}
 	view.Key = ""
 	view.OtherInfo = ""
 	var status struct {

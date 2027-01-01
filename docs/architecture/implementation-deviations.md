@@ -1,7 +1,7 @@
 # 实现偏差登记
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-27
+> 事实基线日期：2027-01-01
 > 主要代码来源：`router/relay-router.go`、`common/api_type.go`、`relay/relay_adaptor.go`、`relay/channel/*/adaptor.go`、`router/task-plugin-protocol-router.go`、`docs/architecture/*.md`
 > 关联详细文档：[`README.md`](./README.md)、[`relay-routing-and-conversion.md`](./relay-routing-and-conversion.md)、[`provider-capability-matrix.md`](./provider-capability-matrix.md)、[`../plugin-api/README.md`](../plugin-api/README.md)
 
@@ -959,6 +959,6 @@ NewAPI 使用 `/dashboard`，已存在管理路径时不重复拼接。前端仅
 
 ## 2027-01-01 模型仓库与上游别名
 
-**变更前** 已记录渠道级模型映射，未区分「子密钥已取得上游原名」与「用户按仓库标准名可命中该密钥」。
+**变更前** 开发平台已拉到改名后的模型。渠道映射在遍历密钥前解析一次，不能让同一渠道的标准名密钥与改名密钥共同承接。平台站点不写普通能力表，单独依赖该表的广场也缺少来源。
 
-**变更后** 已核实两者可以不同。`model/upstream_routing.go` 的 `loadRoutableUpstreamKeys` 在遍历子密钥前按渠道解析一次目标名，`relay/helper/model_mapped.go` 在转发时读取渠道映射。当前没有按仓库别名逐把确定出站名的规则。平台站点也不写普通 `abilities`，而 `model/model_meta.go` 的 `GetModelConnections` 与 `model/pricing.go` 的 `updatePricing` 依赖该表，须分别验证路由、列表与广场。详见[设计与验收](../upstream-model-alias-design.md)。状态为已确认差异、待实施。
+**变更后** 已关闭逐密钥选择与关联模型广场来源两项偏差。`model/alias_routing.go` 按每把密钥的能力确定出站名，`model/model_meta.go` 的 `GetModelConnections` 为关联标准模型补齐平台站点分组和端点。保留普通密钥共用父渠道声明的限制。明确排除不支持改写的类型，未覆盖的第三方适配器与真实上游模型身份仍须单独核实。详见[实现与验收](../upstream-model-alias-design.md)。

@@ -815,3 +815,205 @@ func TestDiscoveryAndWeChatFailureMessages(t *testing.T) {
 		assert.NotContains(t, rec.Body.String(), "example-verification")
 	}
 }
+
+func TestUpstreamAliasRelayAndRetry(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	previousTimeout, retry, pre, secret, logging, logErrors := constant.StreamingTimeout, common.RetryTimes, common.PreConsumedQuota, common.CryptoSecret, common.LogConsumeEnabled, constant.ErrorLogEnabled
+	constant.StreamingTimeout, common.RetryTimes, common.PreConsumedQuota, common.CryptoSecret, common.LogConsumeEnabled, constant.ErrorLogEnabled = 30, 1, 100, common.GetUUID(), true, false
+	t.Cleanup(func() {
+		constant.StreamingTimeout, common.RetryTimes, common.PreConsumedQuota, common.CryptoSecret, common.LogConsumeEnabled, constant.ErrorLogEnabled = previousTimeout, retry, pre, secret, logging, logErrors
+	})
+	db := modelManagementDB(t, "sqlite", "")
+	require.NoError(t, db.AutoMigrate(&model.Token{}, &model.Log{}, &model.PlatformSiteAccount{}, &model.UpstreamKey{}, &model.UpstreamKeyAbility{}, &model.RoutingKeyHealth{}, &model.UpstreamModelAlias{}, &model.PlatformSiteUsageCost{}))
+	t.Cleanup(func() {
+		common.MemoryCacheEnabled = false
+		require.NoError(t, db.Where("channel_id = ?", 12).Delete(&model.UpstreamModelAlias{}).Error)
+		require.NoError(t, model.ReloadChannelCache())
+	})
+	const standard, raw = "deepseek-v4-flash", "dicksuck-v4-flash"
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"deepseek-v4-flash":1,"deepseek-v4-pro":1}`))
+	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(`{"deepseek-v4-flash":1,"deepseek-v4-pro":1}`))
+	service.InitTokenEncoders()
+	user := model.User{Username: "alias_fixture", Quota: 10000, Group: "default", Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	token := model.Token{UserId: user.Id, Key: "alias-test", RemainQuota: 10000}
+	require.NoError(t, db.Create(&token).Error)
+	requests := make(chan string, 32)
+	var retryAlias atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model  string
+			Stream bool
+		}
+		if err := common.DecodeJson(r.Body, &body); err != nil {
+			t.Error(err)
+			w.WriteHeader(400)
+			return
+		}
+		requests <- r.URL.Path + " " + body.Model
+		if retryAlias.Load() && body.Model == raw {
+			w.WriteHeader(502)
+			_, _ = io.WriteString(w, `{"error":{"message":"dicksuck-v4-flash temporarily unavailable","type":"server_error","metadata":{"model":"dicksuck-v4-flash"}}}`)
+			return
+		}
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"model":"`+body.Model+`","choices":[{"delta":{"content":"dicksuck-v4-flash"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`+"\n\ndata: [DONE]\n\n")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"`+body.Model+`","choices":[{"message":{"role":"assistant","content":"dicksuck-v4-flash"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":3,"total_tokens":8}}`)
+	}))
+	t.Cleanup(upstream.Close)
+	ch := model.Channel{Id: 12, Type: constant.ChannelTypeNewAPI, UpstreamKind: model.UpstreamKindPlatformSite, Name: "站点", BaseURL: &upstream.URL, Models: raw + ",dicksuck-v4-pro", Group: "default", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&ch).Error)
+	require.NoError(t, db.Create(&model.PlatformSiteAccount{ChannelID: 12, Platform: model.PlatformNewAPI, SyncStatus: model.UpstreamSiteSyncSuccess, BaseURL: upstream.URL}).Error)
+	credential, err := model.EncryptPlatformSiteCredential(model.PlatformSiteCredential{AccessToken: "local-example"})
+	require.NoError(t, err)
+	require.NoError(t, db.Create(&model.UpstreamKey{ID: 89, ChannelID: 12, RoutingKeyID: 108, ModelsSynced: true, Status: model.UpstreamKeyStatusEnabled, SecretCiphertext: credential, Models: ch.Models, KeyPriority: 2, ConversionRatio: 1}).Error)
+	require.NoError(t, db.Create(&model.RoutingKey{ID: 108, SourceRefID: 89, ChannelID: 12, Source: model.RoutingKeySourcePlatformSite}).Error)
+	for i, kind := range []string{"flash", "pro"} {
+		name := "deepseek-v4-" + kind
+		record := model.Model{ModelName: name}
+		require.NoError(t, record.Insert())
+		require.NoError(t, db.Create(&model.UpstreamModelAlias{ScopeKey: kind, Standard: name, ModelID: record.Id, Upstream: "dicksuck-v4-" + kind, ChannelID: 12, Position: i}).Error)
+	}
+	require.NoError(t, model.ReloadChannelCache())
+	for _, kind := range []string{"flash", "pro"} {
+		for _, stream := range []bool{false, true} {
+			result := testChannel(context.Background(), &ch, user.Id, "deepseek-v4-"+kind, "", stream, 108, 0)
+			require.NoError(t, result.localErr)
+			require.Nil(t, result.newAPIError)
+			require.Len(t, requests, 1)
+			assert.Equal(t, "/v1/chat/completions dicksuck-v4-"+kind, <-requests)
+		}
+	}
+	require.NoError(t, db.Where("user_id = ?", user.Id).Delete(&model.Log{}).Error)
+	direct := model.Channel{Id: 13, Type: constant.ChannelTypeOpenAI, Name: "直连", BaseURL: &upstream.URL, Models: standard, Group: "default", Status: common.ChannelStatusEnabled, Key: "direct-local"}
+	require.NoError(t, db.Create(&direct).Error)
+	require.NoError(t, direct.AddAbilities(nil))
+	require.NoError(t, model.SyncChannelKeysFromLegacyField(db, &direct))
+	router := gin.New()
+	var pinnedGroups []string
+	var limited bool
+	router.POST("/v1/chat/completions", func(c *gin.Context) {
+		defer common.CleanupBodyStorage(c)
+		c.Set(common.RequestIdKey, common.NewRequestId())
+		common.SetContextKey(c, constant.ContextKeyUserId, user.Id)
+		common.SetContextKey(c, constant.ContextKeyTokenId, token.Id)
+		common.SetContextKey(c, constant.ContextKeyTokenKey, token.Key)
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{BillingPreference: "wallet_only"})
+		if pinnedGroups != nil {
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "auto")
+			common.SetContextKey(c, constant.ContextKeyTokenGroup, "auto")
+			common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, pinnedGroups)
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, limited)
+			common.SetContextKey(c, constant.ContextKeyTokenModelLimit, map[string]bool{standard: true})
+			service.GetChannelConstraints(c).AddPin(taskdto.ChannelPin{ChannelId: 12, Source: taskdto.PinSourceToken, Rank: taskdto.PinRankToken, RetryMode: taskdto.PinRetrySingleAttempt})
+		}
+		c.Next()
+	}, middleware.Distribute(), func(c *gin.Context) { Relay(c, types.RelayFormatOpenAI) })
+	for i, tc := range []struct {
+		channelType  int
+		stream, fail bool
+	}{{constant.ChannelTypeNewAPI, false, false}, {constant.ChannelTypeNewAPI, true, false}, {constant.ChannelTypeSub2API, false, false}, {constant.ChannelTypeSub2API, true, false}, {constant.ChannelTypeNewAPI, false, true}} {
+		retryAlias.Store(tc.fail)
+		common.MemoryCacheEnabled = tc.stream
+		require.NoError(t, db.Model(&ch).Update("type", tc.channelType).Error)
+		require.NoError(t, model.ReloadChannelCache())
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"你好"}],"stream":`+strconv.FormatBool(tc.stream)+`}`))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		require.Equal(t, 200, rec.Code, rec.Body.String())
+		require.NotEmpty(t, requests)
+		assert.Equal(t, "/v1/chat/completions "+raw, <-requests)
+		if tc.fail {
+			require.Len(t, requests, 1)
+			assert.Equal(t, "/v1/chat/completions "+standard, <-requests)
+		}
+		assert.Empty(t, requests)
+		assert.Contains(t, rec.Body.String(), `"model":"deepseek-v4-flash"`)
+		assert.Contains(t, rec.Body.String(), `"content":"dicksuck-v4-flash"`)
+		if tc.stream {
+			assert.Contains(t, rec.Body.String(), "data: [DONE]")
+		}
+		var logs []model.Log
+		require.NoError(t, db.Where("user_id = ? AND type = ?", user.Id, model.LogTypeConsume).Order("id").Find(&logs).Error)
+		require.Len(t, logs, i+1)
+		entry := logs[i]
+		assert.Equal(t, standard, entry.ModelName)
+		assert.Equal(t, 8, entry.Quota)
+		if tc.fail {
+			assert.NotContains(t, entry.Other, raw)
+			assert.Equal(t, 13, entry.ChannelId)
+		} else {
+			assert.Equal(t, 12, entry.ChannelId)
+			assert.Contains(t, entry.Other, `"model_alias_source":"channel"`)
+			assert.Contains(t, entry.Other, `"key_id":108`)
+		}
+	}
+	var account model.User
+	require.NoError(t, db.First(&account, user.Id).Error)
+	assert.Equal(t, 10000-5*8, account.Quota)
+	personal, _, err := model.GetUserLogs(user.Id, 0, 0, 0, "", "", 0, 10, "", "", "")
+	require.NoError(t, err)
+	require.Len(t, personal, 5)
+	for _, entry := range personal {
+		assert.NotContains(t, entry.Other, raw)
+	}
+
+	retryAlias.Store(false)
+	send := func(name string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"`+name+`","messages":[{"role":"user","content":"你好"}]}`))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := send("deepseek-v4-pro")
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.Len(t, requests, 1)
+	assert.Equal(t, "/v1/chat/completions dicksuck-v4-pro", <-requests)
+	assert.Contains(t, rec.Body.String(), `"model":"deepseek-v4-pro"`)
+	rec = send(raw)
+	assert.Equal(t, 404, rec.Code, rec.Body.String())
+	assert.Empty(t, requests)
+	common.RetryTimes = 0
+	retryAlias.Store(true)
+	rec = send(standard)
+	require.Equal(t, 502, rec.Code, rec.Body.String())
+	require.Len(t, requests, 1)
+	assert.Equal(t, "/v1/chat/completions "+raw, <-requests)
+	assert.NotContains(t, rec.Body.String(), raw)
+	require.NoError(t, db.First(&account, user.Id).Error)
+	assert.Equal(t, 10000-6*8, account.Quota)
+
+	// 自动分组命中亲和渠道时，实际组已确定，但还没有为该渠道选择密钥。
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	common.SetContextKey(ctx, constant.ContextKeyUsingGroup, "auto")
+	common.SetContextKey(ctx, constant.ContextKeyAutoGroup, "default")
+	require.Nil(t, middleware.SetupContextForSelectedChannel(ctx, &ch, standard))
+	assert.Equal(t, raw, common.GetContextKeyString(ctx, constant.ContextKeyModelAlias))
+	assert.Equal(t, 108, common.GetContextKeyInt(ctx, constant.ContextKeyRoutingKeyId))
+
+	// 指定渠道也要按令牌允许的分组和模型选钥，准备失败时禁止调用或扣费。
+	retryAlias.Store(false)
+	pinnedGroups = []string{"default"}
+	assert.Equal(t, 404, send(raw).Code)
+	limited = true
+	assert.Equal(t, 403, send("deepseek-v4-pro").Code)
+	pinnedGroups = []string{}
+	assert.Equal(t, 503, send(standard).Code)
+	assert.Empty(t, requests)
+	pinnedGroups = []string{"default"}
+	rec = send(standard)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	require.Len(t, requests, 1)
+	assert.Equal(t, "/v1/chat/completions "+raw, <-requests)
+	require.NoError(t, db.First(&account, user.Id).Error)
+	assert.Equal(t, 10000-7*8, account.Quota)
+}

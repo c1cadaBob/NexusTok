@@ -1,7 +1,7 @@
 # 系统总览与请求生命周期
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-27
+> 事实基线日期：2027-01-01
 > 主要代码来源：`main.go`、`router/main.go`、`router/`、`middleware/`、`controller/`、`service/`、`model/main.go`、`common/`
 > 关联详细文档：[`README.md`](./README.md)、[`authentication-and-authorization.md`](./authentication-and-authorization.md)、[`data-cache-and-background-jobs.md`](./data-cache-and-background-jobs.md)
 
@@ -442,3 +442,9 @@ DSN、密码、Token、Cookie、API Key、Authorization 和上游 URL。定向�
 **变更前** 各平台分别上传发布附件，任一任务失败时，用户可能已经看到缺少程序或校验文件的最新版本。
 
 **变更后** 稳定标签由单个发布任务汇总 Linux AMD64/ARM64、macOS AMD64、Windows AMD64 后端以及 Windows 安装版和便携版，校验通过再创建 GitHub Release。Windows 校验文件包含三个程序。macOS 使用 Go 交叉编译，桌面端按 npm 锁文件安装。带连字符的版本不构建桌面端，只标记预发布，仍排除 alpha 标签推送。镜像发布独立运行。见[发布附件完整性](./implementation-deviations.md#2026-12-27-稳定版发布附件完整性)。
+
+## 2027-01-01 模型仓库上游别名
+
+**变更前** 管理端同步的上游模型名称、用户请求名和计费名之间主要由渠道映射建立联系。
+
+**变更后** 模型仓库新增[上游别名](../upstream-model-alias-design.md)。主库中维护管理员确认的精确规则，内存索引与渠道同步刷新。用户按标准名授权、调度和计费，每次尝试绑定唯一出站名。管理员通过日志复核真实目标，普通用户按标准名查看请求结果。

@@ -407,7 +407,10 @@ export function ChannelsTable() {
 
     for (const keys of upstreamKeysByChannelId.values()) {
       for (const key of keys) {
-        for (const model of getEffectiveUpstreamKeyModels(key)) {
+        for (const model of [
+          ...getEffectiveUpstreamKeyModels(key),
+          ...(key.standard_models ?? []),
+        ]) {
           models.add(model)
         }
       }

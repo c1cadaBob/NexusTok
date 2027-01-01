@@ -18,6 +18,7 @@ For commercial licensing, please contact support@c1cadabob.dev
 */
 import { DescriptionDialog } from './dialogs/description-dialog'
 import { MissingModelsDialog } from './dialogs/missing-models-dialog'
+import { ModelAliasDialog } from './dialogs/model-alias-dialog'
 import { PrefillGroupManagement } from './dialogs/prefill-group-management'
 import { PriceSyncDialog } from './dialogs/price-sync-dialog'
 import { SyncWizardDialog } from './dialogs/sync-wizard-dialog'
@@ -37,6 +38,12 @@ export function ModelsDialogs() {
 
   return (
     <>
+      {open === 'model-aliases' && (
+        <ModelAliasDialog
+          standard={currentRow?.model_name}
+          onClose={() => setOpen(null)}
+        />
+      )}
       <PriceSyncDialog
         open={open === 'price-sync'}
         onOpenChange={(value) => !value && setOpen(null)}

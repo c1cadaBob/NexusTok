@@ -117,6 +117,9 @@ export interface LogOtherData {
   empty_failure?: boolean
   empty_failure_waived?: boolean
   admin_info?: {
+    upstream_model_name?: string
+    model_alias_source?: string
+    model_alias_version?: string
     quota_before_waiver?: number
     is_multi_key?: boolean
     multi_key_index?: number

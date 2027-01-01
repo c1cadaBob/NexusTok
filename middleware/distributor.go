@@ -46,7 +46,20 @@ func Distribute() func(c *gin.Context) {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
 		}
-		if pin, found, overridden := constraints.ResolvedPin(); found {
+		pin, pinned, overridden := constraints.ResolvedPin()
+		// 指定渠道不能扩大令牌对仓库标准模型的访问范围。
+		if common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled) && (!pinned || model.IsAliasStandard(modelRequest.Model)) {
+			limits, ok := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
+			if !ok {
+				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorTokenNoModelAccess))
+				return
+			}
+			if !tokenModelLimitAllows(limits, modelRequest.Model) {
+				abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorTokenModelForbidden, map[string]any{"Model": modelRequest.Model}))
+				return
+			}
+		}
+		if pinned {
 			for _, lost := range overridden {
 				logger.LogWarn(c, fmt.Sprintf(
 					"channel pin overridden: winning_source=%s winning_channel_id=%d overridden_source=%s overridden_channel_id=%d",
@@ -78,27 +91,6 @@ func Distribute() func(c *gin.Context) {
 				return
 			}
 		} else {
-			// Select a channel for the user
-			// check token model mapping
-			modelLimitEnable := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
-			if modelLimitEnable {
-				s, ok := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
-				if !ok {
-					// token model limit is empty, all models are not allowed
-					abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorTokenNoModelAccess))
-					return
-				}
-				var tokenModelLimit map[string]bool
-				tokenModelLimit, ok = s.(map[string]bool)
-				if !ok {
-					tokenModelLimit = map[string]bool{}
-				}
-				if !tokenModelLimitAllows(tokenModelLimit, modelRequest.Model) {
-					abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorTokenModelForbidden, map[string]any{"Model": modelRequest.Model}))
-					return
-				}
-			}
-
 			if shouldSelectChannel {
 				if modelRequest.Model == "" {
 					abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorModelNameRequired))
@@ -180,10 +172,19 @@ func Distribute() func(c *gin.Context) {
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
 		setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model)
-		if setupErr != nil && channel != nil && channel.Type == constant.ChannelTypeTaskPlugin && c.GetString("expected_task_plugin_key") == "" {
-			// 选渠与准备凭据之间，插件或路由可能已被停用。
-			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "提供商插件渠道暂不可用", setupErr.GetErrorCode())
-			return
+		if setupErr != nil && channel != nil {
+			switch {
+			case setupErr.GetErrorCode() == types.ErrorCodeModelNotFound:
+				abortWithOpenAiMessage(c, http.StatusNotFound, i18n.T(c, i18n.MsgDistributorModelNotFound, map[string]any{"Model": modelRequest.Model}), types.ErrorCodeModelNotFound)
+				return
+			case channel.Type == constant.ChannelTypeTaskPlugin && c.GetString("expected_task_plugin_key") == "":
+				// 选渠与准备凭据之间，插件或路由可能已被停用。
+				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "提供商插件渠道暂不可用", setupErr.GetErrorCode())
+				return
+			case model.IsAliasStandard(modelRequest.Model):
+				abortWithOpenAiMessage(c, http.StatusServiceUnavailable, noAvailableChannelMessage(c, common.GetContextKeyString(c, constant.ContextKeyUsingGroup), modelRequest.Model), types.ErrorCodeModelNotFound)
+				return
+			}
 		}
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
@@ -670,6 +671,16 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 		}
 	}
 	service.PreparePlatformSiteRelayRequest(c, platformSitePlatform)
+	common.SetContextKey(c, constant.ContextKeyModelAlias, "")
+	common.SetContextKey(c, constant.ContextKeyModelAliasSource, "")
+	common.SetContextKey(c, constant.ContextKeyModelAliasVersion, "")
+	common.SetContextKey(c, constant.ContextKeyUpstreamKeyId, 0)
+	common.SetContextKey(c, constant.ContextKeyUpstreamKeyName, "")
+	common.SetContextKey(c, constant.ContextKeyUpstreamKeyRatio, float64(0))
+	common.SetContextKey(c, constant.ContextKeyUpstreamKeyWeight, 0)
+	if model.IsPrivateModelName(channel.Id, modelName) {
+		return types.NewError(errors.New("请使用标准模型名"), types.ErrorCodeModelNotFound, types.ErrOptionWithStatusCode(http.StatusNotFound), types.ErrOptionWithSkipRetry())
+	}
 	if candidate, matched := pinnedEndpointCandidateForChannel(c, channel, expectedPlugin); matched {
 		if value, exists := c.Get(jsplugin.ContextKeyPinnedEndpoint); exists {
 			if pinned, ok := value.(jsplugin.PinnedEndpoint); ok && candidate.Plugin != nil && candidate.Plugin != pinned.Plugin {
@@ -739,17 +750,46 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 
 	if channel.SelectedRoutingKey == nil {
 		group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
-		if group == "" {
-			group = c.GetString("group")
+		aliasStandard := model.IsAliasStandard(modelName)
+		if group == "" && aliasStandard {
+			return types.NewError(errors.New("未确定模型所属分组"), types.ErrorCodeChannelNoAvailableKey)
 		}
-		selected := model.SelectRoutableKey(channel, group, modelName)
+		groups := []string{group}
+		if group == "auto" {
+			// 亲和命中已选定具体分组。指定渠道尚未选组，只能按令牌允许的顺序查找。
+			if actual := common.GetContextKeyString(c, constant.ContextKeyAutoGroup); actual != "" {
+				groups[0] = actual
+			} else if aliasStandard {
+				groups = service.GetRequestAutoGroups(c, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+			}
+		}
+		var selected *model.Channel
+		for _, candidate := range groups {
+			selected = model.SelectRoutableKey(channel, candidate, modelName)
+			if selected == nil || selected.SelectedRoutingKey == nil {
+				continue
+			}
+			if group == "auto" {
+				common.SetContextKey(c, constant.ContextKeyAutoGroup, candidate)
+			}
+			break
+		}
 		if selected == nil || selected.SelectedRoutingKey == nil {
-			if channel.UpstreamKind == model.UpstreamKindPlatformSite && expectedPlugin == "" {
+			if aliasStandard || (channel.UpstreamKind == model.UpstreamKindPlatformSite && expectedPlugin == "") {
 				return types.NewError(errors.New("no routable key available"), types.ErrorCodeChannelNoAvailableKey)
 			}
 		} else {
 			channel = selected
 		}
+	}
+	if selected := channel.SelectedRoutingKey; selected != nil && selected.SelectedAlias.Upstream != "" {
+		if settings.PassThroughBodyEnabled {
+			return types.NewError(errors.New("原文透传无法改写上游模型"), types.ErrorCodeChannelNoAvailableKey)
+		}
+		alias := selected.SelectedAlias
+		common.SetContextKey(c, constant.ContextKeyModelAlias, alias.Upstream)
+		common.SetContextKey(c, constant.ContextKeyModelAliasSource, alias.Source)
+		common.SetContextKey(c, constant.ContextKeyModelAliasVersion, alias.Version)
 	}
 	key, index, newAPIError := channel.GetNextEnabledKey()
 	if newAPIError != nil {

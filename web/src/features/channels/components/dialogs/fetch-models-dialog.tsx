@@ -38,6 +38,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { ModelAliasDialog } from '@/features/models/components/dialogs/model-alias-dialog'
 import { handleServerError } from '@/lib/handle-server-error'
 
 import { fetchUpstreamModels, updateChannel } from '../../api'
@@ -86,6 +87,7 @@ export function FetchModelsDialog({
   channelName,
 }: FetchModelsDialogProps) {
   const { t } = useTranslation()
+  const [link, setLink] = useState(false)
   const { currentRow, currentUpstreamKey } = useChannels()
   const activeChannel = customFetcher ? null : currentRow
   const queryClient = useQueryClient()
@@ -527,6 +529,19 @@ export function FetchModelsDialog({
         ) : null
       }
     >
+      {activeChannel && (
+        <Button variant='outline' size='sm' onClick={() => setLink(true)}>
+          {t('Link standard model')}
+        </Button>
+      )}
+      {link && activeChannel && (
+        <ModelAliasDialog
+          channelId={activeChannel.id}
+          keyId={currentUpstreamKey?.key_id}
+          discovered={[...fetchedModelSet]}
+          onClose={() => setLink(false)}
+        />
+      )}
       {dialogBody}
     </Dialog>
   )

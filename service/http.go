@@ -13,6 +13,8 @@ import (
 	"github.com/c1cadaBob/NexusTok/model"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 func CloseResponseBodyGracefully(httpResponse *http.Response) {
@@ -124,6 +126,9 @@ func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
 		return
 	}
 
+	if common.GetContextKeyString(c, constant.ContextKeyModelAlias) != "" {
+		data = RewriteProtocolModel(data, common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+	}
 	body := io.NopCloser(bytes.NewBuffer(data))
 
 	// We shouldn't set the header before we parse the response body, because the parse part may fail.
@@ -155,4 +160,23 @@ func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
 		logger.LogError(c, fmt.Sprintf("failed to copy response body: %s", err.Error()))
 	}
 	c.Writer.Flush()
+}
+
+// RewriteProtocolModel 只处理协议中的模型标识，原样保留内容、工具参数、签名与用量。
+func RewriteProtocolModel(data []byte, name string) []byte {
+	if name == "" || !bytes.Contains(data, []byte(`"model`)) || !gjson.ValidBytes(data) {
+		return data
+	}
+	encoded, err := common.Marshal(name)
+	if err != nil {
+		return data
+	}
+	for _, path := range []string{"model", "response.model", "message.model", "session.model", "modelVersion"} {
+		if value := gjson.GetBytes(data, path); value.Type == gjson.String && value.Str != name {
+			if updated, err := sjson.SetRawBytes(data, path, encoded); err == nil {
+				data = updated
+			}
+		}
+	}
+	return data
 }

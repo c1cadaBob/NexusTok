@@ -57,6 +57,8 @@ export const channelSchema = z.object({
   balance: z.number().default(0), // in USD
   balance_updated_time: z.number(),
   models: z.string().default(''),
+  standard_models: z.array(z.string()).optional(),
+  alias_targets: z.record(z.string(), z.string()).optional(),
   model_ratio: z.number().nullish(),
   group: z.string().default('default'),
   used_quota: z.number().default(0),
@@ -644,6 +646,8 @@ export interface PlatformSiteResourcesResponse {
 }
 
 export interface UpstreamKey {
+  standard_models?: string[]
+  alias_targets?: Record<string, string>
   id: number
   key_id: number
   channel_id: number

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/c1cadaBob/NexusTok/model"
 	"github.com/c1cadaBob/NexusTok/pkg/jsplugin"
 	"github.com/c1cadaBob/NexusTok/setting/billing_setting"
@@ -1353,6 +1354,217 @@ func TestChannelTagAndCacheDatabaseMatrix(t *testing.T) {
 			model.InitChannelCache()
 			require.NoError(t, db.Callback().Query().Remove("test:channel_read_failure"))
 			assert.True(t, model.IsChannelEnabledForGroupModel("group-a", "matrix-model", channel.Id))
+		})
+	}
+}
+
+func TestUpstreamModelAliasDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []struct{ kind, env string }{{"sqlite", ""}, {"mysql", "TEST_MYSQL_DSN"}, {"postgres", "TEST_POSTGRES_DSN"}} {
+		t.Run(dialect.kind, func(t *testing.T) {
+			if dialect.env != "" && os.Getenv(dialect.env) == "" {
+				t.Skip("未配置隔离测试库")
+			}
+			db := modelManagementDB(t, dialect.kind, os.Getenv(dialect.env))
+			require.NoError(t, db.AutoMigrate(&model.Token{}, &model.PlatformSiteAccount{}, &model.UpstreamKey{}, &model.UpstreamKeyAbility{}, &model.RoutingKeyHealth{}, &model.UpstreamModelAlias{}))
+			secret := common.CryptoSecret
+			common.CryptoSecret = t.Name()
+			t.Cleanup(func() {
+				common.CryptoSecret = secret
+				common.MemoryCacheEnabled = false
+				require.NoError(t, db.Where("channel_id >= ?", 0).Delete(&model.UpstreamModelAlias{}).Error)
+				require.NoError(t, model.ReloadChannelCache())
+			})
+			const flash, raw = "deepseek-v4-flash", "dicksuck-v4-flash"
+			const pro, rawPro = "deepseek-v4-pro", "dicksuck-v4-pro"
+			require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"deepseek-v4-flash":1,"deepseek-v4-pro":1,"priced-video":1}`))
+			standard := model.Model{ModelName: flash, Status: 1}
+			require.NoError(t, standard.Insert())
+			require.NoError(t, (&model.Model{ModelName: pro, Status: 1}).Insert())
+			priority := int64(9)
+			channel := &model.Channel{Id: 12, Name: "平台", Type: constant.ChannelTypeNewAPI, UpstreamKind: model.UpstreamKindPlatformSite, Group: "default", Status: common.ChannelStatusEnabled, Priority: &priority, Models: raw + "," + rawPro}
+			require.NoError(t, db.Create(channel).Error)
+			require.NoError(t, db.Create(&model.PlatformSiteAccount{ChannelID: 12, Platform: model.PlatformNewAPI, SyncStatus: model.UpstreamSiteSyncFailed, LastSyncAt: 100}).Error)
+			cipher, err := model.EncryptPlatformSiteCredential(model.PlatformSiteCredential{AccessToken: "fixture-only"})
+			require.NoError(t, err)
+			key := &model.UpstreamKey{ID: 89, ChannelID: 12, RoutingKeyID: 108, ExternalID: "sample", Models: channel.Models, ModelsSynced: true, Status: model.UpstreamKeyStatusEnabled, SecretCiphertext: cipher, ConversionRatio: 1.4}
+			require.NoError(t, db.Create(key).Error)
+			require.NoError(t, db.Create(&model.RoutingKey{ID: 108, ChannelID: 12, Source: model.RoutingKeySourcePlatformSite, SourceRefID: 89}).Error)
+			for _, name := range channel.GetModels() {
+				require.NoError(t, db.Create(&model.UpstreamKeyAbility{UpstreamKeyID: 89, Group: "default", Model: name, Enabled: true}).Error)
+			}
+			var response struct {
+				Success bool
+				Data    struct{ Catalog model.AliasCatalog }
+			}
+			rec := modelManagementRequest(t, GetModelAliases, http.MethodGet, "/api/models/aliases", nil, &response)
+			require.True(t, response.Success, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), cipher)
+			catalog := response.Data.Catalog
+			require.Len(t, catalog.Channels, 1)
+			assert.True(t, catalog.Channels[0].Stale)
+			require.Len(t, catalog.Channels[0].Keys, 1)
+			assert.EqualValues(t, 108, catalog.Channels[0].Keys[0].KeyID)
+			changes := []model.AliasChange{{UpstreamModelAlias: model.UpstreamModelAlias{ChannelID: 12, Standard: flash, Upstream: raw}}, {UpstreamModelAlias: model.UpstreamModelAlias{ChannelID: 12, Standard: pro, Upstream: rawPro}}}
+			check := func(version string, items []model.AliasChange, preview bool, want bool) {
+				t.Helper()
+				var result struct{ Success bool }
+				rec := modelManagementRequest(t, EditModelAliases, http.MethodPost, "/api/models/aliases", gin.H{"version": version, "preview": preview, "changes": items}, &result)
+				require.Equal(t, want, result.Success, rec.Body.String())
+			}
+			check(catalog.Version, changes, true, true)
+			for _, incomplete := range []gin.H{
+				{"version": catalog.Version, "changes": changes},
+				{"version": catalog.Version, "preview": false, "changes": []gin.H{{"standard": flash, "upstream": raw}}},
+			} {
+				var result struct{ Success bool }
+				modelManagementRequest(t, EditModelAliases, http.MethodPost, "/api/models/aliases", incomplete, &result)
+				assert.False(t, result.Success)
+			}
+			global := changes[0]
+			global.ChannelID = 0
+			check(catalog.Version, []model.AliasChange{global}, true, true)
+			require.NoError(t, db.Create(&model.Token{Key: common.GetUUID(), ModelLimitsEnabled: true, ModelLimits: "token-model"}).Error)
+			for _, conflict := range []string{raw, flash, "bad,name", "bad*", "a\nb", "token-model", "priced-video"} {
+				bad := changes[1]
+				bad.Upstream = conflict
+				check(catalog.Version, []model.AliasChange{changes[0], bad}, false, false)
+			}
+			var count int64
+			require.NoError(t, db.Model(&model.UpstreamModelAlias{}).Count(&count).Error)
+			assert.Zero(t, count)
+			check(catalog.Version, changes, false, true)
+			check(catalog.Version, changes, false, false)
+			require.NoError(t, db.AutoMigrate(&model.UpstreamModelAlias{}))
+			next, err := model.LoadAliasCatalog(db)
+			require.NoError(t, err)
+			require.Len(t, next.Rules, 2)
+			check(next.Version, changes, false, true)
+			bad := changes[1]
+			bad.Upstream = raw
+			bad.ChannelID = 0
+			check(next.Version, []model.AliasChange{bad}, false, false)
+			assert.Error(t, standard.Delete())
+			standard.ModelName = "renamed"
+			assert.Error(t, standard.Update())
+			assert.Error(t, (&model.Model{ModelName: raw}).Insert())
+			for _, cached := range []bool{false, true} {
+				common.MemoryCacheEnabled = cached
+				require.NoError(t, model.ReloadChannelCache())
+				assert.ElementsMatch(t, []string{flash, pro}, model.GetGroupEnabledModels("default"))
+				connections, err := model.GetModelConnections()
+				require.NoError(t, err)
+				assert.Len(t, connections, 2)
+				var publicNames []string
+				for _, price := range model.GetPricing() {
+					publicNames = append(publicNames, price.ModelName)
+					assert.Contains(t, price.EnableGroup, "default")
+				}
+				assert.ElementsMatch(t, []string{flash, pro}, publicNames)
+				missing, err := model.GetMissingModels()
+				require.NoError(t, err)
+				assert.Empty(t, missing)
+				// 仅向令牌开放 Flash。列表和详情都不能通过别名或另一个标准名绕过。
+				list := func(name string) string {
+					rec := httptest.NewRecorder()
+					c, _ := gin.CreateTestContext(rec)
+					c.Request = httptest.NewRequest(http.MethodGet, "/v1/models/"+name, nil)
+					common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+					common.SetContextKey(c, constant.ContextKeyTokenModelLimitEnabled, true)
+					common.SetContextKey(c, constant.ContextKeyTokenModelLimit, map[string]bool{flash: true})
+					if name == "" {
+						ListModels(c, constant.ChannelTypeOpenAI)
+					} else {
+						c.Params = gin.Params{{Key: "model", Value: name}}
+						RetrieveModel(c, constant.ChannelTypeOpenAI)
+					}
+					return rec.Body.String()
+				}
+				public := list("")
+				assert.Contains(t, public, flash)
+				assert.NotContains(t, public, pro)
+				assert.NotContains(t, public, raw)
+				assert.Contains(t, list(flash), `"id":"deepseek-v4-flash"`)
+				assert.Contains(t, list(pro), "model_not_found")
+				assert.Contains(t, list(raw), "model_not_found")
+				for _, change := range changes {
+					selected, err := model.GetRandomSatisfiedChannel("default", change.Standard, 0, nil)
+					require.NoError(t, err)
+					require.NotNil(t, selected)
+					require.NotNil(t, selected.SelectedRoutingKey)
+					assert.EqualValues(t, 108, selected.SelectedRoutingKey.KeyID)
+					assert.Equal(t, change.Upstream, selected.SelectedRoutingKey.SelectedAlias.Upstream)
+					assert.Zero(t, selected.SelectedRoutingKey.EffectivePriority)
+					assert.Equal(t, 600, selected.SelectedRoutingKey.Weight)
+					selected, err = model.GetRandomSatisfiedChannel("default", change.Upstream, 0, nil)
+					require.NoError(t, err)
+					assert.Nil(t, selected)
+					manual, err := model.GetRoutableKeyByID(channel, 108, "default", change.Standard)
+					require.NoError(t, err)
+					assert.Equal(t, change.Upstream, manual.SelectedAlias.Upstream)
+					recovery, err := model.GetRoutingKeyForRecoveryTest(channel, 108, "default", change.Standard, time.Now())
+					require.NoError(t, err)
+					assert.Equal(t, change.Upstream, recovery.SelectedAlias.Upstream)
+				}
+			}
+			_, err = model.GetRoutableKeyByID(channel, 108, "other", flash)
+			assert.Error(t, err)
+			require.NoError(t, db.Model(key).Update("allowed_models", "[]").Error)
+			_, err = model.GetRoutableKeyByID(channel, 108, "default", flash)
+			assert.Error(t, err)
+			assert.NotContains(t, model.GetGroupEnabledModels("default"), flash)
+			check(next.Version, changes, false, false)
+			require.NoError(t, db.Model(key).Update("allowed_models", nil).Error)
+			require.NoError(t, model.PersistPlatformSiteKeyModels(db, 12, 89, nil))
+			model.PublishChannelChanges()
+			assert.NotContains(t, model.GetGroupEnabledModels("default"), flash)
+			require.NoError(t, model.PersistPlatformSiteKeyModels(db, 12, 89, []string{raw}))
+			model.PublishChannelChanges()
+			assert.Contains(t, model.GetGroupEnabledModels("default"), flash)
+			current, err := model.LoadAliasCatalog(db)
+			require.NoError(t, err)
+			for i := range changes {
+				changes[i].Remove = true
+			}
+			require.NoError(t, model.EditModelAliases(current.Version, changes, true, func(string) bool { return false }))
+			assert.True(t, changes[0].LostSource)
+			assert.False(t, changes[1].LostSource)
+			check(current.Version, changes, false, true)
+			assert.Equal(t, []string{raw}, model.GetGroupEnabledModels("default"))
+
+			ordinary := &model.Channel{Id: 14, Name: "普通", Type: constant.ChannelTypeOpenAI, Group: "ordinary", Status: common.ChannelStatusEnabled, Models: "provider/flash", Key: common.GetUUID()}
+			require.NoError(t, ordinary.Insert())
+			current, err = model.LoadAliasCatalog(db)
+			require.NoError(t, err)
+			check(current.Version, []model.AliasChange{{UpstreamModelAlias: model.UpstreamModelAlias{Standard: flash, Upstream: "provider/flash", ChannelID: 14}}}, false, true)
+			for _, cached := range []bool{false, true} {
+				common.MemoryCacheEnabled = cached
+				require.NoError(t, model.ReloadChannelCache())
+				assert.Equal(t, []string{flash}, model.GetGroupEnabledModels("ordinary"))
+				assert.Empty(t, model.GetGroupEnabledModels(""))
+				assert.Empty(t, model.GetGroupEnabledModels("ORDINARY"))
+				assert.ElementsMatch(t, []string{flash, raw}, model.GetEnabledModels())
+				assert.True(t, model.IsChannelEnabledForGroupModel("ordinary", flash, 14))
+				selected, err := model.GetRandomSatisfiedChannel("ordinary", flash, 0, nil)
+				require.NoError(t, err)
+				require.NotNil(t, selected)
+				require.NotNil(t, selected.SelectedRoutingKey)
+				assert.Equal(t, "provider/flash", selected.SelectedRoutingKey.SelectedAlias.Upstream)
+				assert.Equal(t, []string{raw}, model.GetGroupEnabledModels("default"))
+			}
+			require.NoError(t, db.Model(ordinary).Update("setting", `{"pass_through_body_enabled":true}`).Error)
+			for _, cached := range []bool{false, true} {
+				common.MemoryCacheEnabled = cached
+				require.NoError(t, model.ReloadChannelCache())
+				assert.Empty(t, model.GetGroupEnabledModels("ordinary"))
+				assert.False(t, model.IsChannelEnabledForGroupModel("ordinary", flash, 14))
+				selected, err := model.GetRandomSatisfiedChannel("ordinary", flash, 0, nil)
+				require.NoError(t, err)
+				assert.Nil(t, selected)
+			}
+			_, err = model.BatchDeleteChannels([]int{14})
+			require.NoError(t, err)
+			require.NoError(t, db.Model(&model.UpstreamModelAlias{}).Count(&count).Error)
+			assert.Zero(t, count)
 		})
 	}
 }

@@ -525,6 +525,8 @@ function ChannelTestDialogContent({
       mergedKeys.set(routingKeyId, {
         ...mergedKeys.get(routingKeyId),
         ...key,
+        standard_models: key.standard_models,
+        alias_targets: key.alias_targets,
       })
     }
 
@@ -698,18 +700,22 @@ function ChannelTestDialogContent({
     []
   )
 
-  const modelsValue = currentRow.models
+  const targets = selectedUpstreamKey?.alias_targets ?? currentRow.alias_targets
+  const modelsValue = currentRow.standard_models?.join(',') ?? currentRow.models
   const defaultTestModel = currentRow.test_model?.trim()
 
   const baseModels = useMemo(() => {
     if (selectedRoutingKeyId !== null) {
       return selectedUpstreamKey
-        ? getEffectiveUpstreamKeyModels(selectedUpstreamKey)
+        ? (selectedUpstreamKey.standard_models ??
+            getEffectiveUpstreamKeyModels(selectedUpstreamKey))
         : []
     }
     if (isPlatformSite) {
       const modelsFromKeys = uniqueModelNames(
-        routableUpstreamKeys.flatMap(getEffectiveUpstreamKeyModels)
+        routableUpstreamKeys.flatMap(
+          (key) => key.standard_models ?? getEffectiveUpstreamKeyModels(key)
+        )
       )
       if (modelsFromKeys.length > 0 || upstreamKeys.length > 0) {
         return modelsFromKeys
@@ -1047,7 +1053,8 @@ function ChannelTestDialogContent({
   }, [successModels])
 
   const handleDeleteFailedModels = useCallback(async () => {
-    if (isPlatformSite) {
+    // 测试列表可能已按标准名合并，不能用它覆盖渠道保存的原始模型。
+    if (isPlatformSite || currentRow.standard_models) {
       setIsDeleteFailedDialogOpen(false)
       return
     }
@@ -1107,6 +1114,7 @@ function ChannelTestDialogContent({
     }
   }, [
     currentRow.id,
+    currentRow.standard_models,
     isPlatformSite,
     models,
     refreshChannelLists,
@@ -1211,6 +1219,11 @@ function ChannelTestDialogContent({
               <span className='font-medium whitespace-nowrap' title={model}>
                 {model}
               </span>
+              {targets?.[model] && (
+                <span className='text-muted-foreground text-xs'>
+                  → {targets[model]}
+                </span>
+              )}
               {isDefault && (
                 <StatusBadge
                   label={t('Default')}
@@ -1286,6 +1299,7 @@ function ChannelTestDialogContent({
     ],
     [
       defaultTestModel,
+      targets,
       isBatchTesting,
       t,
       testResults,
@@ -1433,6 +1447,7 @@ function ChannelTestDialogContent({
                       )}
                       {failedModels.length > 0 &&
                         !isPlatformSite &&
+                        !currentRow.standard_models &&
                         selectedRoutingKeyId === null && (
                           <Button
                             variant='outline'

@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/c1cadaBob/NexusTok/common"
 	"github.com/c1cadaBob/NexusTok/model"
+	"github.com/c1cadaBob/NexusTok/relay/helper"
 
 	"github.com/gin-gonic/gin"
 )
@@ -335,4 +337,64 @@ func enrichModels(models []*model.Model) error {
 		}
 	}
 	return nil
+}
+
+func GetModelAliases(c *gin.Context) {
+	catalog, err := model.LoadAliasCatalog(model.DB)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	priced := make(map[string]bool)
+	for name := range catalog.Models {
+		priced[name] = helper.HasModelBillingConfig(name)
+	}
+	common.ApiSuccess(c, gin.H{"catalog": catalog, "priced": priced})
+}
+
+func EditModelAliases(c *gin.Context) {
+	var request struct {
+		Version string `json:"version"`
+		Preview *bool  `json:"preview"`
+		Changes []struct {
+			ChannelID *int   `json:"channel_id"`
+			Standard  string `json:"standard"`
+			Upstream  string `json:"upstream"`
+			Position  int    `json:"position"`
+			Disabled  bool   `json:"disabled"`
+			Remove    bool   `json:"remove"`
+		} `json:"changes"`
+	}
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1<<20)
+	if err := c.ShouldBindJSON(&request); err != nil || request.Preview == nil {
+		common.ApiErrorMsg(c, "别名请求格式错误或内容过大")
+		return
+	}
+	// 全局范围必须显式传 0，漏传渠道不能让规则意外作用于所有渠道。
+	changes := make([]model.AliasChange, len(request.Changes))
+	for i, item := range request.Changes {
+		if item.ChannelID == nil {
+			common.ApiErrorMsg(c, "请选择别名适用渠道或明确指定全局范围")
+			return
+		}
+		changes[i] = model.AliasChange{
+			UpstreamModelAlias: model.UpstreamModelAlias{
+				ChannelID: *item.ChannelID, Standard: item.Standard, Upstream: item.Upstream,
+				Position: item.Position, Disabled: item.Disabled,
+			},
+			Remove: item.Remove,
+		}
+	}
+	if err := model.EditModelAliases(request.Version, changes, *request.Preview, helper.HasPriceOrRatioEntry); err != nil {
+		if errors.Is(err, model.ErrMetadataSyncConflict) {
+			c.JSON(http.StatusConflict, gin.H{"success": false, "message": "模型或密钥快照已变化，请刷新后重新预览"})
+			return
+		}
+		common.ApiError(c, err)
+		return
+	}
+	if !*request.Preview {
+		model.RecordOperationAuditLog(c.GetInt("id"), c.GetInt("role"), "修改上游模型别名", c.ClientIP(), "model_alias_change", map[string]any{"version": request.Version, "changes": changes}, nil, nil, c)
+	}
+	common.ApiSuccess(c, changes)
 }

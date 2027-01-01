@@ -71,6 +71,15 @@ func geminiRelayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewA
 	return err
 }
 
+// 只处理错误诊断文本，避免上游把私有名回显到用户响应和个人日志。
+func publicModelDiagnostic(c *gin.Context, message string) string {
+	alias := common.GetContextKeyString(c, constant.ContextKeyModelAlias)
+	if alias == "" || !strings.Contains(message, alias) {
+		return message
+	}
+	return strings.ReplaceAll(message, alias, common.GetContextKeyString(c, constant.ContextKeyOriginalModel))
+}
+
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	requestId := c.GetString(common.RequestIdKey)
@@ -113,11 +122,20 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			switch relayFormat {
 			case types.RelayFormatClaude:
 				public := newAPIError.ToClaudeError()
-				public.Message = common.MessageWithRequestId(public.Message, requestId)
+				public.Type = publicModelDiagnostic(c, public.Type)
+				public.Message = common.MessageWithRequestId(publicModelDiagnostic(c, public.Message), requestId)
 				c.JSON(newAPIError.StatusCode, gin.H{"type": "error", "error": public})
 			default:
 				public := newAPIError.ToOpenAIError()
-				public.Message = common.MessageWithRequestId(public.Message, requestId)
+				if alias := common.GetContextKeyString(c, constant.ContextKeyModelAlias); alias != "" {
+					public.Metadata = nil
+					public.Param = publicModelDiagnostic(c, public.Param)
+					public.Type = publicModelDiagnostic(c, public.Type)
+					if strings.Contains(fmt.Sprint(public.Code), alias) {
+						public.Code = types.ErrorCodeBadResponseStatusCode
+					}
+				}
+				public.Message = common.MessageWithRequestId(publicModelDiagnostic(c, public.Message), requestId)
 				if relayFormat == types.RelayFormatOpenAIRealtime {
 					helper.WssError(c, ws, public)
 					return
@@ -463,7 +481,7 @@ func shouldRetry(c *gin.Context, openaiErr *types.NewAPIError, retryTimes int) b
 
 func settleInterruptedStream(c *gin.Context, info *relaycommon.RelayInfo) {
 	if usage := info.PartialRealtimeUsage; usage != nil {
-		service.PostWssConsumeQuota(c, info, info.UpstreamModelName, usage, "实时语音中断，按累计用量结算")
+		service.PostWssConsumeQuota(c, info, info.UsageModelName(), usage, "实时语音中断，按累计用量结算")
 		return
 	}
 	if info.PartialStreamUsage != nil {
@@ -517,7 +535,7 @@ func processChannelError(c *gin.Context, channelError types.ChannelError, err *t
 			startTime = time.Now()
 		}
 		useTimeSeconds := int(time.Since(startTime).Seconds())
-		model.RecordErrorLog(c, userId, channelError.ChannelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+		model.RecordErrorLog(c, userId, channelError.ChannelId, modelName, tokenName, publicModelDiagnostic(c, err.MaskSensitiveErrorWithStatusCode()), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 	}
 
 }
@@ -824,6 +842,9 @@ func executeTaskSubmissionWith(
 	stage = "insert"
 	task := model.InitTask(result.Platform, relayInfo)
 	task.PrivateData.Execution = service.TaskExecutionSnapshotFromContext(c)
+	if task.PrivateData.AliasModel != "" {
+		task.PrivateData.AliasKeyID = uint(common.GetContextKeyInt(c, constant.ContextKeyRoutingKeyId))
+	}
 	task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 	task.PrivateData.BillingSource = relayInfo.BillingSource
 	task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
@@ -947,11 +968,11 @@ func respondTaskSubmissionError(c *gin.Context, taskErr *taskdto.TaskError) {
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
 func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 	public := *taskErr
-	public.Message = common.PublicErrorText(taskErr.Message)
-	public.Code = common.PublicErrorText(taskErr.Code)
+	public.Message = publicModelDiagnostic(c, common.PublicErrorText(taskErr.Message))
+	public.Code = publicModelDiagnostic(c, common.PublicErrorText(taskErr.Code))
 	if taskErr.Data != nil {
 		public.Data = nil
-		if raw, err := common.Marshal(taskErr.Data); err == nil {
+		if raw, err := common.Marshal(taskErr.Data); err == nil && common.GetContextKeyString(c, constant.ContextKeyModelAlias) == "" {
 			public.Data = json.RawMessage(common.PublicDiagnosticJSON(string(raw)))
 		}
 	}

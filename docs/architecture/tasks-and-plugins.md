@@ -1,7 +1,7 @@
 # 异步任务与 Sobek 插件原理
 
 > 文档状态：代码事实基线
-> 事实基线日期：2026-12-27
+> 事实基线日期：2027-01-01
 > 主要代码来源：`relay/channel/advancedcustom/`、`pkg/jsplugin/engine.go`、`pkg/jsplugin/registry.go`、`pkg/jsplugin/routing.go`、`controller/task_plugin.go`、`controller/plugin_protocol.go`、`service/task_polling.go`、`service/task_plugin_audit.go`、`service/system_task.go`、`service/system_update.go`、`service/system_update_docker.go`、`model/task.go`、`model/system_task.go`、`model/task_plugin.go`、`relay/plugin_protocol.go`、`router/task-router.go`、`router/task-plugin-protocol-router.go`
 > 关联详细文档：[`../plugin-api/README.md`](../plugin-api/README.md)、[`../plugin-api/v1.md`](../plugin-api/v1.md)、[`../plugin-api/v1.schema.json`](../plugin-api/v1.schema.json)、[`../plugin-api/v1.d.ts`](../plugin-api/v1.d.ts)、[`billing-and-quota.md`](./billing-and-quota.md)
 
@@ -299,3 +299,11 @@ Capability URL 不是上游 URL。读取时 Host 仍要加载任务、用户和�
 **变更前** 窗口重复查询已取得实付的消费，补账没有采用请求时的渠道倍率。
 
 **变更后** `platform_site_usage_cost` 只为仍待确认的请求补账，按结算倍率快照折算后替换估算。整窗均已确认时直接完成，未匹配项继续按原间隔重试。任务开关、执行节点及时间窗口不变。
+
+## 2027-01-01 模型仓库上游别名
+
+**变更前** 任务插件按公开属性读取提交时的模型，视频轮询可以从渠道重新选择凭据。
+
+**变更后** 对命中仓库别名的任务，`relay/channel/task/jsplugin/adaptor.go` 检查逐任务查询模式、声明模型及最终 JSON 或表单的模型。无法证明目标一致就拒绝提交。`ctx.model` 保留标准名，`ctx.upstreamModel` 在提交和查询时使用任务实际目标。独立 TaskPlugin 渠道和批量任务不由本规则扩展能力。
+
+`model.TaskPrivateData` 保存 `alias_model`、`alias_key_id`、`alias_source`、`alias_version`，不在公共属性中保存新别名。`service/task_polling.go` 对单任务初始化适配器，轮询和 `controller/task.go` 的插件媒体读取复用提交密钥。密钥不可用时不回退其他密钥。旧任务继续从原属性解析。插件协议、版本和声明权限不变。

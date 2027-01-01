@@ -100,6 +100,7 @@ type UpstreamKeyEditDialogProps = {
 type UpstreamKeyChannelDialog =
   | 'test-channel'
   | 'balance-query'
+  | 'model-aliases'
   | 'fetch-models'
 
 function getUpstreamKeyStatusConfig(status: number): {
@@ -545,6 +546,11 @@ function UpstreamKeyActions({
               <DropdownMenuShortcut>
                 <DollarSign size={16} />
               </DropdownMenuShortcut>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onClick={() => openChannelDialog('model-aliases')}
+            >
+              {t('Link standard model')}
             </DropdownMenuItem>
             <DropdownMenuItem onClick={handleOpenFetchModelsDialog}>
               {t('Fetch Models')}

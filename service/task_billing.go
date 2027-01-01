@@ -53,7 +53,9 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 	if info.PriceData.GroupRatioInfo.HasSpecialRatio {
 		other.SetPublic("user_group_ratio", info.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
-	if info.IsModelMapped {
+	if info.HasChannelMeta() && info.AliasModel != "" {
+		AppendRelayLogAdminInfo(c, info, other)
+	} else if info.IsModelMapped {
 		other.SetPublic("is_model_mapped", true)
 		other.SetPublic("upstream_model_name", info.UpstreamModelName)
 	}
@@ -137,7 +139,12 @@ func taskBillingOther(task *model.Task) *model.LogOther {
 		}
 	}
 	props := task.Properties
-	if props.UpstreamModelName != "" && props.UpstreamModelName != props.OriginModelName {
+	if task.PrivateData.AliasModel != "" {
+		other.SetAdmin("upstream_model_name", task.PrivateData.AliasModel)
+		other.SetAdmin("model_alias_version", task.PrivateData.AliasVersion)
+		other.SetAdmin("model_alias_source", task.PrivateData.AliasSource)
+		other.SetAdmin("key_id", task.PrivateData.AliasKeyID)
+	} else if props.UpstreamModelName != "" && props.UpstreamModelName != props.OriginModelName {
 		other.SetPublic("is_model_mapped", true)
 		other.SetPublic("upstream_model_name", props.UpstreamModelName)
 	}

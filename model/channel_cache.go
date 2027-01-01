@@ -38,7 +38,16 @@ func InitChannelCache() {
 func ReloadChannelCache() error {
 	channelReloadMu.Lock()
 	defer channelReloadMu.Unlock()
+	var aliases *modelAliasIndex
+	if DB != nil && (currentModelAliases.Load() != nil || DB.Migrator().HasTable(&UpstreamModelAlias{})) {
+		rules, err := loadModelAliases(DB)
+		if err != nil {
+			return err
+		}
+		aliases = buildModelAliasIndex(rules)
+	}
 	if !common.MemoryCacheEnabled {
+		currentModelAliases.Store(aliases)
 		InvalidatePricingCache()
 		return rebuildTaskAliasView()
 	}
@@ -74,10 +83,7 @@ func ReloadChannelCache() error {
 				continue
 			}
 		}
-		models := channel.GetModels()
-		if channel.UpstreamKind == UpstreamKindPlatformSite {
-			models = platformSiteRoutingModels(channel)
-		}
+		models := aliases.channelNames(channel)
 		for _, group := range channel.GetGroups() {
 			if newGroup2model2channels[group] == nil {
 				newGroup2model2channels[group] = make(map[string][]int)
@@ -99,6 +105,7 @@ func ReloadChannelCache() error {
 	}
 
 	channelSyncLock.Lock()
+	currentModelAliases.Store(aliases)
 	group2model2channels = newGroup2model2channels
 	//channelsIDM = newChannelId2channel
 	for i, channel := range newChannelId2channel {

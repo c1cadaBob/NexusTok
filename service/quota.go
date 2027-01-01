@@ -105,7 +105,7 @@ func PreWssConsumeQuota(_ *gin.Context, relayInfo *relaycommon.RelayInfo, cumula
 	if relayInfo.Billing == nil || relayInfo.PriceData.UsePrice || cumulative.TotalTokens == 0 {
 		return nil
 	}
-	target, _ := realtimeQuota(relayInfo, relayInfo.UpstreamModelName, cumulative)
+	target, _ := realtimeQuota(relayInfo, relayInfo.UsageModelName(), cumulative)
 	if relayInfo.QuotaClamp != nil {
 		return relayInfo.QuotaClamp
 	}

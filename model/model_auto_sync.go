@@ -84,6 +84,15 @@ func ApplyAutomaticPricing(prices map[string]PricingValues) (int, error) {
 		if err := lockMetadataMutation(tx); err != nil {
 			return err
 		}
+		if tx.Migrator().HasTable(&UpstreamModelAlias{}) {
+			var private []string
+			if err := tx.Model(&UpstreamModelAlias{}).Pluck("upstream", &private).Error; err != nil {
+				return err
+			}
+			for _, name := range private {
+				delete(eligible, name)
+			}
+		}
 		var row Option
 		err := lockForUpdate(tx).Where(commonKeyCol+" = ?", autoPricingVersionsOption).Take(&row).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {

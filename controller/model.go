@@ -3,6 +3,7 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -347,7 +348,25 @@ func EnabledListModels(c *gin.Context) {
 
 func RetrieveModel(c *gin.Context, modelType int) {
 	modelId := c.Param("model")
-	if aiModel, ok := openAIModelsMap[modelId]; ok {
+	aiModel, ok := openAIModelsMap[modelId]
+	if model.IsAliasStandard(modelId) || model.IsAliasTarget(modelId) {
+		ok = false
+		groups, err := getModelListGroups(c)
+		if err == nil && slices.Contains(service.GetGroupsEnabledModels(groups.ownerGroups), modelId) {
+			limits, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
+			limited := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
+			accept := operation_setting.SelfUseModeEnabled
+			if !accept && c.GetInt("id") > 0 {
+				settings, _ := model.GetUserSetting(c.GetInt("id"), false)
+				accept = settings.AcceptUnsetRatioModel
+			}
+			ok = (!limited || limits[modelId] || limits[ratio_setting.RoutingMatchModelName(modelId)]) && (accept || helper.HasModelBillingConfig(modelId))
+			if ok {
+				aiModel = buildOpenAIModel(modelId, getPreferredModelOwners([]string{modelId}, groups.ownerGroups))
+			}
+		}
+	}
+	if ok {
 		switch modelType {
 		case constant.ChannelTypeAnthropic:
 			c.JSON(200, dto.AnthropicModel{

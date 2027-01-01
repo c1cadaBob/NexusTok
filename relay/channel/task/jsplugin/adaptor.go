@@ -984,7 +984,10 @@ func (a *TaskAdaptor) queryContext(task *model.Task, key, baseURL, proxy string)
 	}
 	if task != nil {
 		originModel := task.Properties.OriginModelName
-		upstreamModel := task.Properties.UpstreamModelName
+		upstreamModel := task.PrivateData.AliasModel
+		if upstreamModel == "" {
+			upstreamModel = task.Properties.UpstreamModelName
+		}
 		if upstreamModel == "" {
 			upstreamModel = originModel
 		}
@@ -1163,6 +1166,30 @@ func (a *TaskAdaptor) buildSubmit(c *gin.Context, info *relaycommon.RelayInfo) (
 	if err = pluginruntime.ValidateRequestURL(descriptor.URL, info.ChannelBaseUrl, a.plugin.Meta.AllowedHosts); err != nil {
 		logger.LogDebug(c, "task_plugin subsystem=adaptor event=build_submit_failed plugin=%q stage=validate_url reason=url_not_allowed", a.plugin.Meta.Key)
 		return nil, err
+	}
+	if info.HasChannelMeta() && info.AliasModel != "" {
+		// 只接受可核验模型的逐任务请求。插件不能将已选密钥的目标或计费入口改为其他模型。
+		body, _ := descriptor.Body.(map[string]any)
+		name, _ := body["model"].(string)
+		if descriptor.BodyType == "multipart" {
+			name = ""
+			found := false
+			for _, part := range descriptor.Parts {
+				if part.Name != "model" {
+					continue
+				}
+				if found || part.FileRef != "" {
+					return nil, fmt.Errorf("任务表单模型字段无效")
+				}
+				found = true
+				name, _ = part.Value.(string)
+			}
+		}
+		if a.plugin.Meta.FetchMode != "per_task" || name != info.AliasModel ||
+			descriptor.Model != "" && descriptor.Model != info.OriginModelName ||
+			descriptor.RewriteModel != "" && descriptor.RewriteModel != info.AliasModel {
+			return nil, fmt.Errorf("任务插件未保留已选密钥的模型")
+		}
 	}
 	if descriptor.Action != "" {
 		info.Action = descriptor.Action

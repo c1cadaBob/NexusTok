@@ -4,10 +4,12 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/c1cadaBob/NexusTok/constant"
 	relaycommon "github.com/c1cadaBob/NexusTok/relay/common"
 	"github.com/c1cadaBob/NexusTok/relay/requestplugin"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 func newAPIErrorFromParamOverride(err error) *types.NewAPIError {
@@ -41,5 +43,44 @@ func prepareJSONRequest(c *gin.Context, info *relaycommon.RelayInfo, body []byte
 	if apiErr != nil {
 		return nil, apiErr
 	}
-	return requestplugin.Final(c, info, body)
+	return finalizeJSONRequest(c, info, body)
+}
+
+func finalizeJSONRequest(c *gin.Context, info *relaycommon.RelayInfo, body []byte) ([]byte, *types.NewAPIError) {
+	body, apiErr := requestplugin.Final(c, info, body)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	if apiErr := ValidateAliasRequest(info, body); apiErr != nil {
+		return nil, apiErr
+	}
+	return body, nil
+}
+
+// ValidateAliasRequest 在参数覆盖和插件处理之后核验出站名。路径型协议可以省略 JSON 模型字段。
+func ValidateAliasRequest(info *relaycommon.RelayInfo, body []byte) *types.NewAPIError {
+	if !info.HasChannelMeta() || info.AliasModel == "" {
+		return nil
+	}
+	value := gjson.GetBytes(body, "model")
+	valid := value.Type == gjson.String && value.Str == info.AliasModel
+	gemini := info.ApiType == constant.APITypeGemini || info.RelayFormat == types.RelayFormatGemini &&
+		(info.ApiType == constant.APITypeNewAPI || info.ApiType == constant.APITypeSub2API)
+	if gemini {
+		valid = valid || !value.Exists() || value.Str == "models/"+info.AliasModel
+		if info.IsGeminiBatchEmbedding {
+			requests := gjson.GetBytes(body, "requests")
+			valid = valid && requests.IsArray() && len(requests.Array()) > 0
+			requests.ForEach(func(_, item gjson.Result) bool {
+				valid = valid && item.Get("model").Str == "models/"+info.AliasModel
+				return valid
+			})
+		} else if info.IsNativeGeminiEmbedding() {
+			valid = value.Str == "models/"+info.AliasModel
+		}
+	}
+	if !valid || info.UpstreamModelName != info.AliasModel {
+		return newAPIErrorFromParamOverride(errors.New("最终请求模型与选中密钥的模型不一致"))
+	}
+	return nil
 }

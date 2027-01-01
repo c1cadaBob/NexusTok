@@ -9,9 +9,11 @@ import (
 	"strings"
 
 	"github.com/c1cadaBob/NexusTok/common"
+	"github.com/c1cadaBob/NexusTok/constant"
 	"github.com/c1cadaBob/NexusTok/logger"
 	"github.com/c1cadaBob/NexusTok/relaykit/dto"
 	"github.com/c1cadaBob/NexusTok/relaykit/types"
+	"github.com/c1cadaBob/NexusTok/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -87,6 +89,9 @@ func writeEvent(c *gin.Context, event, data string) error {
 	}
 	if strings.ContainsAny(event, "\r\n") {
 		return errors.New("无效的流式事件类型")
+	}
+	if common.GetContextKeyString(c, constant.ContextKeyModelAlias) != "" && strings.Contains(data, "\"model") {
+		data = string(service.RewriteProtocolModel([]byte(data), common.GetContextKeyString(c, constant.ContextKeyOriginalModel)))
 	}
 	frame := "data: " + strings.ReplaceAll(strings.ReplaceAll(data, "\r", "\\r"), "\n", "\ndata: ") + "\n\n"
 	if event != "" {
